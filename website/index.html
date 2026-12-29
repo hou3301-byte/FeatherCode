@@ -1,0 +1,1370 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FeatherCode — 面向 macOS 的轻量级 Codex &amp; AGY 桌面工作台</title>
+    <meta
+      name="description"
+      content="FeatherCode 是一款基于 Tauri 2 + Rust + React 构建的 macOS 轻量级 Codex 与 AGY 图形化桌面客户端，支持本机与多 SSH 远程并行隔离，零遥测、零凭证接触、低内存常驻。"
+    />
+    <meta property="og:title" content="FeatherCode — 轻量级 macOS Codex &amp; AGY 桌面工作台" />
+    <meta
+      property="og:description"
+      content="直连官方 codex app-server 与 agy acp 协议，本机与多 SSH 远程并行隔离，完整 .app 仅 8.0 MB，零遥测。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://hou3301-byte.github.io/FeatherCode/" />
+    <link rel="icon" type="image/svg+xml" href="./assets/logo.svg" />
+    <style>
+      :root {
+        --bg: #faf9f5;
+        --bg-subtle: #f3f1ec;
+        --surface: #ffffff;
+        --surface-elevated: #f1efe9;
+        --surface-hover: #eae7df;
+        --border: #e6e3db;
+        --border-strong: #d5d0c5;
+        --fg: #1f1e1b;
+        --muted: #5c5851;
+        --subtle: #8b857b;
+        --accent: #d97757;
+        --accent-hover: #c96646;
+        --accent-fg: #ffffff;
+        --accent-subtle: rgba(217, 119, 87, 0.11);
+        --codex: #2b6b7c;
+        --codex-subtle: rgba(43, 107, 124, 0.11);
+        --success: #2f7d4c;
+        --success-subtle: rgba(47, 125, 76, 0.10);
+        --danger: #c84032;
+        --danger-subtle: rgba(200, 64, 50, 0.09);
+        --shadow-window: 0 24px 60px rgba(31, 30, 27, 0.10), 0 4px 16px rgba(31, 30, 27, 0.05);
+        --shadow-card: 0 2px 10px rgba(31, 30, 27, 0.035);
+        --nav-bg: rgba(250, 249, 245, 0.84);
+        --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", sans-serif;
+        --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", serif;
+        --font-mono: "SF Mono", Menlo, Monaco, ui-monospace, monospace;
+      }
+
+      :root.dark {
+        --bg: #1d1c1a;
+        --bg-subtle: #161513;
+        --surface: #252421;
+        --surface-elevated: #2c2a27;
+        --surface-hover: #34322e;
+        --border: #33312c;
+        --border-strong: #45423b;
+        --fg: #eceae4;
+        --muted: #aba59c;
+        --subtle: #89837a;
+        --accent: #e08262;
+        --accent-hover: #ea9173;
+        --accent-fg: #1b1512;
+        --accent-subtle: rgba(224, 130, 98, 0.16);
+        --codex: #64b0c4;
+        --codex-subtle: rgba(100, 176, 196, 0.15);
+        --success: #5cc181;
+        --success-subtle: rgba(92, 193, 129, 0.13);
+        --danger: #e97567;
+        --danger-subtle: rgba(233, 117, 103, 0.13);
+        --shadow-window: 0 28px 72px rgba(0, 0, 0, 0.52), 0 6px 20px rgba(0, 0, 0, 0.34);
+        --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.22);
+        --nav-bg: rgba(29, 28, 26, 0.84);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        background-color: var(--bg);
+        color: var(--fg);
+        font-family: var(--font-sans);
+        font-size: 15px;
+        line-height: 1.65;
+        -webkit-font-smoothing: antialiased;
+        transition: background-color 0.22s ease, color 0.22s ease;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      code,
+      pre {
+        font-family: var(--font-mono);
+      }
+
+      .container {
+        width: 100%;
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* Sticky Topbar */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        background: var(--nav-bg);
+        backdrop-filter: saturate(140%) blur(14px);
+        -webkit-backdrop-filter: saturate(140%) blur(14px);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .topbar-inner {
+        height: 62px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-family: var(--font-display);
+        font-weight: 650;
+        font-size: 16px;
+        letter-spacing: -0.02em;
+      }
+
+      .brand img {
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+        display: block;
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        color: var(--muted);
+        font-size: 14px;
+        font-weight: 500;
+      }
+
+      .nav-links a:hover {
+        color: var(--fg);
+      }
+
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .icon-btn {
+        height: 34px;
+        padding: 0 11px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 500;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      }
+
+      .icon-btn:hover {
+        background: var(--surface-hover);
+        color: var(--fg);
+        border-color: var(--border-strong);
+      }
+
+      .btn-primary {
+        height: 36px;
+        padding: 0 16px;
+        border-radius: 9px;
+        border: 1px solid transparent;
+        background: var(--accent);
+        color: var(--accent-fg);
+        font-size: 13.5px;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        cursor: pointer;
+        transition: background-color 0.15s ease, transform 0.15s ease;
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+      }
+
+      .btn-primary.btn-lg,
+      .btn-secondary.btn-lg {
+        height: 44px;
+        padding: 0 22px;
+        border-radius: 11px;
+        font-size: 14.5px;
+      }
+
+      .btn-secondary {
+        height: 36px;
+        padding: 0 16px;
+        border-radius: 9px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface);
+        color: var(--fg);
+        font-size: 13.5px;
+        font-weight: 500;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+      }
+
+      .btn-secondary:hover {
+        background: var(--surface-hover);
+      }
+
+      /* Hero Section */
+      .hero {
+        padding: 64px 0 44px;
+      }
+
+      .hero-head {
+        max-width: 760px;
+        margin: 0 auto;
+        text-align: center;
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 12.5px;
+        font-weight: 500;
+        margin-bottom: 22px;
+      }
+
+      .eyebrow-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+
+      .hero h1 {
+        margin: 0;
+        font-family: var(--font-display);
+        font-size: clamp(34px, 5vw, 52px);
+        line-height: 1.15;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        color: var(--fg);
+      }
+
+      .hero h1 .accent-word {
+        color: var(--accent);
+      }
+
+      .hero-sub {
+        margin: 18px auto 0;
+        max-width: 640px;
+        color: var(--muted);
+        font-size: 16.5px;
+        line-height: 1.7;
+      }
+
+      .hero-cta {
+        margin-top: 28px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+
+      .hero-meta {
+        margin-top: 14px;
+        font-size: 12.5px;
+        color: var(--subtle);
+      }
+
+      /* Interactive Preview Stage */
+      .stage-wrap {
+        margin-top: 44px;
+      }
+
+      .stage-controls {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+
+      .segmented {
+        display: inline-flex;
+        padding: 3px;
+        border-radius: 10px;
+        background: var(--bg-subtle);
+        border: 1px solid var(--border);
+        gap: 3px;
+      }
+
+      .seg-btn {
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        font-family: var(--font-sans);
+        font-size: 13px;
+        font-weight: 500;
+        padding: 6px 14px;
+        border-radius: 7px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+      }
+
+      .seg-btn.active {
+        background: var(--surface);
+        color: var(--fg);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+      }
+
+      .seg-btn:focus:not(:focus-visible),
+      .icon-btn:focus:not(:focus-visible),
+      .stage-img-btn:focus:not(:focus-visible) {
+        outline: none;
+      }
+
+      .seg-btn:focus-visible,
+      .icon-btn:focus-visible,
+      .copy-btn:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .stage-hint {
+        font-size: 12.5px;
+        color: var(--subtle);
+      }
+
+      .mac-window {
+        border-radius: 14px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface);
+        box-shadow: var(--shadow-window);
+        overflow: hidden;
+      }
+
+      .mac-titlebar {
+        height: 36px;
+        padding: 0 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: var(--bg-subtle);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .traffic-lights {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .tl {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+      }
+      .tl.red { background: #ec6a5e; }
+      .tl.yellow { background: #f4bf4f; }
+      .tl.green { background: #61c554; }
+
+      .mac-title-label {
+        font-size: 12px;
+        color: var(--subtle);
+        font-weight: 500;
+      }
+
+      .stage-img-btn {
+        display: block;
+        width: 100%;
+        padding: 0;
+        border: none;
+        background: transparent;
+        cursor: zoom-in;
+      }
+
+      .stage-img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      .stage-caption {
+        margin-top: 12px;
+        text-align: center;
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+
+      /* Metrics Strip */
+      .metrics {
+        padding: 28px 0 16px;
+      }
+
+      .metrics-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+        overflow: hidden;
+      }
+
+      .metric-item {
+        padding: 22px 24px;
+        border-right: 1px solid var(--border);
+      }
+
+      .metric-item:last-child {
+        border-right: none;
+      }
+
+      .metric-val {
+        font-family: var(--font-display);
+        font-size: 26px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        color: var(--fg);
+      }
+
+      .metric-val .unit {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--accent);
+        margin-left: 3px;
+      }
+
+      .metric-label {
+        margin-top: 4px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      /* Section Common */
+      section.block {
+        padding: 64px 0 16px;
+      }
+
+      .section-head {
+        max-width: 680px;
+        margin-bottom: 32px;
+      }
+
+      .section-kicker {
+        font-size: 12px;
+        font-weight: 650;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--accent);
+        margin-bottom: 8px;
+      }
+
+      .section-head h2 {
+        margin: 0;
+        font-family: var(--font-display);
+        font-size: 28px;
+        line-height: 1.25;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .section-head p {
+        margin: 10px 0 0;
+        color: var(--muted);
+        font-size: 15px;
+      }
+
+      /* Feature Cards Grid */
+      .feature-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+      }
+
+      .card {
+        padding: 24px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        box-shadow: var(--shadow-card);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .card-badge {
+        align-self: flex-start;
+        font-size: 11.5px;
+        font-weight: 600;
+        padding: 3px 9px;
+        border-radius: 6px;
+        background: var(--accent-subtle);
+        color: var(--accent);
+      }
+
+      .card-badge.teal {
+        background: var(--codex-subtle);
+        color: var(--codex);
+      }
+
+      .card-badge.green {
+        background: var(--success-subtle);
+        color: var(--success);
+      }
+
+      .card h3 {
+        margin: 2px 0 0;
+        font-size: 16.5px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+
+      .card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.65;
+      }
+
+      .card code {
+        font-size: 12.5px;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: var(--surface-elevated);
+        color: var(--fg);
+      }
+
+      /* Security & Privacy Two-Column */
+      .security-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+      }
+
+      .sec-panel {
+        padding: 26px 28px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+      }
+
+      .sec-title {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 16px;
+        font-weight: 650;
+        margin: 0 0 14px;
+      }
+
+      .sec-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+      }
+      .sec-dot.ok { background: var(--success); }
+      .sec-dot.no { background: var(--danger); }
+
+      .sec-list {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .sec-list li {
+        font-size: 14px;
+        color: var(--muted);
+        padding-left: 18px;
+        position: relative;
+      }
+
+      .sec-list li::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 9px;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--border-strong);
+      }
+
+      .sec-list strong {
+        color: var(--fg);
+        font-weight: 600;
+      }
+
+      /* Install Section */
+      .install-grid {
+        display: grid;
+        grid-template-columns: 1.05fr 0.95fr;
+        gap: 16px;
+      }
+
+      .install-card {
+        padding: 26px 28px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+      }
+
+      .install-card h3 {
+        margin: 0 0 8px;
+        font-size: 17px;
+        font-weight: 650;
+      }
+
+      .install-card p {
+        margin: 0 0 14px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      .steps-ol {
+        margin: 0 0 16px;
+        padding-left: 20px;
+        color: var(--muted);
+        font-size: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      .steps-ol strong {
+        color: var(--fg);
+      }
+
+      .code-box {
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+        overflow: hidden;
+      }
+
+      .code-box-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 12px;
+        border-bottom: 1px solid var(--border);
+        font-size: 11.5px;
+        color: var(--subtle);
+      }
+
+      .code-box pre {
+        margin: 0;
+        padding: 12px 14px;
+        font-size: 12.5px;
+        line-height: 1.65;
+        color: var(--fg);
+        overflow-x: auto;
+      }
+
+      .copy-btn {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        font-family: var(--font-sans);
+        font-size: 11.5px;
+        font-weight: 500;
+        padding: 3px 9px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+
+      .copy-btn:hover {
+        color: var(--fg);
+        background: var(--surface-hover);
+      }
+
+      .sha-line {
+        margin-top: 12px;
+        font-size: 12px;
+        color: var(--subtle);
+        word-break: break-all;
+      }
+
+      /* Architecture & Docs Links */
+      .docs-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 12px;
+      }
+
+      .doc-link {
+        padding: 16px 18px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+      }
+
+      .doc-link:hover {
+        border-color: var(--border-strong);
+        background: var(--surface-elevated);
+      }
+
+      .doc-link strong {
+        display: block;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      .doc-link span {
+        display: block;
+        margin-top: 4px;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+
+      /* Footer */
+      footer {
+        margin-top: 72px;
+        border-top: 1px solid var(--border);
+        padding: 28px 0 40px;
+        color: var(--subtle);
+        font-size: 13px;
+      }
+
+      .footer-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
+
+      .footer-links {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+      }
+
+      .footer-links a:hover {
+        color: var(--fg);
+      }
+
+      /* Lightbox Modal */
+      .lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        background: rgba(15, 14, 12, 0.86);
+        backdrop-filter: blur(8px);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 28px;
+        cursor: zoom-out;
+      }
+
+      .lightbox.open {
+        display: flex;
+      }
+
+      .lightbox img {
+        max-width: min(1440px, 95vw);
+        max-height: 90vh;
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.15);
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
+      }
+
+      /* Responsive */
+      @media (max-width: 960px) {
+        .metrics-grid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .metric-item:nth-child(2) {
+          border-right: none;
+        }
+        .metric-item:nth-child(1),
+        .metric-item:nth-child(2) {
+          border-bottom: 1px solid var(--border);
+        }
+        .feature-grid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .security-grid,
+        .install-grid {
+          grid-template-columns: 1fr;
+        }
+        .docs-grid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+      }
+
+      @media (max-width: 640px) {
+        .nav-links {
+          display: none;
+        }
+        .feature-grid,
+        .docs-grid,
+        .metrics-grid {
+          grid-template-columns: 1fr;
+        }
+        .metric-item {
+          border-right: none;
+          border-bottom: 1px solid var(--border);
+        }
+        .metric-item:last-child {
+          border-bottom: none;
+        }
+        .hero {
+          padding-top: 40px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="#" class="brand">
+          <img src="./assets/logo.png" alt="FeatherCode" />
+          <span>FeatherCode</span>
+        </a>
+
+        <nav class="nav-links" aria-label="主导航">
+          <a href="#features">核心特性</a>
+          <a href="#security">隐私安全</a>
+          <a href="#install">下载安装</a>
+          <a href="#docs">项目文档</a>
+        </nav>
+
+        <div class="nav-actions">
+          <button
+            id="themeToggle"
+            class="icon-btn"
+            type="button"
+            aria-label="切换浅色与深色模式"
+            title="切换浅色 / 深色主题"
+          >
+            <span id="themeIcon">◐</span>
+            <span id="themeLabel">深色</span>
+          </button>
+          <a
+            class="icon-btn"
+            href="https://github.com/hou3301-byte/FeatherCode"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+          <a
+            class="btn-primary"
+            href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.1.0/FeatherCode_0.1.0_aarch64.dmg"
+          >
+            下载 v0.1.0
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero -->
+      <section class="hero">
+        <div class="container">
+          <div class="hero-head">
+            <div class="eyebrow">
+              <span class="eyebrow-dot"></span>
+              <span>v0.1.0 开源发布 · macOS 13+ Apple Silicon · MIT License</span>
+            </div>
+            <h1>
+              轻如羽翼的 macOS<br />
+              <span class="accent-word">Codex &amp; AGY</span> 桌面工作台
+            </h1>
+            <p class="hero-sub">
+              基于 Tauri 2 + Rust + React 构建，原生简体中文界面。直接对接官方
+              <code>codex app-server</code> 与 <code>agy acp</code> 协议，实现本机 macOS 与多台
+              SSH 远程 Linux 主机的并行隔离，零遥测、零凭证接触、低内存常驻。
+            </p>
+            <div class="hero-cta">
+              <a
+                class="btn-primary btn-lg"
+                href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.1.0/FeatherCode_0.1.0_aarch64.dmg"
+              >
+                下载 macOS 安装包 (.dmg · 5.3 MB)
+              </a>
+              <a
+                class="btn-secondary btn-lg"
+                href="https://github.com/hou3301-byte/FeatherCode"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                查看 GitHub 源码
+              </a>
+            </div>
+            <div class="hero-meta">
+              无需 Electron · 无需常驻 Node 后端 · 无需云端中继 · 直接复用你已登录的官方 CLI
+            </div>
+          </div>
+
+          <!-- Interactive Product Showcase -->
+          <div class="stage-wrap">
+            <div class="stage-controls">
+              <div class="segmented" role="tablist" aria-label="界面主题预览切换">
+                <button
+                  id="tabLight"
+                  class="seg-btn active"
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                >
+                  浅色暖纸 · Codex 与代码 Diff 审查
+                </button>
+                <button
+                  id="tabDark"
+                  class="seg-btn"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  深色暖炭 · AGY 步骤卡与实时额度
+                </button>
+              </div>
+              <span class="stage-hint">点击预览图可放大查看高清细节</span>
+            </div>
+
+            <div class="mac-window">
+              <div class="mac-titlebar">
+                <div class="traffic-lights" aria-hidden="true">
+                  <span class="tl red"></span>
+                  <span class="tl yellow"></span>
+                  <span class="tl green"></span>
+                </div>
+                <div id="windowTitle" class="mac-title-label">
+                  FeatherCode — Codex · 本机 macOS（浅色暖纸主题）
+                </div>
+                <div style="width: 44px"></div>
+              </div>
+              <button
+                id="stageOpenBtn"
+                class="stage-img-btn"
+                type="button"
+                aria-label="放大查看应用截图"
+              >
+                <img
+                  id="stageImg"
+                  class="stage-img"
+                  src="./assets/screenshot-light-diff.png"
+                  alt="FeatherCode 浅色暖纸三栏工作台与代码 Diff 审查界面"
+                />
+              </button>
+            </div>
+            <p id="stageCaption" class="stage-caption">
+              最左侧极细轨道栏支持 ⌘1~⌘9 秒切多引擎环境，右侧独立 Diff 面板严格区分 Agent 本轮修改归属。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Metrics Strip -->
+      <section class="metrics">
+        <div class="container">
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <div class="metric-val">8.0<span class="unit">MB</span></div>
+              <div class="metric-label">完整 macOS .app 体积（.dmg 仅 5.3 MB）</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-val">~160<span class="unit">MB</span></div>
+              <div class="metric-label">空闲内存占用（含 WebKit 全部子进程）</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-val">0<span class="unit">条</span></div>
+              <div class="metric-label">第三方遥测请求、云端中继与额外模型消耗</div>
+            </div>
+            <div class="metric-item">
+              <div class="metric-val">Codex + AGY</div>
+              <div class="metric-label">双引擎官方协议直连，本机与多 SSH 严格隔离</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Core Features -->
+      <section id="features" class="block">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Core Capabilities</div>
+            <h2>为高频日常开发打磨的桌面工程体验</h2>
+            <p>不堆砌无意义数据看板，把每一像素空间留给对话阅读、代码审查与多任务并行。</p>
+          </div>
+
+          <div class="feature-grid">
+            <article class="card">
+              <span class="card-badge teal">双引擎并行</span>
+              <h3>Codex 与 AGY 同屏隔离切换</h3>
+              <p>
+                原生接入官方 <code>codex app-server --stdio</code>（可选 <code>proxy</code>）与
+                <code>agy acp</code> 协议。左侧极细轨道栏 <code>⌘1~⌘9</code> 瞬切环境，前台切换时后台运行中的
+                Agent 持续执行互不干扰。
+              </p>
+            </article>
+
+            <article class="card">
+              <span class="card-badge">远程 SSH 直连</span>
+              <h3>无缝管理多台 Linux 主机 / 虚拟机</h3>
+              <p>
+                自动解析 <code>~/.ssh/config</code> 主机别名，支持非交互 Shell 下自动探测 CLI 路径与
+                PATH；严禁拼接 Shell 命令，严禁关闭 <code>StrictHostKeyChecking</code>，精准区分断线原因。
+              </p>
+            </article>
+
+            <article class="card">
+              <span class="card-badge green">长对话阅读</span>
+              <h3>原生文档流富排版与安全文件预览</h3>
+              <p>
+                原生文档流 + 智能分页窗口杜绝动态高度重叠；支持单层思考摘要、<code>4/4 steps</code>
+                步骤进度卡、工具聚合、GFM 表格、Callout 提示、KaTeX 公式及中文文件路径点击直达预览。
+              </p>
+            </article>
+
+            <article class="card">
+              <span class="card-badge teal">安全代码审查</span>
+              <h3>归属分明的 Diff 审查面板</h3>
+              <p>
+                右侧支持 Unified / 对比双视图与忽略空白，严格区分「Agent 本轮修改 / 本会话修改 /
+                工作区原有修改」，保护用户原有改动，绝不执行破坏性 <code>git reset --hard</code>。
+              </p>
+            </article>
+
+            <article class="card">
+              <span class="card-badge">原生伪终端</span>
+              <h3>内置真实 PTY 多标签终端</h3>
+              <p>
+                基于 Rust <code>portable-pty</code> 与 <code>@xterm/xterm</code>，同时支持本机
+                <code>$SHELL -l</code> 与远程 <code>ssh -tt</code> 完整彩色交互，并支持一键拉起系统终端或 iTerm。
+              </p>
+            </article>
+
+            <article class="card">
+              <span class="card-badge green">可控与持久化</span>
+              <h3>动态模型、额度与会话配置记忆</h3>
+              <p>
+                所有模型、推理强度、Fast 档位、5 小时 / 每周额度与 MCP 工具均实时读取官方协议；支持
+                <code>thread/fork</code> 化解写锁冲突，每会话与跨会话默认偏好本地 SQLite 持久化。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Security & Privacy -->
+      <section id="security" class="block">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Privacy &amp; Security First</div>
+            <h2>透明、克制、零遥测的本地安全边界</h2>
+            <p>你的代码、会话与认证凭证永远只停留在你的设备与官方 CLI 之间。</p>
+          </div>
+
+          <div class="security-grid">
+            <div class="sec-panel">
+              <h3 class="sec-title">
+                <span class="sec-dot ok"></span>
+                <span>始终坚持的工程底线</span>
+              </h3>
+              <ul class="sec-list">
+                <li><strong>官方协议直连</strong>：严格通过 stdio 管道与你本机或远程安装的官方 CLI 通信，不引入第三方云端中继。</li>
+                <li><strong>最小权限与严格 CSP</strong>：Tauri 2 最小化 Capabilities 配置，文件读取与预览内置工作区及敏感目录白名单校验。</li>
+                <li><strong>零多余模型消耗</strong>：不自动调用模型生成标题、摘要或翻译，严禁篡改用户 Prompt 注入隐藏指令。</li>
+                <li><strong>开源可审计</strong>：主体代码 MIT 开源，仓库内置静态零遥测审计脚本 <code>scripts/health-check.sh</code>。</li>
+              </ul>
+            </div>
+
+            <div class="sec-panel">
+              <h3 class="sec-title">
+                <span class="sec-dot no"></span>
+                <span>坚决拒绝的越界行为</span>
+              </h3>
+              <ul class="sec-list">
+                <li><strong>绝不接触认证凭证</strong>：不读取、解析、复制或上传 <code>~/.codex/auth.json</code>、SSH 私钥或浏览器 Cookie。</li>
+                <li><strong>绝无遥测与隐式更新</strong>：不含任何第三方埋点 SDK、错误上报或后台静默自动下载更新。</li>
+                <li><strong>绝不默认提升权限</strong>：默认遵循官方 CLI 原生审批与沙箱配置，不会擅自开启 Full Access。</li>
+                <li><strong>绝不混用多账号环境</strong>：本机与各 SSH 远程环境的会话、工作目录与缓存严格隔离，互不串扰。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Install -->
+      <section id="install" class="block">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Get Started</div>
+            <h2>两分钟完成安装与连接</h2>
+            <p>支持 macOS 13.0+（Apple Silicon 已完整实测），开箱自动预置本机环境，一键导入你的 SSH 主机。</p>
+          </div>
+
+          <div class="install-grid">
+            <div class="install-card">
+              <h3>方式一：直接安装 DMG（推荐）</h3>
+              <p>适合所有 macOS Apple Silicon 用户，下载后拖入应用程序即可使用。</p>
+              <ol class="steps-ol">
+                <li>
+                  下载
+                  <a
+                    href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.1.0/FeatherCode_0.1.0_aarch64.dmg"
+                    style="color: var(--accent); text-decoration: underline"
+                    ><strong>FeatherCode_0.1.0_aarch64.dmg</strong></a
+                  >，双击并将 <strong>FeatherCode.app</strong> 拖入 <strong>Applications</strong>。
+                </li>
+                <li>
+                  当前版本暂未经过 Apple Developer 签名公证，首次打开若遇系统安全提示，可右键选择「打开」，或在终端执行下方命令放行：
+                </li>
+              </ol>
+              <div class="code-box">
+                <div class="code-box-head">
+                  <span>Terminal · Gatekeeper 放行</span>
+                  <button class="copy-btn" type="button" data-copy="xattr -dr com.apple.quarantine /Applications/FeatherCode.app">
+                    复制命令
+                  </button>
+                </div>
+                <pre><code>xattr -dr com.apple.quarantine /Applications/FeatherCode.app</code></pre>
+              </div>
+              <div class="sha-line">
+                SHA-256：<code>6d26304bf6461b580ce4ffcab18982a2507124af614959462484976495bf2e6e</code>
+              </div>
+            </div>
+
+            <div class="install-card">
+              <h3>方式二：从源码本地构建</h3>
+              <p>需要 Node.js &ge; 22、pnpm &ge; 10、Rust 工具链及 Xcode Command Line Tools。</p>
+              <div class="code-box">
+                <div class="code-box-head">
+                  <span>Terminal · 克隆与一键打包</span>
+                  <button
+                    class="copy-btn"
+                    type="button"
+                    data-copy="git clone https://github.com/hou3301-byte/FeatherCode.git&#10;cd FeatherCode &amp;&amp; pnpm install&#10;bash scripts/health-check.sh&#10;bash scripts/package-macos.sh"
+                  >
+                    复制命令
+                  </button>
+                </div>
+                <pre><code>git clone https://github.com/hou3301-byte/FeatherCode.git
+cd FeatherCode &amp;&amp; pnpm install
+bash scripts/health-check.sh
+bash scripts/package-macos.sh</code></pre>
+              </div>
+              <p style="margin-top: 14px; margin-bottom: 0; font-size: 13px">
+                开发模式运行 <code>pnpm tauri dev</code>；首次启动后，点击最左侧轨道栏 <code>+</code>
+                即可从本机 <code>~/.ssh/config</code> 下拉添加远程 Linux 主机。
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Docs -->
+      <section id="docs" class="block">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Documentation</div>
+            <h2>完整的工程架构与审计文档</h2>
+            <p>所有设计决策、安全审计、性能实测与协议升级指南均随源码公开。</p>
+          </div>
+
+          <div class="docs-grid">
+            <a
+              class="doc-link"
+              href="https://github.com/hou3301-byte/FeatherCode/blob/main/docs/ARCHITECTURE.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <strong>架构设计说明</strong>
+              <span>Tauri 2、传输层与协议适配分层</span>
+            </a>
+            <a
+              class="doc-link"
+              href="https://github.com/hou3301-byte/FeatherCode/blob/main/docs/security-audit.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <strong>安全与隐私审计报告</strong>
+              <span>零遥测、IPC 边界、SSH 与 XSS 校验</span>
+            </a>
+            <a
+              class="doc-link"
+              href="https://github.com/hou3301-byte/FeatherCode/blob/main/docs/performance-report.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <strong>性能实测报告</strong>
+              <span>包体积、冷启动与 WebKit 内存基线</span>
+            </a>
+            <a
+              class="doc-link"
+              href="https://github.com/hou3301-byte/FeatherCode/blob/main/docs/codex-upgrade-guide.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <strong>Codex 升级维护指南</strong>
+              <span>上游协议同步与兼容性检查流程</span>
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <div style="display: flex; align-items: center; gap: 10px">
+          <img src="./assets/logo.png" alt="FeatherCode" width="22" height="22" style="border-radius: 5px" />
+          <span>FeatherCode · MIT License</span>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/hou3301-byte/FeatherCode" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+          <a href="https://github.com/hou3301-byte/FeatherCode/releases" target="_blank" rel="noopener noreferrer">Releases 下载</a>
+          <a href="https://github.com/hou3301-byte/FeatherCode/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">第三方许可声明</a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Lightbox -->
+    <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="高清截图放大预览">
+      <img id="lightboxImg" src="" alt="FeatherCode 高清截图预览" />
+    </div>
+
+    <script>
+      (function () {
+        const root = document.documentElement;
+        const themeToggle = document.getElementById("themeToggle");
+        const themeLabel = document.getElementById("themeLabel");
+        const tabLight = document.getElementById("tabLight");
+        const tabDark = document.getElementById("tabDark");
+        const stageImg = document.getElementById("stageImg");
+        const windowTitle = document.getElementById("windowTitle");
+        const stageCaption = document.getElementById("stageCaption");
+        const stageOpenBtn = document.getElementById("stageOpenBtn");
+        const lightbox = document.getElementById("lightbox");
+        const lightboxImg = document.getElementById("lightboxImg");
+
+        const scenes = {
+          light: {
+            src: "./assets/screenshot-light-diff.png",
+            alt: "FeatherCode 浅色暖纸三栏工作台与代码 Diff 审查界面",
+            title: "FeatherCode — Codex · 本机 macOS（浅色暖纸主题）",
+            caption: "最左侧极细轨道栏支持 ⌘1~⌘9 秒切多引擎环境，右侧独立 Diff 面板严格区分 Agent 本轮修改归属。",
+          },
+          dark: {
+            src: "./assets/screenshot-dark-agy.png",
+            alt: "FeatherCode 深色暖炭模式与 AGY 步骤进度卡和额度上下文面板",
+            title: "FeatherCode — AGY · linux-dev（深色暖炭主题）",
+            caption: "深色暖炭主题下完整呈现 4/4 steps 步骤进度卡、文件修改汇总条，以及右侧实时 5 小时 / 每周额度窗口。",
+          },
+        };
+
+        let activeScene = "light";
+
+        function applyScene(mode) {
+          activeScene = mode;
+          const cfg = scenes[mode];
+          stageImg.src = cfg.src;
+          stageImg.alt = cfg.alt;
+          windowTitle.textContent = cfg.title;
+          stageCaption.textContent = cfg.caption;
+          tabLight.classList.toggle("active", mode === "light");
+          tabLight.setAttribute("aria-selected", String(mode === "light"));
+          tabDark.classList.toggle("active", mode === "dark");
+          tabDark.setAttribute("aria-selected", String(mode === "dark"));
+        }
+
+        function setTheme(dark, syncPreview) {
+          root.classList.toggle("dark", dark);
+          themeLabel.textContent = dark ? "浅色" : "深色";
+          if (syncPreview) {
+            applyScene(dark ? "dark" : "light");
+          }
+        }
+
+        // 支持 URL 参数 ?theme=dark 或 ?theme=light，否则默认浅色暖纸
+        const urlTheme = new URLSearchParams(window.location.search).get("theme");
+        if (urlTheme === "dark") {
+          setTheme(true, true);
+        } else {
+          setTheme(false, true);
+        }
+
+        themeToggle.addEventListener("click", function () {
+          setTheme(!root.classList.contains("dark"), true);
+        });
+
+        tabLight.addEventListener("click", function () {
+          setTheme(false, true);
+        });
+
+        tabDark.addEventListener("click", function () {
+          setTheme(true, true);
+        });
+
+        stageOpenBtn.addEventListener("click", function () {
+          lightboxImg.src = scenes[activeScene].src;
+          lightboxImg.alt = scenes[activeScene].alt;
+          lightbox.classList.add("open");
+        });
+
+        lightbox.addEventListener("click", function () {
+          lightbox.classList.remove("open");
+        });
+
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "Escape") lightbox.classList.remove("open");
+        });
+
+        document.querySelectorAll(".copy-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            const text = btn.getAttribute("data-copy") || "";
+            if (!text || !navigator.clipboard) return;
+            navigator.clipboard.writeText(text).then(function () {
+              const old = btn.textContent;
+              btn.textContent = "已复制";
+              setTimeout(function () {
+                btn.textContent = old;
+              }, 1600);
+            });
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

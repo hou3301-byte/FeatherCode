@@ -14,9 +14,9 @@
 </p>
 
 <p>
+  <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
   <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.1.0-D97757?style=flat-square" alt="Release v0.1.0" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20(Apple%20Silicon)-1D1C1A?style=flat-square" alt="macOS 13+" />
-  <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-2B6B7C?style=flat-square" alt="Tauri 2 + Rust + React 19" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
   <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
 </p>
