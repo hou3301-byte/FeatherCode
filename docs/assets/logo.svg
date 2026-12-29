@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Warm charcoal macOS squircle surface -->
+    <linearGradient id="bgGrad" x1="160" y1="84" x2="864" y2="940" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#292723"/>
+      <stop offset="52%" stop-color="#1E1D1A"/>
+      <stop offset="100%" stop-color="#141311"/>
+    </linearGradient>
+
+    <!-- Subtle warm ambient glow -->
+    <radialGradient id="ambientGlow" cx="60%" cy="38%" r="48%">
+      <stop offset="0%" stop-color="#D97757" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#64B0C4" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#1E1D1A" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Top hairline rim highlight -->
+    <linearGradient id="rimStroke" x1="512" y1="84" x2="512" y2="940" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAF9F5" stop-opacity="0.22"/>
+      <stop offset="38%" stop-color="#FAF9F5" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FAF9F5" stop-opacity="0.11"/>
+    </linearGradient>
+
+    <!-- Upper feather vane: warm ivory -->
+    <linearGradient id="ivoryTop" x1="320" y1="268" x2="720" y2="660" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="68%" stop-color="#F5F1E8"/>
+      <stop offset="100%" stop-color="#E3DDD2"/>
+    </linearGradient>
+
+    <!-- Lower feather vane: terracotta warmth -->
+    <linearGradient id="terracottaVane" x1="420" y1="320" x2="748" y2="700" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EC9576"/>
+      <stop offset="55%" stop-color="#D97757"/>
+      <stop offset="100%" stop-color="#BD5E3F"/>
+    </linearGradient>
+
+    <!-- Slate-teal code accent -->
+    <linearGradient id="tealAccent" x1="504" y1="542" x2="620" y2="542" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7BC4D6"/>
+      <stop offset="100%" stop-color="#539FB3"/>
+    </linearGradient>
+
+    <!-- Soft drop shadow -->
+    <filter id="emblemShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#090807" flood-opacity="0.48"/>
+    </filter>
+  </defs>
+
+  <!-- macOS App Icon Base -->
+  <rect x="84" y="84" width="856" height="856" rx="196" fill="url(#bgGrad)"/>
+  <rect x="84" y="84" width="856" height="856" rx="196" fill="url(#ambientGlow)"/>
+  <rect x="88" y="88" width="848" height="848" rx="192" fill="none" stroke="url(#rimStroke)" stroke-width="6"/>
+
+  <!-- Feather + Code Emblem -->
+  <g filter="url(#emblemShadow)">
+    <!-- Upper-left feather wing (single clean sculpted path, zero overlap) -->
+    <path d="M 744 268
+             L 354 658
+             C 340 672, 326 664, 328 644
+             C 338 544, 378 446, 448 376
+             C 526 298, 632 262, 744 268 Z"
+          fill="url(#ivoryTop)"/>
+
+    <!-- Lower-right feather wing (upper segment with clean bevel) -->
+    <path d="M 750 296
+             C 750 388, 718 474, 654 540
+             L 614 540
+             C 656 486, 682 422, 690 356
+             L 750 296 Z"
+          fill="url(#terracottaVane)"/>
+
+    <!-- Lower-right feather wing (lower segment) -->
+    <path d="M 616 580
+             C 550 644, 466 682, 372 692
+             L 418 646
+             C 478 638, 530 616, 574 580
+             Z"
+          fill="url(#terracottaVane)" fill-opacity="0.94"/>
+
+    <!-- Minimal quill spine -->
+    <path d="M 278 746 L 672 352"
+          stroke="#FAF9F5" stroke-width="26" stroke-linecap="round"/>
+
+    <!-- Dual-engine code accent bars nested cleanly inside the notch -->
+    <path d="M 516 544 L 606 544"
+          stroke="url(#tealAccent)" stroke-width="24" stroke-linecap="round"/>
+    <path d="M 456 604 L 542 604"
+          stroke="#FAF9F5" stroke-opacity="0.90" stroke-width="20" stroke-linecap="round"/>
+  </g>
+</svg>
