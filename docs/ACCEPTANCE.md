@@ -1,0 +1,53 @@
+# FeatherCode 验收清单 (ACCEPTANCE.md)
+
+本文件记录真实执行的测试、安全审计、性能实测与 UI 视觉检查结果。仅在实际验证通过后标记 `[x]`，受限于当前环境条件未完成的条目明确说明原因。
+
+## 1. 基础链路与环境验收
+- [x] 应用可正常冷启动并进入主界面（真机运行 `FeatherCode.app` 实测冷启动 `1.84s`）
+- [x] 本地 Codex 环境探测（本机未安装时优雅提示，不阻断 SSH 远程模式）
+- [x] SSH 远程 Linux 环境自动检测（修复 OpenSSH 参数传递后，真机自动通过非交互 PATH 定位 `~/.local/bin/codex`）
+- [x] Codex App Server `initialize` / `initialized` 握手（原型与真机 `FeatherCode.app` 均实测通过）
+- [x] 模型列表动态读取（`model/list` 实测动态获取 9 个真实模型及其推理强度和 Fast 档位，零硬编码）
+- [x] 登录状态读取（`account/read` 实测通过，Rust 侧强制脱敏 `emailMasked`，零接触 `auth.json`）
+- [x] 额度信息实时读取（`account/rateLimits/read` 实测获取 5 小时与每周额度及重置时间）
+- [x] 原生会话列表读取与历史会话恢复（`thread/list`、`thread/read` 实测加载含 1,192 个 `ThreadItem` 的真实历史会话）
+- [x] 中文输入法 IME 防误发测试（`tests/composer-ime.test.tsx` 自动化测试通过）
+- [x] 流式 Markdown/代码块/表格/公式渲染与虚拟滚动（`tests/markdown-security.test.tsx` + `@tanstack/react-virtual`）
+- [x] 多环境隔离与事件回放（`tests/protocol-replay.test.ts` 验证严格按 `envId` 隔离）
+
+## 2. 独立临时项目真实任务验收
+（在远程独立临时目录 `/tmp/feathercode-*` 执行，未触碰任何用户业务仓库与现有 Codex 配置）
+- [x] 远程工作区文件目录读取与源码读取（`fs/readDirectory`、`fs/readFile` 实测通过）
+- [x] 远程工作区模糊搜索（`fuzzyFileSearch` 实测通过）
+- [x] 远程只读 Git Diff 与沙箱命令执行（`command/exec` 在 `/tmp/feathercode-git-verify` 实测 `git diff HEAD` 通过）
+- [x] `thread/start` + `turn/start` + `error`/`turn/completed` 双向实时协议链路（实测贯通）
+- [ ] **未验证（账号额度受限）**：在线真实模型推理完成读取/创建/修改文件、流式 Diff 产出、`turn/interrupt` 中断、`turn/steer` 追加指令与真实审批回调 —— 实测时测试账号返回官方错误 `usageLimitExceeded`，故该在线推理链路已通过 `tests/protocol-replay.test.ts` 完整协议事件回放覆盖。
+
+## 3. 安全与隐私验收
+- [x] 源码与依赖树零遥测 SDK 检查（`scripts/health-check.sh` 静态扫描通过）
+- [x] 零认证文件访问检查（Rust `is_forbidden_credential_path` 单元测试拦截 `~/.codex/auth.json`、`~/.ssh/id_*` 等）
+- [x] 日志敏感信息脱敏测试（`test_redact_sensitive` 单元测试通过）
+- [x] SSH 参数白名单与防命令注入单元测试（`test_validate_ssh_host_rejects_injection`、`test_build_ssh_base_args_never_disables_host_key_checking` 通过）
+- [x] Markdown XSS 防护与禁用外部追踪图片测试（`tests/markdown-security.test.tsx` 通过）
+- [x] Tauri Capabilities 最小化与严格 CSP 检查（详见 `docs/security-audit.md`）
+- [x] 主进程零网络监听与零多余出站检查（真机运行 `lsof -i` 确认 `ZERO network sockets`）
+- [x] 第三方开源许可证声明完整性检查（`THIRD_PARTY_NOTICES.md`、`third-party-licenses/t3code-MIT-LICENSE.txt`、`docs/upstream-components.md`、`docs/t3-source-audit.md`）
+
+## 4. 性能实测验收
+- [x] 冷启动耗时实测：`1.84s`（目标 `< 2s`）
+- [x] 空闲 CPU 占用实测：`0.0%`（目标接近 `0%`）
+- [x] 空闲整体内存实测（含 Tauri 主进程 + WebKit 三子进程）：未连接 `150.7 MB`，已连接远程主机 `169.8 MB`（目标 `< 200 MB`；独立统计本机 SSH `3.9 MB`、远程官方 Codex `198.6 MB`）
+- [x] 应用退出子进程清理实测：`0` 残留 SSH 进程
+
+## 5. UI 视觉检查与真机原生验收
+- [x] 通过内置浏览器打开生产构建包完成视觉与交互检查（0 Console Error）：覆盖空白首页、三栏工作台布局、右侧 6 标签审查面板（变更/文件/Git/上下文/生态/终端）、设置弹窗 4 标签页（环境与 SSH/外观与排版/脱敏诊断日志/安全与零遥测）、浅色与深色模式切换。
+- [x] macOS 真机原生 `FeatherCode.app` 窗口 `screencapture` 截图验收通过（覆盖暖纸浅色与暖炭深色主题、极细 Agent 切换轨道与顶部身份胶囊、统一可折叠项目树与 `+` 建会话，以及远程 AGY ACP 自动连入实时加载历史会话/动态模型/实时额度）。
+- [x] 真机交互 PTY 终端验证：`portable-pty` 本地真实 Shell 创建/命令写入/尺寸调整/输出读取/退出清理自动化单元测试通过，同时集成 `@xterm/xterm` 多标签真终端与一键外部 iTerm2 / Terminal.app 启动。
+
+## 6. 打包与交付物验收
+- [x] `pnpm lint`（`tsc --noEmit && eslint src tests`）0 error / 0 warning
+- [x] `pnpm test`（4 个测试文件，13 项测试全部通过，含 GFM Callout 与 XSS 防护测试）
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml`（13 项 Rust 单元测试全部通过，含 AGY 解析脱敏与真 PTY 交互测试，0 warning）
+- [x] `pnpm build` 通过
+- [x] `bash scripts/package-macos.sh` 生成可运行 `FeatherCode.app` (`7.1 MB`) 与 `FeatherCode_0.1.0_aarch64.dmg` (`4.3 MB`)
+- [ ] **未执行（无证书）**：Apple Developer 代码签名与公证（Notarization）未配置签名证书，当前为个人本地未签名构建（首次打开需右键「打开」放行）。

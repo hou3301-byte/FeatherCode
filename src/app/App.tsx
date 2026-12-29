@@ -1,0 +1,738 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import {
+  AlertCircle,
+  Download,
+  GitBranch,
+  Maximize2,
+  Minimize2,
+  PanelLeft,
+  PanelRight,
+  RefreshCw,
+  Sparkles,
+  Terminal,
+  X,
+} from "lucide-react";
+import { useAppStore } from "@/stores/useAppStore";
+import { deriveThreadTitle } from "@/i18n/zhCN";
+import { codexService, isTauriRuntime } from "@/services/codexService";
+import { AgentRail } from "@/features/sessions/AgentRail";
+import { LeftSidebar } from "@/features/sessions/LeftSidebar";
+import { MessageList } from "@/features/chat/MessageList";
+import { ChatComposer } from "@/features/chat/ChatComposer";
+import { ApprovalBanner } from "@/features/approvals/ApprovalBanner";
+import { UsagePopover } from "@/features/usage/UsagePopover";
+import { RightInspector } from "@/features/diff/RightInspector";
+import { SettingsModal } from "@/features/settings/SettingsModal";
+import { CommandPalette } from "@/app/CommandPalette";
+import type { ContentWidthMode, TurnRecord } from "@/types/codex";
+
+function buildThreadMarkdownExport(title: string, cwd: string, turns: TurnRecord[]): string {
+  const lines: string[] = [
+    `# ${title}`,
+    "",
+    `- 工作目录：\`${cwd}\``,
+    `- 导出时间：${new Date().toLocaleString("zh-CN")}`,
+    "",
+    "---",
+    "",
+  ];
+  for (const turn of turns) {
+    for (const item of turn.items ?? []) {
+      if (item.type === "userMessage") {
+        const text = (item.content ?? [])
+          .filter((c) => c.type === "text" && c.text)
+          .map((c) => c.text)
+          .join("\n");
+        lines.push("## 用户", "", text, "");
+      } else if (item.type === "agentMessage" && item.text) {
+        lines.push("## Codex", "", item.text, "");
+      } else if (item.type === "commandExecution" && item.command) {
+        lines.push(`> 执行命令：\`${item.command}\``, "");
+      } else if (item.type === "fileChange" && item.changes?.length) {
+        lines.push(
+          `> 修改文件：${item.changes.map((c) => `\`${c.path}\``).join("、")}`,
+          ""
+        );
+      }
+    }
+  }
+  return lines.join("\n");
+}
+
+export const App: React.FC = () => {
+  const store = useAppStore();
+  const {
+    preferences,
+    sshHosts,
+    envProfiles,
+    activeEnvId,
+    envStates,
+    projectsByEnv,
+    selectedProjectPathByEnv,
+    threadMetaByEnv,
+    queuedMessagesByThread,
+    rightPanelTab,
+    gitSnapshotByKey,
+    mcpServersByEnv,
+    skillsByEnv,
+    previewFile,
+    settingsOpen,
+    commandPaletteOpen,
+    searchQuery,
+    showArchived,
+    diagnostics,
+    toastMessage,
+    writerLockConflict,
+  } = store;
+
+  // 初始化应用
+  useEffect(() => {
+    void store.bootstrap();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 主题与字号同步到根节点
+  useEffect(() => {
+    const root = document.documentElement;
+    const applyTheme = () => {
+      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const isDark =
+        preferences.theme === "dark" || (preferences.theme === "system" && prefersDark);
+      root.classList.toggle("dark", isDark);
+    };
+    applyTheme();
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", applyTheme);
+    root.style.setProperty("--fc-font-size", `${preferences.fontSize}px`);
+    root.style.setProperty("--fc-font-mono", preferences.codeFontFamily);
+    return () => mq.removeEventListener("change", applyTheme);
+  }, [preferences.theme, preferences.fontSize, preferences.codeFontFamily]);
+
+  // Toast 自动消失
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = setTimeout(() => store.clearToast(), 4000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toastMessage]);
+
+  const activeProfile = envProfiles.find((p) => p.id === activeEnvId) ?? null;
+  const activeEnvState = activeEnvId ? (envStates[activeEnvId] ?? null) : null;
+  const activeThreadId = activeEnvState?.activeThreadId ?? null;
+  const activeThreadSummary =
+    activeEnvState?.threads.find((t) => t.id === activeThreadId) ?? null;
+  const activeTurns = useMemo(
+    () => (activeThreadId ? (activeEnvState?.turnsByThread[activeThreadId] ?? []) : []),
+    [activeEnvState?.turnsByThread, activeThreadId]
+  );
+
+  const effectiveCwd =
+    activeThreadSummary?.cwd ??
+    (activeEnvId ? selectedProjectPathByEnv[activeEnvId] : null) ??
+    activeProfile?.defaultCwd ??
+    null;
+
+  const gitSnapshot =
+    activeEnvId && effectiveCwd
+      ? (gitSnapshotByKey[`${activeEnvId}:${effectiveCwd}`] ?? null)
+      : null;
+
+  const [reviewDiffOverride, setReviewDiffOverride] = useState<string | null>(null);
+  const contentWidth: ContentWidthMode = preferences.contentWidth ?? "comfortable";
+
+  useEffect(() => {
+    setReviewDiffOverride(null);
+  }, [activeEnvId, activeThreadId]);
+
+  const cycleContentWidth = () => {
+    const order: ContentWidthMode[] = ["comfortable", "wide", "full"];
+    const next = order[(order.indexOf(contentWidth) + 1) % order.length];
+    void store.updatePreferences({ contentWidth: next });
+  };
+
+  const contentWidthLabel =
+    contentWidth === "full" ? "全宽" : contentWidth === "wide" ? "宽屏" : "舒适";
+
+  const isRunning = activeTurns.some((t) => t.status === "inProgress");
+  const activeTurnDiff = useMemo(() => {
+    for (let i = activeTurns.length - 1; i >= 0; i--) {
+      if (activeTurns[i].turnDiff?.trim()) return activeTurns[i].turnDiff!;
+    }
+    // 若未推送 turn/diff/updated，则聚合本轮 fileChange 补丁作为兜底
+    const last = activeTurns[activeTurns.length - 1];
+    if (!last) return "";
+    const parts: string[] = [];
+    for (const it of last.items ?? []) {
+      if (it.type === "fileChange" && Array.isArray(it.changes)) {
+        for (const ch of it.changes) {
+          if (ch.diff) parts.push(`diff --git a/${ch.path} b/${ch.path}\n${ch.diff}`);
+        }
+      }
+    }
+    return parts.join("\n");
+  }, [activeTurns]);
+
+  const activePendingRequests = useMemo(() => {
+    const all = activeEnvState?.pendingRequests ?? [];
+    if (!activeThreadId) return all;
+    return all.filter((r) => !r.threadId || r.threadId === activeThreadId);
+  }, [activeEnvState?.pendingRequests, activeThreadId]);
+
+  const threadSettings = activeEnvId
+    ? store.getThreadSettings(activeEnvId, activeThreadId)
+    : {
+        model: null,
+        effort: null,
+        serviceTier: null,
+        approvalPolicy: "default" as const,
+        sandboxMode: "default" as const,
+      };
+
+  const handleExportThread = useCallback(async () => {
+    if (!activeThreadSummary || activeTurns.length === 0) {
+      store.showToast("info", "当前会话暂无可导出的对话内容");
+      return;
+    }
+    const title = deriveThreadTitle(activeThreadSummary.name, activeThreadSummary.preview);
+    const md = buildThreadMarkdownExport(title, activeThreadSummary.cwd, activeTurns);
+    if (!isTauriRuntime()) return;
+    const target = await saveDialog({
+      defaultPath: `${title.replace(/[/\\:*?"<>|]/g, "_")}.md`,
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    if (typeof target === "string" && target) {
+      await codexService.exportMarkdownFile(target, md);
+      store.showToast("success", "会话已导出为 Markdown 文件");
+    }
+  }, [activeThreadSummary, activeTurns, store]);
+
+  const handleOpenNewWindow = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    const label = `window-${Date.now()}`;
+    new WebviewWindow(label, {
+      url: "index.html",
+      title: "FeatherCode",
+      width: 1280,
+      height: 820,
+      titleBarStyle: "overlay",
+      hiddenTitle: true,
+    });
+  }, []);
+
+  // 全局快捷键：⌘1~⌘9 切换 Agent 环境、⌘K 命令面板、⌘N 新会话、⌘, 设置、⌘B 左侧栏、⇧⌘D Diff 面板、⇧⌘N 新窗口
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      if (!e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "9") {
+        const idx = Number(e.key) - 1;
+        const target = envProfiles[idx];
+        if (target) {
+          e.preventDefault();
+          void store.switchEnv(target.id);
+        }
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === "k") {
+        e.preventDefault();
+        store.setCommandPaletteOpen(!store.commandPaletteOpen);
+      } else if (k === ",") {
+        e.preventDefault();
+        store.setSettingsOpen(!store.settingsOpen);
+      } else if (k === "b") {
+        e.preventDefault();
+        void store.updatePreferences({ leftSidebarOpen: !store.preferences.leftSidebarOpen });
+      } else if (k === "d" && e.shiftKey) {
+        e.preventDefault();
+        void store.updatePreferences({ rightSidebarOpen: !store.preferences.rightSidebarOpen });
+      } else if (k === "n" && e.shiftKey) {
+        e.preventDefault();
+        handleOpenNewWindow();
+      } else if (k === "n" && !e.shiftKey) {
+        e.preventDefault();
+        if (activeEnvId) void store.createNewThread(activeEnvId);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeEnvId, envProfiles, handleOpenNewWindow, store]);
+
+  // 左右侧栏拖拽调整宽度
+  const dragState = useRef<{ side: "left" | "right"; startX: number; startW: number } | null>(null);
+  const startResize = (side: "left" | "right", e: React.MouseEvent) => {
+    e.preventDefault();
+    dragState.current = {
+      side,
+      startX: e.clientX,
+      startW: side === "left" ? preferences.leftSidebarWidth : preferences.rightSidebarWidth,
+    };
+    const onMove = (ev: MouseEvent) => {
+      if (!dragState.current) return;
+      const dx = ev.clientX - dragState.current.startX;
+      if (dragState.current.side === "left") {
+        const nextW = Math.max(210, Math.min(400, dragState.current.startW + dx));
+        void store.updatePreferences({ leftSidebarWidth: nextW });
+      } else {
+        const nextW = Math.max(320, Math.min(720, dragState.current.startW - dx));
+        void store.updatePreferences({ rightSidebarWidth: nextW });
+      }
+    };
+    const onUp = () => {
+      dragState.current = null;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const currentDraft =
+    activeEnvId && activeThreadId
+      ? (threadMetaByEnv[activeEnvId]?.[activeThreadId]?.draft ?? "")
+      : "";
+
+  const threadTitle = activeThreadSummary
+    ? deriveThreadTitle(activeThreadSummary.name, activeThreadSummary.preview)
+    : "FeatherCode";
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      {/* 最左侧极细 Agent 轨道栏（常驻可见，1-click / ⌘1~⌘9 瞬切） */}
+      <AgentRail
+        profiles={envProfiles}
+        activeEnvId={activeEnvId}
+        allEnvStates={envStates}
+        threadMetaByEnv={threadMetaByEnv}
+        onSwitchEnv={(id) => void store.switchEnv(id)}
+        onOpenSettings={() => store.setSettingsOpen(true)}
+        onOpenCommandPalette={() => store.setCommandPaletteOpen(true)}
+      />
+
+      {/* 左侧项目与会话栏 */}
+      {preferences.leftSidebarOpen && (
+        <div
+          style={{ width: `min(${preferences.leftSidebarWidth}px, 30vw)` }}
+          className="relative h-full shrink-0"
+        >
+          <LeftSidebar
+            profiles={envProfiles}
+            activeEnvId={activeEnvId}
+            envState={activeEnvState}
+            allEnvStates={envStates}
+            projects={activeEnvId ? (projectsByEnv[activeEnvId] ?? []) : []}
+            selectedProjectPath={activeEnvId ? (selectedProjectPathByEnv[activeEnvId] ?? null) : null}
+            threadMeta={activeEnvId ? (threadMetaByEnv[activeEnvId] ?? {}) : {}}
+            searchQuery={searchQuery}
+            showArchived={showArchived}
+            onSwitchEnv={(id) => void store.switchEnv(id)}
+            onReconnect={() => activeEnvId && void store.connectEnv(activeEnvId)}
+            onAddProject={(p) =>
+              activeEnvId ? store.addProject(activeEnvId, p) : Promise.resolve()
+            }
+            onTogglePinProject={(proj) =>
+              activeEnvId ? store.togglePinProject(activeEnvId, proj) : Promise.resolve()
+            }
+            onRemoveProject={(p) =>
+              activeEnvId ? store.removeProject(activeEnvId, p) : Promise.resolve()
+            }
+            onSelectProject={(p) => activeEnvId && void store.selectProject(activeEnvId, p)}
+            onSearchChange={(q) => store.setSearchQuery(q)}
+            onToggleArchived={() => {
+              const next = !showArchived;
+              store.setShowArchived(next);
+              if (activeEnvId) void store.refreshThreads(activeEnvId, { archived: next });
+            }}
+            onRefreshThreads={() => activeEnvId && void store.refreshThreads(activeEnvId)}
+            onNewThread={(cwd) => activeEnvId && void store.createNewThread(activeEnvId, cwd)}
+            onSelectThread={(tid) => activeEnvId && void store.selectThread(activeEnvId, tid)}
+            onRenameThread={(tid, name) =>
+              activeEnvId ? store.renameThread(activeEnvId, tid, name) : Promise.resolve()
+            }
+            onArchiveThread={(tid, arch) =>
+              activeEnvId ? store.archiveThread(activeEnvId, tid, arch) : Promise.resolve()
+            }
+            onTogglePinThread={(tid) =>
+              activeEnvId ? store.togglePinThread(activeEnvId, tid) : Promise.resolve()
+            }
+            onOpenSettings={() => store.setSettingsOpen(true)}
+          />
+          <div
+            onMouseDown={(e) => startResize("left", e)}
+            className="absolute top-0 right-0 h-full w-1 cursor-col-resize hover:bg-accent/40"
+          />
+        </div>
+      )}
+
+      {/* 中间主工作区 */}
+      <main className="flex min-w-0 flex-1 flex-col bg-background">
+        {/* 顶部轻盈融合标题栏（无硬边框隔断，自然融于暖纸画布） */}
+        <header
+          data-tauri-drag-region
+          className={`flex h-12 shrink-0 items-center justify-between gap-2 bg-background/90 pr-4 ${
+            preferences.leftSidebarOpen ? "pl-3.5" : "pl-6"
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                void store.updatePreferences({ leftSidebarOpen: !preferences.leftSidebarOpen })
+              }
+              className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+              title="切换左侧项目栏 (⌘B)"
+            >
+              <PanelLeft className="h-4 w-4" />
+            </button>
+
+            {/* 当前 Agent 身份胶囊（收起左侧栏时也能一眼确认引擎与所在主机） */}
+            {activeProfile && (
+              <button
+                type="button"
+                onClick={() => store.setSettingsOpen(true)}
+                title={`${activeProfile.agentKind === "agy" ? "AGY" : "Codex"} · ${activeProfile.name}（点击管理环境）`}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight transition-opacity hover:opacity-85 ${
+                  activeProfile.agentKind === "agy"
+                    ? "bg-accent-subtle text-accent"
+                    : "bg-codex-subtle text-codex"
+                }`}
+              >
+                {activeProfile.agentKind === "agy" ? (
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                ) : (
+                  <Terminal className="h-3 w-3 shrink-0" />
+                )}
+                <span>{activeProfile.agentKind === "agy" ? "AGY" : "Codex"}</span>
+                <span className="opacity-55">·</span>
+                <span className="max-w-[110px] truncate font-mono text-[10.5px] font-medium">
+                  {activeProfile.kind === "local"
+                    ? "Mac"
+                    : activeProfile.sshHost || activeProfile.name}
+                </span>
+              </button>
+            )}
+
+            <h1 className="truncate text-[13px] font-medium text-foreground">{threadTitle}</h1>
+            {effectiveCwd && (
+              <span
+                className="hidden max-w-[220px] truncate rounded-full bg-surface-elevated px-2.5 py-0.5 font-mono text-[11px] text-muted md:inline"
+                title={effectiveCwd}
+              >
+                {effectiveCwd.split("/").filter(Boolean).pop()}
+              </span>
+            )}
+            {gitSnapshot?.isGitRepo && gitSnapshot.branch && (
+              <button
+                type="button"
+                onClick={() => store.setRightPanelTab("git", true)}
+                className="hidden items-center gap-1 rounded-full bg-surface-elevated/80 px-2.5 py-0.5 font-mono text-[11px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground sm:inline-flex"
+              >
+                <GitBranch className="h-3 w-3" />
+                <span>{gitSnapshot.branch}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={cycleContentWidth}
+              className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-surface-elevated/70 px-2.5 py-1 text-[11px] font-medium text-muted transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground"
+              title={`当前阅读宽度：${contentWidthLabel}（点击切换 舒适 / 宽屏 / 全宽）`}
+            >
+              {contentWidth === "full" ? (
+                <Minimize2 className="h-3 w-3" />
+              ) : (
+                <Maximize2 className="h-3 w-3" />
+              )}
+              <span>{contentWidthLabel}</span>
+            </button>
+            <UsagePopover
+              account={activeEnvState?.account ?? null}
+              rateLimits={activeEnvState?.rateLimits ?? null}
+              tokenUsage={
+                activeThreadId ? (activeEnvState?.tokenUsageByThread[activeThreadId] ?? null) : null
+              }
+              supportsRateLimits={activeEnvState?.capabilities?.supportsRateLimits ?? true}
+              onRefresh={() => activeEnvId && void store.refreshRateLimits(activeEnvId)}
+              onCompact={activeThreadId ? () => void store.compactActiveThread() : undefined}
+            />
+            {activeThreadId && (
+              <button
+                type="button"
+                onClick={() => void handleExportThread()}
+                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                title="导出当前会话为 Markdown"
+              >
+                <Download className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                void store.updatePreferences({ rightSidebarOpen: !preferences.rightSidebarOpen })
+              }
+              className={`rounded-lg p-1.5 transition-colors ${
+                preferences.rightSidebarOpen
+                  ? "bg-surface-elevated text-foreground"
+                  : "text-muted hover:bg-surface-hover hover:text-foreground"
+              }`}
+              title="切换右侧审查面板 (⇧⌘D)"
+            >
+              <PanelRight className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* 断线告警条（当会话已有历史但 SSH/进程断开时明确提示） */}
+        {activeEnvState &&
+          activeEnvState.connectionState !== "connected" &&
+          activeEnvState.connectionState !== "connecting" &&
+          activeTurns.length > 0 && (
+            <div className="flex items-center justify-between gap-2 border-b border-danger/30 bg-danger/10 px-4 py-1.5 text-xs text-danger">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {activeEnvState.lastExitEvent?.detail ||
+                    activeEnvState.connectionDetail ||
+                    "连接已断开"}
+                  {activeEnvState.lastExitEvent?.taskMayContinueRemotely
+                    ? "（Daemon 代理模式：远程任务可能仍在后台运行）"
+                    : "（直连模式：连接断开后当前轮次已中止）"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => activeEnvId && void store.connectEnv(activeEnvId)}
+                className="inline-flex shrink-0 items-center gap-1 rounded bg-danger px-2 py-0.5 text-[11px] font-medium text-white hover:opacity-90"
+              >
+                <RefreshCw className="h-3 w-3" />
+                重连
+              </button>
+            </div>
+          )}
+
+        {/* 消息流主区（按 envId+threadId 隔离 key，切 Agent/会话时彻底重置虚拟列表高度缓存，避免旧高度遮挡实时执行过程） */}
+        <MessageList
+          key={`${activeEnvId ?? "none"}:${activeThreadId ?? "new"}`}
+          viewKey={`${activeEnvId ?? "none"}:${activeThreadId ?? "new"}`}
+          profile={activeProfile}
+          connectionState={activeEnvState?.connectionState ?? "disconnected"}
+          connectionDetail={activeEnvState?.connectionDetail ?? null}
+          lastExitEvent={activeEnvState?.lastExitEvent ?? null}
+          turns={activeTurns}
+          activePlan={activeThreadId ? (activeEnvState?.planByThread[activeThreadId] ?? null) : null}
+          compactedAt={
+            activeThreadId ? (activeEnvState?.compactedNoticeByThread[activeThreadId] ?? null) : null
+          }
+          cwd={effectiveCwd}
+          contentWidth={contentWidth}
+          onReconnect={() => activeEnvId && void store.connectEnv(activeEnvId)}
+          onOpenSettings={() => store.setSettingsOpen(true)}
+          onOpenDiff={(diffText) => {
+            setReviewDiffOverride(diffText ?? null);
+            store.setRightPanelTab("diff", true);
+          }}
+          onOpenFile={(target) => {
+            if (!activeEnvId || !effectiveCwd) return;
+            const full = target.startsWith("/")
+              ? target
+              : `${effectiveCwd.replace(/\/$/, "")}/${target}`;
+            void store.openFilePreview(activeEnvId, effectiveCwd, full);
+          }}
+          onQuickPrompt={(prompt) => void store.sendUserMessage({ text: prompt })}
+          onSyncThread={
+            activeEnvId && activeThreadId
+              ? () => void store.syncThreadState(activeEnvId, activeThreadId)
+              : undefined
+          }
+        />
+
+        {/* 审批与用户输入请求条 */}
+        <ApprovalBanner
+          requests={activePendingRequests}
+          onRespond={(req, resp) => store.respondApprovalRequest(req, resp)}
+        />
+
+        {/* 会话写锁冲突（被其他客户端或终端进程占用）一键派生继续条 */}
+        {writerLockConflict &&
+          writerLockConflict.envId === activeEnvId &&
+          writerLockConflict.threadId === activeThreadId && (
+            <div className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-3 rounded-2xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs">
+              <div className="flex min-w-0 items-center gap-2 text-foreground">
+                <AlertCircle className="h-4 w-4 shrink-0 text-warning" />
+                <span className="leading-relaxed">
+                  当前历史会话正被其他 Codex 进程（如终端 CLI、其他编辑器客户端或后台 Daemon）占用写锁。可关闭对方会话，或直接继承全部历史派生新会话继续执行。
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void store.forkLockedThreadAndSend()}
+                  className="rounded-xl bg-accent px-3 py-1.5 font-medium text-accent-fg transition-colors hover:bg-accent-hover"
+                >
+                  派生新会话继续
+                </button>
+                <button
+                  type="button"
+                  onClick={() => store.clearWriterLockConflict()}
+                  className="rounded-lg p-1 text-subtle hover:bg-surface-hover hover:text-foreground"
+                  title="忽略提示"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+        {/* 底部消息输入框 */}
+        <ChatComposer
+          envId={activeEnvId}
+          profile={activeProfile}
+          cwd={effectiveCwd}
+          disabled={activeEnvState?.connectionState !== "connected"}
+          isRunning={isRunning}
+          draft={currentDraft}
+          contentWidth={contentWidth}
+          models={activeEnvState?.models ?? []}
+          settings={threadSettings}
+          tokenUsage={
+            activeThreadId ? (activeEnvState?.tokenUsageByThread[activeThreadId] ?? null) : null
+          }
+          queuedMessages={activeThreadId ? (queuedMessagesByThread[activeThreadId] ?? []) : []}
+          onDraftChange={(val) => {
+            if (activeEnvId && activeThreadId) {
+              void store.saveThreadDraft(activeEnvId, activeThreadId, val);
+            }
+          }}
+          onSettingsChange={(patch) => {
+            if (activeEnvId) store.updateThreadSettings(activeEnvId, activeThreadId, patch);
+          }}
+          onSend={(payload) => store.sendUserMessage(payload)}
+          onInterrupt={() => store.interruptActiveTurn()}
+          onRemoveQueued={(msgId) =>
+            activeThreadId && store.removeQueuedMessage(activeThreadId, msgId)
+          }
+          onSlashAction={(action) => {
+            if (action === "compact") void store.compactActiveThread();
+            else if (action === "newThread" && activeEnvId) void store.createNewThread(activeEnvId);
+            else if (action === "openDiff") store.setRightPanelTab("diff", true);
+            else if (action === "openMcp") store.setRightPanelTab("mcp", true);
+            else if (action === "openContext") store.setRightPanelTab("context", true);
+            else if (action === "exportThread") void handleExportThread();
+          }}
+        />
+      </main>
+
+      {/* 右侧可折叠审查面板（默认收起） */}
+      {preferences.rightSidebarOpen && (
+        <div
+          style={{ width: `min(${preferences.rightSidebarWidth}px, 42vw)` }}
+          className="relative h-full shrink-0"
+        >
+          <div
+            onMouseDown={(e) => startResize("right", e)}
+            className="absolute top-0 left-0 z-10 h-full w-1 cursor-col-resize hover:bg-accent/40"
+          />
+          <RightInspector
+            envId={activeEnvId}
+            cwd={effectiveCwd}
+            connected={activeEnvState?.connectionState === "connected"}
+            activeTab={rightPanelTab}
+            onTabChange={(tab) => store.setRightPanelTab(tab, true)}
+            onClose={() => void store.updatePreferences({ rightSidebarOpen: false })}
+            turnDiffText={reviewDiffOverride ?? activeTurnDiff}
+            sessionModifiedPaths={
+              activeThreadId
+                ? (activeEnvState?.agentModifiedPathsByThread[activeThreadId] ?? [])
+                : []
+            }
+            gitSnapshot={gitSnapshot}
+            onRefreshGit={() =>
+              activeEnvId && effectiveCwd && void store.refreshGitWorkspace(activeEnvId, effectiveCwd)
+            }
+            previewFile={previewFile}
+            onOpenFile={(targetPath) =>
+              activeEnvId && effectiveCwd
+                ? store.openFilePreview(activeEnvId, effectiveCwd, targetPath)
+                : Promise.resolve()
+            }
+            onOpenFileInSystem={(targetPath) =>
+              activeEnvId && effectiveCwd
+                ? store.openFileInSystem(activeEnvId, effectiveCwd, targetPath)
+                : Promise.resolve()
+            }
+            account={activeEnvState?.account ?? null}
+            rateLimits={activeEnvState?.rateLimits ?? null}
+            tokenUsage={
+              activeThreadId ? (activeEnvState?.tokenUsageByThread[activeThreadId] ?? null) : null
+            }
+            config={activeEnvState?.config ?? null}
+            onRefreshRateLimits={() => activeEnvId && void store.refreshRateLimits(activeEnvId)}
+            mcpServers={activeEnvId ? (mcpServersByEnv[activeEnvId] ?? []) : []}
+            skills={activeEnvId ? (skillsByEnv[activeEnvId] ?? []) : []}
+            onRefreshMcpAndSkills={() =>
+              activeEnvId && void store.refreshMcpAndSkills(activeEnvId, effectiveCwd ?? undefined)
+            }
+          />
+        </div>
+      )}
+
+      {/* 全局设置弹窗 */}
+      <SettingsModal
+        open={settingsOpen}
+        onOpenChange={(v) => store.setSettingsOpen(v)}
+        profiles={envProfiles}
+        sshHosts={sshHosts}
+        preferences={preferences}
+        diagnostics={diagnostics}
+        onSaveProfile={(input) => store.saveEnvProfile(input)}
+        onDeleteProfile={(id) => store.deleteEnvProfile(id)}
+        onConnectProfile={(id) => store.switchEnv(id)}
+        onUpdatePreferences={(patch) => store.updatePreferences(patch)}
+        onRefreshDiagnostics={() => store.refreshDiagnostics()}
+        onClearDiagnostics={() => store.clearDiagnostics()}
+      />
+
+      {/* 全局命令面板 ⌘K */}
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={(v) => store.setCommandPaletteOpen(v)}
+        profiles={envProfiles}
+        threads={activeEnvState?.threads ?? []}
+        onNewThread={() => activeEnvId && void store.createNewThread(activeEnvId)}
+        onSelectThread={(id) => activeEnvId && void store.selectThread(activeEnvId, id)}
+        onSwitchEnv={(id) => void store.switchEnv(id)}
+        onOpenRightTab={(tab) => store.setRightPanelTab(tab, true)}
+        onCompact={() => void store.compactActiveThread()}
+        onExportThread={() => void handleExportThread()}
+        onOpenSettings={() => store.setSettingsOpen(true)}
+        onNewWindow={handleOpenNewWindow}
+      />
+
+      {/* 轻量底部 Toast */}
+      {toastMessage && (
+        <div
+          className={`fc-popover-card fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-full border px-4 py-2 text-xs ${
+            toastMessage.type === "error"
+              ? "border-danger/35 bg-surface text-danger"
+              : toastMessage.type === "success"
+                ? "border-success/35 bg-surface text-success"
+                : "border-border bg-surface text-foreground"
+          }`}
+        >
+          <span>{toastMessage.text}</span>
+          <button
+            type="button"
+            onClick={() => store.clearToast()}
+            className="text-subtle hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

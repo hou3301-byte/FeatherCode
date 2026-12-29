@@ -1,0 +1,38 @@
+[package]
+name = "feathercode"
+version = "0.1.0"
+description = "FeatherCode - 轻量级个人专属 Codex macOS 桌面客户端"
+authors = ["FeatherCode"]
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "feathercode_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+regex = "1"
+base64 = "0.22"
+portable-pty = "0.8"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

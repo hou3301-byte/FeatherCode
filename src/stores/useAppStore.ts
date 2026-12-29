@@ -1,0 +1,1358 @@
+import { create } from "zustand";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { codexService, isTauriRuntime, subscribeAppEvents } from "@/services/codexService";
+import { terminalBus } from "@/services/terminalBus";
+import {
+  createEmptyEnvRuntimeState,
+  reduceAppEvent,
+  type EnvRuntimeState,
+} from "@/stores/eventReducer";
+import type {
+  AppEvent,
+  AppUiPreferences,
+  ApprovalPolicyOption,
+  CodexModel,
+  DiagnosticEntry,
+  EnvProfile,
+  GitWorkspaceSnapshot,
+  McpServerStatusItem,
+  PendingServerRequest,
+  RightPanelTab,
+  SandboxModeOption,
+  SkillMetadataItem,
+  SshHostEntry,
+  ThreadLocalMeta,
+  ThreadSummary,
+  TurnRecord,
+  WorkspaceProject,
+} from "@/types/codex";
+
+export interface ThreadRuntimeSettings {
+  model: string | null;
+  effort: string | null;
+  serviceTier: string | null; // "priority" for Fast, null for default
+  approvalPolicy: ApprovalPolicyOption;
+  sandboxMode: SandboxModeOption;
+}
+
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  attachments: Array<{ type: "localImage" | "mention" | "skill"; path: string; name?: string }>;
+  createdAt: number;
+}
+
+const DEFAULT_PREFERENCES: AppUiPreferences = {
+  theme: "system",
+  fontSize: 14,
+  codeFontFamily: '"SF Mono", Menlo, Monaco, ui-monospace, monospace',
+  leftSidebarWidth: 268,
+  leftSidebarOpen: true,
+  rightSidebarWidth: 420,
+  rightSidebarOpen: false,
+  lastEnvId: null,
+  lastProjectPathByEnv: {},
+  desktopNotifications: true,
+};
+
+interface AppStoreState {
+  initialized: boolean;
+  preferences: AppUiPreferences;
+  sshHosts: SshHostEntry[];
+  envProfiles: EnvProfile[];
+  activeEnvId: string | null;
+  envStates: Record<string, EnvRuntimeState>;
+  projectsByEnv: Record<string, WorkspaceProject[]>;
+  selectedProjectPathByEnv: Record<string, string | null>;
+  threadMetaByEnv: Record<string, Record<string, ThreadLocalMeta>>;
+  threadSettingsByKey: Record<string, ThreadRuntimeSettings>;
+  queuedMessagesByThread: Record<string, QueuedMessage[]>;
+
+  // 右侧与全局 UI 面板状态
+  rightPanelTab: RightPanelTab;
+  gitSnapshotByKey: Record<string, GitWorkspaceSnapshot>;
+  mcpServersByEnv: Record<string, McpServerStatusItem[]>;
+  skillsByEnv: Record<string, SkillMetadataItem[]>;
+  previewFile: {
+    path: string;
+    fileKind?: "text" | "image" | "pdf" | "binary" | "directory";
+    mimeType?: string;
+    content: string;
+    dataBase64?: string | null;
+    entries?: Array<{ name: string; path: string; isDirectory: boolean }>;
+    truncated: boolean;
+    sizeBytes: number;
+  } | null;
+  settingsOpen: boolean;
+  commandPaletteOpen: boolean;
+  searchQuery: string;
+  showArchived: boolean;
+  diagnostics: DiagnosticEntry[];
+  toastMessage: { type: "info" | "error" | "success"; text: string } | null;
+  writerLockConflict: {
+    envId: string;
+    threadId: string;
+    text: string;
+    attachments: Array<{ type: "localImage" | "mention" | "skill"; path: string; name?: string }>;
+  } | null;
+
+  // 核心动作
+  bootstrap: () => Promise<void>;
+  updatePreferences: (patch: Partial<AppUiPreferences>) => Promise<void>;
+  setRightPanelTab: (tab: RightPanelTab, open?: boolean) => void;
+  setSettingsOpen: (open: boolean) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setSearchQuery: (q: string) => void;
+  setShowArchived: (show: boolean) => void;
+  showToast: (type: "info" | "error" | "success", text: string) => void;
+  clearToast: () => void;
+  clearWriterLockConflict: () => void;
+  forkLockedThreadAndSend: () => Promise<void>;
+
+  // 环境管理
+  refreshEnvProfiles: () => Promise<void>;
+  saveEnvProfile: (input: Parameters<typeof codexService.saveEnvProfile>[0]) => Promise<EnvProfile>;
+  deleteEnvProfile: (envId: string) => Promise<void>;
+  switchEnv: (envId: string) => Promise<void>;
+  connectEnv: (envId: string) => Promise<void>;
+  disconnectEnv: (envId: string) => Promise<void>;
+
+  // 项目管理
+  addProject: (envId: string, path: string, name?: string) => Promise<void>;
+  togglePinProject: (envId: string, project: WorkspaceProject) => Promise<void>;
+  removeProject: (envId: string, path: string) => Promise<void>;
+  selectProject: (envId: string, path: string | null) => Promise<void>;
+
+  // 会话管理
+  refreshThreads: (envId: string, opts?: { searchTerm?: string; archived?: boolean }) => Promise<void>;
+  selectThread: (envId: string, threadId: string) => Promise<void>;
+  syncThreadState: (envId: string, threadId: string) => Promise<void>;
+  createNewThread: (envId: string, cwd?: string | null) => Promise<string | null>;
+  renameThread: (envId: string, threadId: string, name: string) => Promise<void>;
+  archiveThread: (envId: string, threadId: string, archived: boolean) => Promise<void>;
+  togglePinThread: (envId: string, threadId: string) => Promise<void>;
+  saveThreadDraft: (envId: string, threadId: string, draft: string) => Promise<void>;
+  compactActiveThread: () => Promise<void>;
+
+  // 模型与轮次设置
+  getThreadSettings: (envId: string, threadId: string | null) => ThreadRuntimeSettings;
+  updateThreadSettings: (
+    envId: string,
+    threadId: string | null,
+    patch: Partial<ThreadRuntimeSettings>
+  ) => void;
+
+  // 消息发送 / 追加 / 排队 / 中断 / 审批
+  sendUserMessage: (payload: {
+    text: string;
+    attachments?: Array<{ type: "localImage" | "mention" | "skill"; path: string; name?: string }>;
+    mode?: "auto" | "steer" | "queue";
+  }) => Promise<void>;
+  removeQueuedMessage: (threadId: string, msgId: string) => void;
+  interruptActiveTurn: () => Promise<void>;
+  respondApprovalRequest: (req: PendingServerRequest, response: unknown) => Promise<void>;
+
+  // 额度 / Git / MCP / Skills / 文件预览 / 诊断
+  refreshRateLimits: (envId: string) => Promise<void>;
+  refreshGitWorkspace: (envId: string, cwd: string) => Promise<void>;
+  refreshMcpAndSkills: (envId: string, cwd?: string) => Promise<void>;
+  openFilePreview: (envId: string, workspaceRoot: string, targetPath: string) => Promise<void>;
+  openFileInSystem: (envId: string, workspaceRoot: string, targetPath: string) => Promise<void>;
+  refreshDiagnostics: () => Promise<void>;
+  clearDiagnostics: () => Promise<void>;
+}
+
+// 16ms 动画帧级事件合批缓冲，防止高频流式 token 引起 React 过度渲染
+let eventBuffer: AppEvent[] = [];
+let flushScheduled = false;
+
+async function notifyNative(title: string, body: string, enabled: boolean) {
+  if (!enabled || !isTauriRuntime()) return;
+  try {
+    let granted = await isPermissionGranted();
+    if (!granted) {
+      const permission = await requestPermission();
+      granted = permission === "granted";
+    }
+    if (granted) {
+      sendNotification({ title, body });
+    }
+  } catch {
+    // 通知失败不影响主流程
+  }
+}
+
+async function updateDockBadge(pendingCount: number) {
+  if (!isTauriRuntime()) return;
+  try {
+    const win = getCurrentWindow();
+    await win.setBadgeCount(pendingCount > 0 ? pendingCount : undefined);
+  } catch {
+    // 忽略不支持的平台
+  }
+}
+
+function buildSandboxPolicy(mode: SandboxModeOption, cwd: string | null) {
+  if (mode === "default") return undefined;
+  if (mode === "danger-full-access") return { type: "dangerFullAccess" };
+  if (mode === "read-only") return { type: "readOnly", networkAccess: false };
+  return {
+    type: "workspaceWrite",
+    writableRoots: cwd ? [cwd] : [],
+    networkAccess: false,
+    excludeTmpdirEnvVar: false,
+    excludeSlashTmp: false,
+  };
+}
+
+export const useAppStore = create<AppStoreState>((set, get) => {
+  const flushEvents = () => {
+    flushScheduled = false;
+    if (eventBuffer.length === 0) return;
+    const batch = eventBuffer;
+    eventBuffer = [];
+
+    const prevState = get();
+    let nextEnvStates = { ...prevState.envStates };
+    let shouldOpenDiff = false;
+    const completedThreadsToDequeue: Array<{ envId: string; threadId: string }> = [];
+    const unreadToMark: Array<{ envId: string; threadId: string }> = [];
+    let approvalToast: string | null = null;
+
+    for (const ev of batch) {
+      const current = nextEnvStates[ev.envId] ?? createEmptyEnvRuntimeState(ev.envId);
+      const updated = reduceAppEvent(current, ev);
+      nextEnvStates = { ...nextEnvStates, [ev.envId]: updated };
+
+      if (ev.kind === "notification") {
+        if (ev.method === "turn/diff/updated" && typeof ev.params.diff === "string" && ev.params.diff.trim()) {
+          shouldOpenDiff = true;
+        }
+        if (ev.method === "turn/completed") {
+          const tid = String(ev.params.threadId ?? "");
+          if (tid) {
+            completedThreadsToDequeue.push({ envId: ev.envId, threadId: tid });
+            if (ev.envId !== prevState.activeEnvId || tid !== updated.activeThreadId) {
+              unreadToMark.push({ envId: ev.envId, threadId: tid });
+            } else {
+              void notifyNative("FeatherCode · 任务已完成", "当前会话轮次已执行完毕", prevState.preferences.desktopNotifications);
+            }
+          }
+        }
+      } else if (ev.kind === "serverRequest") {
+        approvalToast = "收到新的审批或用户输入请求，请及时确认";
+        void notifyNative("FeatherCode · 等待审批", "Codex 任务需要你的权限确认", prevState.preferences.desktopNotifications);
+      }
+    }
+
+    // 统计全部环境待审批数量用于 Dock 角标
+    const totalPending = Object.values(nextEnvStates).reduce(
+      (sum, st) => sum + st.pendingRequests.length,
+      0
+    );
+    void updateDockBadge(totalPending);
+
+    set((s) => ({
+      envStates: nextEnvStates,
+      preferences:
+        shouldOpenDiff && !s.preferences.rightSidebarOpen
+          ? { ...s.preferences, rightSidebarOpen: true }
+          : s.preferences,
+      rightPanelTab: shouldOpenDiff ? "diff" : s.rightPanelTab,
+      toastMessage: approvalToast ? { type: "info", text: approvalToast } : s.toastMessage,
+    }));
+
+    // 标记后台未读完成
+    for (const item of unreadToMark) {
+      const metaMap = get().threadMetaByEnv[item.envId] ?? {};
+      const existing = metaMap[item.threadId];
+      const nextMeta: ThreadLocalMeta = {
+        envId: item.envId,
+        threadId: item.threadId,
+        pinned: existing?.pinned ?? false,
+        unreadCompleted: true,
+        draft: existing?.draft ?? "",
+        customLabel: existing?.customLabel ?? null,
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+      set((s) => ({
+        threadMetaByEnv: {
+          ...s.threadMetaByEnv,
+          [item.envId]: { ...(s.threadMetaByEnv[item.envId] ?? {}), [item.threadId]: nextMeta },
+        },
+      }));
+      if (isTauriRuntime()) {
+        void codexService.saveThreadMeta(nextMeta);
+      }
+    }
+
+    // 轮次结束后自动刷新额度，并出队发送排队消息
+    for (const done of completedThreadsToDequeue) {
+      void get().refreshRateLimits(done.envId);
+      const q = get().queuedMessagesByThread[done.threadId];
+      if (q && q.length > 0 && done.envId === get().activeEnvId) {
+        const [first, ...rest] = q;
+        set((s) => ({
+          queuedMessagesByThread: { ...s.queuedMessagesByThread, [done.threadId]: rest },
+        }));
+        void get().sendUserMessage({
+          text: first.text,
+          attachments: first.attachments,
+          mode: "auto",
+        });
+      }
+    }
+  };
+
+  const enqueueAppEvent = (ev: AppEvent) => {
+    // 终端字节流直通 xterm.js，不触发 React/Zustand 全局重渲染
+    if (ev.kind === "terminalOutput") {
+      terminalBus.emitOutput(ev.sessionId, ev.data);
+      return;
+    }
+    if (ev.kind === "terminalExited") {
+      terminalBus.emitExit(ev.sessionId);
+      return;
+    }
+    eventBuffer.push(ev);
+    if (!flushScheduled) {
+      flushScheduled = true;
+      // 使用 16ms setTimeout 替代 requestAnimationFrame，避免 macOS WKWebView 后台窗口或切换环境时被浏览器节流暂停
+      setTimeout(flushEvents, 16);
+    }
+  };
+
+  return {
+    initialized: false,
+    preferences: DEFAULT_PREFERENCES,
+    sshHosts: [],
+    envProfiles: [],
+    activeEnvId: null,
+    envStates: {},
+    projectsByEnv: {},
+    selectedProjectPathByEnv: {},
+    threadMetaByEnv: {},
+    threadSettingsByKey: {},
+    queuedMessagesByThread: {},
+    rightPanelTab: "diff",
+    gitSnapshotByKey: {},
+    mcpServersByEnv: {},
+    skillsByEnv: {},
+    previewFile: null,
+    settingsOpen: false,
+    commandPaletteOpen: false,
+    searchQuery: "",
+    showArchived: false,
+    diagnostics: [],
+    toastMessage: null,
+    writerLockConflict: null,
+
+    bootstrap: async () => {
+      if (get().initialized) return;
+
+      if (!isTauriRuntime()) {
+        set({ initialized: true });
+        return;
+      }
+
+      await subscribeAppEvents(enqueueAppEvent);
+
+      // 读取本地 UI 偏好与各会话独立模型/权限配置
+      let prefs = { ...DEFAULT_PREFERENCES };
+      let savedThreadSettings: Record<string, ThreadRuntimeSettings> = {};
+      try {
+        const [rawPref, rawThreadSettings] = await Promise.all([
+          codexService.getPreference("ui_preferences"),
+          codexService.getPreference("thread_settings_v1"),
+        ]);
+        if (rawPref) {
+          prefs = { ...DEFAULT_PREFERENCES, ...JSON.parse(rawPref) };
+        }
+        if (rawThreadSettings) {
+          const parsed = JSON.parse(rawThreadSettings);
+          if (parsed && typeof parsed === "object") {
+            savedThreadSettings = parsed as Record<string, ThreadRuntimeSettings>;
+          }
+        }
+      } catch {
+        // 使用默认偏好
+      }
+
+      const [sshHosts, profiles] = await Promise.all([
+        codexService.listSshHosts().catch(() => []),
+        codexService.listEnvProfiles().catch(() => []),
+      ]);
+
+      const targetEnvId =
+        profiles.find((p) => p.id === prefs.lastEnvId)?.id ??
+        profiles[0]?.id ??
+        null;
+
+      const envStates: Record<string, EnvRuntimeState> = {};
+      for (const p of profiles) {
+        envStates[p.id] = createEmptyEnvRuntimeState(p.id);
+      }
+
+      set({
+        initialized: true,
+        preferences: prefs,
+        threadSettingsByKey: savedThreadSettings,
+        sshHosts,
+        envProfiles: profiles,
+        activeEnvId: targetEnvId,
+        envStates,
+        selectedProjectPathByEnv: prefs.lastProjectPathByEnv ?? {},
+      });
+
+      if (targetEnvId) {
+        await get().switchEnv(targetEnvId);
+      }
+    },
+
+    updatePreferences: async (patch) => {
+      const next = { ...get().preferences, ...patch };
+      set({ preferences: next });
+      if (isTauriRuntime()) {
+        await codexService.setPreference("ui_preferences", JSON.stringify(next)).catch(() => {});
+      }
+    },
+
+    setRightPanelTab: (tab, open) => {
+      set((s) => ({
+        rightPanelTab: tab,
+        preferences:
+          open !== undefined ? { ...s.preferences, rightSidebarOpen: open } : s.preferences,
+      }));
+    },
+
+    setSettingsOpen: (open) => set({ settingsOpen: open }),
+    setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+    setSearchQuery: (searchQuery) => set({ searchQuery }),
+    setShowArchived: (showArchived) => set({ showArchived }),
+    showToast: (type, text) => set({ toastMessage: { type, text } }),
+    clearToast: () => set({ toastMessage: null }),
+    clearWriterLockConflict: () => set({ writerLockConflict: null }),
+
+    forkLockedThreadAndSend: async () => {
+      const conflict = get().writerLockConflict;
+      if (!conflict) return;
+      const { envId, threadId, text, attachments } = conflict;
+      const envState = get().envStates[envId];
+      if (!envState || envState.connectionState !== "connected") {
+        get().showToast("error", "当前环境未连接，无法派生新会话");
+        return;
+      }
+      const summary = envState.threads.find((t) => t.id === threadId);
+      const settings = get().getThreadSettings(envId, threadId);
+      const cwd =
+        summary?.cwd ??
+        get().selectedProjectPathByEnv[envId] ??
+        get().envProfiles.find((p) => p.id === envId)?.defaultCwd ??
+        null;
+
+      try {
+        const res = await codexService.forkThread({
+          envId,
+          threadId,
+          cwd,
+          model: settings.model,
+          serviceTier: settings.serviceTier,
+          approvalPolicy:
+            settings.approvalPolicy === "default" ? undefined : settings.approvalPolicy,
+          sandbox: settings.sandboxMode === "default" ? undefined : settings.sandboxMode,
+        });
+        const forked = res.thread as ThreadSummary | undefined;
+        if (!forked?.id) {
+          get().showToast("error", "派生新会话失败：服务端未返回新会话 ID");
+          return;
+        }
+        const turns = (forked.turns ?? envState.turnsByThread[threadId] ?? []) as TurnRecord[];
+        const nextSettingsMap = {
+          ...get().threadSettingsByKey,
+          [`${envId}:${forked.id}`]: settings,
+        };
+        set((s) => {
+          const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+          const exists = cur.threads.some((t) => t.id === forked.id);
+          return {
+            writerLockConflict: null,
+            threadSettingsByKey: nextSettingsMap,
+            envStates: {
+              ...s.envStates,
+              [envId]: {
+                ...cur,
+                activeThreadId: forked.id,
+                threads: exists ? cur.threads : [{ ...forked, status: { type: "idle" } }, ...cur.threads],
+                turnsByThread: { ...cur.turnsByThread, [forked.id]: turns },
+              },
+            },
+          };
+        });
+        if (isTauriRuntime()) {
+          void codexService.setPreference("thread_settings_v1", JSON.stringify(nextSettingsMap));
+        }
+        get().showToast("success", "已完整继承历史并派生新会话，正在继续发送...");
+        await get().sendUserMessage({ text, attachments, mode: "auto" });
+      } catch (e) {
+        get().showToast("error", `派生新会话失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+
+    refreshEnvProfiles: async () => {
+      if (!isTauriRuntime()) return;
+      const [sshHosts, envProfiles] = await Promise.all([
+        codexService.listSshHosts(),
+        codexService.listEnvProfiles(),
+      ]);
+      set((s) => {
+        const nextStates = { ...s.envStates };
+        for (const p of envProfiles) {
+          if (!nextStates[p.id]) nextStates[p.id] = createEmptyEnvRuntimeState(p.id);
+        }
+        return { sshHosts, envProfiles, envStates: nextStates };
+      });
+    },
+
+    saveEnvProfile: async (input) => {
+      const saved = await codexService.saveEnvProfile(input);
+      await get().refreshEnvProfiles();
+      return saved;
+    },
+
+    deleteEnvProfile: async (envId) => {
+      await codexService.deleteEnvProfile(envId);
+      await get().refreshEnvProfiles();
+      if (get().activeEnvId === envId) {
+        const next = get().envProfiles[0]?.id ?? null;
+        set({ activeEnvId: next });
+        if (next) await get().switchEnv(next);
+      }
+    },
+
+    switchEnv: async (envId) => {
+      set({ activeEnvId: envId, previewFile: null });
+      void get().updatePreferences({ lastEnvId: envId });
+
+      // 加载该环境隔离的项目列表和本地会话元数据
+      if (isTauriRuntime()) {
+        const [projects, metaList] = await Promise.all([
+          codexService.listProjects(envId).catch(() => []),
+          codexService.listThreadMeta(envId).catch(() => []),
+        ]);
+        const metaMap: Record<string, ThreadLocalMeta> = {};
+        for (const m of metaList) {
+          metaMap[m.threadId] = m;
+        }
+        set((s) => ({
+          projectsByEnv: { ...s.projectsByEnv, [envId]: projects },
+          threadMetaByEnv: { ...s.threadMetaByEnv, [envId]: metaMap },
+        }));
+      }
+
+      const envState = get().envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+      if (envState.connectionState !== "connected" && envState.connectionState !== "connecting") {
+        await get().connectEnv(envId);
+      } else if (envState.connectionState === "connected" && envState.threads.length === 0) {
+        // 已连接且本地已有会话列表时不再强行刷新，避免打断/覆盖正在后台运行中的会话状态
+        await get().refreshThreads(envId);
+      }
+    },
+
+    connectEnv: async (envId) => {
+      set((s) => ({
+        envStates: {
+          ...s.envStates,
+          [envId]: {
+            ...(s.envStates[envId] ?? createEmptyEnvRuntimeState(envId)),
+            connectionState: "connecting",
+            connectionDetail: "正在连接 Codex App Server...",
+          },
+        },
+      }));
+
+      try {
+        const snap = await codexService.connectEnv(envId);
+        set((s) => {
+          const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+          return {
+            envStates: {
+              ...s.envStates,
+              [envId]: {
+                ...cur,
+                connectionState: "connected",
+                connectionDetail: `已连接 ${snap.capabilities.codexVersion ?? "Codex App Server"}`,
+                lastExitEvent: null,
+                resolvedCodexPath: snap.resolvedCodexPath,
+                capabilities: snap.capabilities,
+                account: snap.account,
+                rateLimits: snap.rateLimits,
+                models: (snap.models ?? []) as CodexModel[],
+                config: (snap.config?.config as Record<string, unknown> | undefined) ?? null,
+              },
+            },
+          };
+        });
+
+        await get().refreshThreads(envId);
+        // 后台非阻塞加载 MCP / Skills 与当前项目 Git 状态
+        const cwd =
+          get().selectedProjectPathByEnv[envId] ??
+          get().envProfiles.find((p) => p.id === envId)?.defaultCwd ??
+          undefined;
+        void get().refreshMcpAndSkills(envId, cwd);
+        if (cwd) {
+          void get().refreshGitWorkspace(envId, cwd);
+        }
+      } catch (e) {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        set((s) => ({
+          envStates: {
+            ...s.envStates,
+            [envId]: {
+              ...(s.envStates[envId] ?? createEmptyEnvRuntimeState(envId)),
+              connectionState: "error",
+              connectionDetail: errMsg,
+            },
+          },
+        }));
+      }
+    },
+
+    disconnectEnv: async (envId) => {
+      await codexService.disconnectEnv(envId);
+      set((s) => ({
+        envStates: {
+          ...s.envStates,
+          [envId]: {
+            ...(s.envStates[envId] ?? createEmptyEnvRuntimeState(envId)),
+            connectionState: "disconnected",
+            connectionDetail: "已断开连接",
+            pendingRequests: [],
+          },
+        },
+      }));
+    },
+
+    addProject: async (envId, path, name) => {
+      const saved = await codexService.saveProject(envId, path, name, false);
+      const list = await codexService.listProjects(envId);
+      set((s) => ({
+        projectsByEnv: { ...s.projectsByEnv, [envId]: list },
+      }));
+      await get().selectProject(envId, saved.path);
+    },
+
+    togglePinProject: async (envId, project) => {
+      await codexService.saveProject(envId, project.path, project.name, !project.pinned);
+      const list = await codexService.listProjects(envId);
+      set((s) => ({
+        projectsByEnv: { ...s.projectsByEnv, [envId]: list },
+      }));
+    },
+
+    removeProject: async (envId, path) => {
+      await codexService.deleteProject(envId, path);
+      const list = await codexService.listProjects(envId);
+      set((s) => ({
+        projectsByEnv: { ...s.projectsByEnv, [envId]: list },
+        selectedProjectPathByEnv:
+          s.selectedProjectPathByEnv[envId] === path
+            ? { ...s.selectedProjectPathByEnv, [envId]: null }
+            : s.selectedProjectPathByEnv,
+      }));
+    },
+
+    selectProject: async (envId, path) => {
+      set((s) => ({
+        selectedProjectPathByEnv: { ...s.selectedProjectPathByEnv, [envId]: path },
+      }));
+      const nextMap = { ...get().preferences.lastProjectPathByEnv };
+      if (path) nextMap[envId] = path;
+      else delete nextMap[envId];
+      void get().updatePreferences({ lastProjectPathByEnv: nextMap });
+      if (path && get().envStates[envId]?.connectionState === "connected") {
+        void get().refreshGitWorkspace(envId, path);
+        void get().refreshMcpAndSkills(envId, path);
+      }
+    },
+
+    refreshThreads: async (envId, opts) => {
+      if (get().envStates[envId]?.connectionState !== "connected") return;
+      try {
+        const res = await codexService.listThreads({
+          envId,
+          searchTerm: opts?.searchTerm ?? (get().searchQuery || null),
+          archived: opts?.archived ?? (get().showArchived ? true : false),
+          limit: 80,
+        });
+        const list = (res.data ?? []) as ThreadSummary[];
+        // 自动将历史会话里的 cwd 收录到当前环境最近项目（不重复）
+        const existingProjects = get().projectsByEnv[envId] ?? [];
+        const existingSet = new Set(existingProjects.map((p) => p.path));
+        const discoveredCwds = Array.from(new Set(list.map((t) => t.cwd).filter(Boolean))).filter(
+          (cwd) => !existingSet.has(cwd)
+        );
+        if (discoveredCwds.length > 0 && isTauriRuntime()) {
+          for (const cwd of discoveredCwds.slice(0, 8)) {
+            await codexService.saveProject(envId, cwd).catch(() => {});
+          }
+          const updatedProjects = await codexService.listProjects(envId).catch(() => existingProjects);
+          set((s) => ({ projectsByEnv: { ...s.projectsByEnv, [envId]: updatedProjects } }));
+        }
+
+        set((s) => {
+          const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+          // 保留内存中正在执行任务（inProgress）的会话活跃状态，避免被服务端静态快照覆盖回 idle
+          const runningIds = new Set<string>();
+          for (const [tid, tList] of Object.entries(cur.turnsByThread)) {
+            if (tList.some((t) => t.status === "inProgress")) runningIds.add(tid);
+          }
+          const incomingIds = new Set(list.map((t) => t.id));
+          const preservedRunning = cur.threads.filter(
+            (t) => runningIds.has(t.id) && !incomingIds.has(t.id)
+          );
+          const mergedThreads = [
+            ...preservedRunning.map((t) => ({ ...t, status: { type: "active" as const } })),
+            ...list.map((t) =>
+              runningIds.has(t.id) ? { ...t, status: { type: "active" as const } } : t
+            ),
+          ];
+          return {
+            envStates: {
+              ...s.envStates,
+              [envId]: {
+                ...cur,
+                threads: mergedThreads,
+              },
+            },
+          };
+        });
+      } catch (e) {
+        get().showToast("error", `读取历史会话失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+
+    selectThread: async (envId, threadId) => {
+      const t0 = performance.now();
+      set((s) => {
+        const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+        return {
+          envStates: {
+            ...s.envStates,
+            [envId]: { ...cur, activeThreadId: threadId },
+          },
+        };
+      });
+
+      // 清除未读完成标识
+      const meta = get().threadMetaByEnv[envId]?.[threadId];
+      if (meta?.unreadCompleted) {
+        const updatedMeta: ThreadLocalMeta = {
+          ...meta,
+          unreadCompleted: false,
+          updatedAt: Math.floor(Date.now() / 1000),
+        };
+        set((s) => ({
+          threadMetaByEnv: {
+            ...s.threadMetaByEnv,
+            [envId]: { ...(s.threadMetaByEnv[envId] ?? {}), [threadId]: updatedMeta },
+          },
+        }));
+        if (isTauriRuntime()) void codexService.saveThreadMeta(updatedMeta);
+      }
+
+      const envState = get().envStates[envId];
+      if (!envState || envState.connectionState !== "connected") return;
+
+      const summary = envState.threads.find((t) => t.id === threadId);
+      if (summary?.cwd) {
+        void get().refreshGitWorkspace(envId, summary.cwd);
+      }
+
+      // 若内存中还没有该会话的 turns，读取完整历史
+      if (!envState.turnsByThread[threadId]) {
+        try {
+          const res = await codexService.readThread(envId, threadId, true);
+          const full = res.thread as ThreadSummary | undefined;
+          if (full) {
+            const turns = (full.turns ?? []) as TurnRecord[];
+            // 收集历史 fileChange 路径，用于区分 Agent 改动与工作区原改动
+            const modPaths = new Set<string>();
+            for (const turn of turns) {
+              for (const item of turn.items ?? []) {
+                if (item.type === "fileChange" && Array.isArray(item.changes)) {
+                  for (const ch of item.changes) {
+                    if (ch.path) modPaths.add(ch.path);
+                  }
+                }
+              }
+            }
+            set((s) => {
+              const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+              return {
+                envStates: {
+                  ...s.envStates,
+                  [envId]: {
+                    ...cur,
+                    turnsByThread: { ...cur.turnsByThread, [threadId]: turns },
+                    agentModifiedPathsByThread: {
+                      ...cur.agentModifiedPathsByThread,
+                      [threadId]: Array.from(modPaths),
+                    },
+                    threads: cur.threads.map((t) => (t.id === threadId ? { ...t, ...full } : t)),
+                  },
+                },
+              };
+            });
+          }
+        } catch (e) {
+          get().showToast("error", `读取会话历史失败：${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      const elapsed = Math.round(performance.now() - t0);
+      if (elapsed > 200) {
+        console.debug(`[FeatherCode] selectThread(${threadId}) took ${elapsed}ms`);
+      }
+    },
+
+    // 主动向服务端同步指定会话最新 turns 与完成态（用于切换回来时或确认最新执行进度）
+    syncThreadState: async (envId, threadId) => {
+      const envState = get().envStates[envId];
+      if (!envState || envState.connectionState !== "connected") return;
+      try {
+        const res = await codexService.readThread(envId, threadId, true);
+        const full = res.thread as ThreadSummary | undefined;
+        if (!full) return;
+        const turns = (full.turns ?? []) as TurnRecord[];
+        const modPaths = new Set<string>(envState.agentModifiedPathsByThread[threadId] ?? []);
+        for (const turn of turns) {
+          for (const item of turn.items ?? []) {
+            if (item.type === "fileChange" && Array.isArray(item.changes)) {
+              for (const ch of item.changes) {
+                if (ch.path) modPaths.add(ch.path);
+              }
+            }
+          }
+        }
+        set((s) => {
+          const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+          return {
+            envStates: {
+              ...s.envStates,
+              [envId]: {
+                ...cur,
+                turnsByThread: { ...cur.turnsByThread, [threadId]: turns },
+                agentModifiedPathsByThread: {
+                  ...cur.agentModifiedPathsByThread,
+                  [threadId]: Array.from(modPaths),
+                },
+                threads: cur.threads.map((t) => (t.id === threadId ? { ...t, ...full } : t)),
+              },
+            },
+          };
+        });
+      } catch {
+        // 同步失败时静默保留本地流式状态
+      }
+    },
+
+    createNewThread: async (envId, cwd) => {
+      const envState = get().envStates[envId];
+      if (!envState || envState.connectionState !== "connected") {
+        get().showToast("error", "请先连接当前环境再新建会话");
+        return null;
+      }
+      const profile = get().envProfiles.find((p) => p.id === envId);
+      const effectiveCwd =
+        cwd ?? get().selectedProjectPathByEnv[envId] ?? profile?.defaultCwd ?? null;
+      const settings = get().getThreadSettings(envId, null);
+
+      try {
+        const res = await codexService.startThread({
+          envId,
+          cwd: effectiveCwd,
+          model: settings.model,
+          serviceTier: settings.serviceTier,
+          approvalPolicy: settings.approvalPolicy === "default" ? undefined : settings.approvalPolicy,
+          sandbox: settings.sandboxMode === "default" ? undefined : settings.sandboxMode,
+        });
+        const thread = res.thread as ThreadSummary | undefined;
+        if (!thread?.id) return null;
+
+        set((s) => {
+          const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+          const exists = cur.threads.some((t) => t.id === thread.id);
+          return {
+            envStates: {
+              ...s.envStates,
+              [envId]: {
+                ...cur,
+                activeThreadId: thread.id,
+                threads: exists ? cur.threads : [thread, ...cur.threads],
+                turnsByThread: { ...cur.turnsByThread, [thread.id]: [] },
+              },
+            },
+          };
+        });
+        return thread.id;
+      } catch (e) {
+        get().showToast("error", `新建会话失败：${e instanceof Error ? e.message : String(e)}`);
+        return null;
+      }
+    },
+
+    renameThread: async (envId, threadId, name) => {
+      await codexService.renameThread(envId, threadId, name);
+      set((s) => {
+        const cur = s.envStates[envId];
+        if (!cur) return s;
+        return {
+          envStates: {
+            ...s.envStates,
+            [envId]: {
+              ...cur,
+              threads: cur.threads.map((t) => (t.id === threadId ? { ...t, name } : t)),
+            },
+          },
+        };
+      });
+    },
+
+    archiveThread: async (envId, threadId, archived) => {
+      await codexService.archiveThread(envId, threadId, archived);
+      set((s) => {
+        const cur = s.envStates[envId];
+        if (!cur) return s;
+        return {
+          envStates: {
+            ...s.envStates,
+            [envId]: {
+              ...cur,
+              threads: cur.threads.filter((t) => t.id !== threadId),
+              activeThreadId: cur.activeThreadId === threadId ? null : cur.activeThreadId,
+            },
+          },
+        };
+      });
+    },
+
+    togglePinThread: async (envId, threadId) => {
+      const curMeta = get().threadMetaByEnv[envId]?.[threadId];
+      const next: ThreadLocalMeta = {
+        envId,
+        threadId,
+        pinned: !(curMeta?.pinned ?? false),
+        unreadCompleted: curMeta?.unreadCompleted ?? false,
+        draft: curMeta?.draft ?? "",
+        customLabel: curMeta?.customLabel ?? null,
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+      set((s) => ({
+        threadMetaByEnv: {
+          ...s.threadMetaByEnv,
+          [envId]: { ...(s.threadMetaByEnv[envId] ?? {}), [threadId]: next },
+        },
+      }));
+      if (isTauriRuntime()) await codexService.saveThreadMeta(next);
+    },
+
+    saveThreadDraft: async (envId, threadId, draft) => {
+      const curMeta = get().threadMetaByEnv[envId]?.[threadId];
+      const next: ThreadLocalMeta = {
+        envId,
+        threadId,
+        pinned: curMeta?.pinned ?? false,
+        unreadCompleted: curMeta?.unreadCompleted ?? false,
+        draft,
+        customLabel: curMeta?.customLabel ?? null,
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+      set((s) => ({
+        threadMetaByEnv: {
+          ...s.threadMetaByEnv,
+          [envId]: { ...(s.threadMetaByEnv[envId] ?? {}), [threadId]: next },
+        },
+      }));
+      if (isTauriRuntime()) void codexService.saveThreadMeta(next);
+    },
+
+    compactActiveThread: async () => {
+      const envId = get().activeEnvId;
+      if (!envId) return;
+      const threadId = get().envStates[envId]?.activeThreadId;
+      if (!threadId) return;
+      try {
+        await codexService.compactThread(envId, threadId);
+        get().showToast("success", "已向 Codex 发送上下文压缩指令");
+      } catch (e) {
+        get().showToast("error", `上下文压缩失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+
+    getThreadSettings: (envId, threadId) => {
+      const envState = get().envStates[envId];
+      const defaultModelObj =
+        envState?.models.find((m) => m.isDefault) ?? envState?.models[0] ?? null;
+      const cfgModel =
+        typeof envState?.config?.model === "string" ? envState.config.model : null;
+      const fallback: ThreadRuntimeSettings = {
+        model: cfgModel ?? defaultModelObj?.id ?? null,
+        effort: defaultModelObj?.defaultReasoningEffort ?? null,
+        serviceTier: null,
+        approvalPolicy: "default",
+        sandboxMode: "default",
+      };
+      const envDefault = get().threadSettingsByKey[`${envId}:__default__`];
+      const saved = threadId ? get().threadSettingsByKey[`${envId}:${threadId}`] : envDefault;
+      if (saved) {
+        return {
+          ...fallback,
+          ...(envDefault
+            ? {
+                model: envDefault.model ?? fallback.model,
+                effort: envDefault.effort ?? fallback.effort,
+                serviceTier: envDefault.serviceTier ?? fallback.serviceTier,
+              }
+            : {}),
+          ...saved,
+        };
+      }
+      if (envDefault) {
+        return { ...fallback, ...envDefault };
+      }
+      return fallback;
+    },
+
+    updateThreadSettings: (envId, threadId, patch) => {
+      const key = `${envId}:${threadId ?? "__default__"}`;
+      const current = get().getThreadSettings(envId, threadId);
+      const nextThreadSetting: ThreadRuntimeSettings = { ...current, ...patch };
+      const nextMap: Record<string, ThreadRuntimeSettings> = {
+        ...get().threadSettingsByKey,
+        [key]: nextThreadSetting,
+      };
+      // 在具体会话中调整模型/思考强度/速度档位时，同步记为该环境的默认偏好（重启进首页或新会话时保持一致；
+      // 权限与沙箱模式仍按原会话独立隔离，不自动扩大为全局默认）
+      if (
+        threadId &&
+        ("model" in patch || "effort" in patch || "serviceTier" in patch)
+      ) {
+        const defaultKey = `${envId}:__default__`;
+        const curDefault = get().getThreadSettings(envId, null);
+        nextMap[defaultKey] = {
+          ...curDefault,
+          ...("model" in patch ? { model: patch.model ?? curDefault.model } : {}),
+          ...("effort" in patch ? { effort: patch.effort ?? null } : {}),
+          ...("serviceTier" in patch ? { serviceTier: patch.serviceTier ?? null } : {}),
+        };
+      }
+      set({ threadSettingsByKey: nextMap });
+      if (isTauriRuntime()) {
+        void codexService.setPreference("thread_settings_v1", JSON.stringify(nextMap));
+      }
+    },
+
+    sendUserMessage: async ({ text, attachments = [], mode = "auto" }) => {
+      const envId = get().activeEnvId;
+      if (!envId) return;
+      const envState = get().envStates[envId];
+      if (!envState || envState.connectionState !== "connected") {
+        get().showToast("error", "当前环境未连接，请先连接 Agent 服务");
+        return;
+      }
+
+      let threadId = envState.activeThreadId;
+      if (!threadId) {
+        threadId = await get().createNewThread(envId);
+        if (!threadId) return;
+      }
+
+      const freshEnv = get().envStates[envId];
+      const turns = freshEnv?.turnsByThread[threadId] ?? [];
+      const activeTurn = [...turns].reverse().find((t) => t.status === "inProgress");
+
+      // 构建官方 UserInput 数组（禁止注入任何隐藏提示词）
+      const inputItems: unknown[] = [];
+      if (text.trim()) {
+        inputItems.push({ type: "text", text, text_elements: [] });
+      }
+      for (const att of attachments) {
+        if (att.type === "localImage") {
+          inputItems.push({ type: "localImage", path: att.path });
+        } else if (att.type === "skill") {
+          inputItems.push({ type: "skill", name: att.name ?? att.path, path: att.path });
+        } else if (att.type === "mention") {
+          inputItems.push({ type: "mention", name: att.name ?? att.path, path: att.path });
+        }
+      }
+      if (inputItems.length === 0) return;
+
+      // 正在执行中：支持追加指令（turn/steer）或消息排队
+      if (activeTurn) {
+        if (mode === "queue") {
+          const qItem: QueuedMessage = {
+            id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            text,
+            attachments,
+            createdAt: Date.now(),
+          };
+          set((s) => ({
+            queuedMessagesByThread: {
+              ...s.queuedMessagesByThread,
+              [threadId!]: [...(s.queuedMessagesByThread[threadId!] ?? []), qItem],
+            },
+          }));
+          get().showToast("info", "已加入发送队列，当前任务结束后自动发送");
+          return;
+        }
+        try {
+          await codexService.steerTurn(envId, threadId, activeTurn.id, inputItems);
+          get().showToast("info", "已向当前执行中的任务追加指令");
+          return;
+        } catch (e) {
+          get().showToast(
+            "error",
+            `追加指令失败，可改用排队发送：${e instanceof Error ? e.message : String(e)}`
+          );
+          return;
+        }
+      }
+
+      // 若历史会话当前未加载到服务端内存（status.type === "notLoaded"），先调用 thread/resume
+      const summary = freshEnv?.threads.find((t) => t.id === threadId);
+      const statusType =
+        typeof summary?.status === "string" ? summary.status : summary?.status?.type;
+      const settings = get().getThreadSettings(envId, threadId);
+      const cwd =
+        summary?.cwd ??
+        get().selectedProjectPathByEnv[envId] ??
+        get().envProfiles.find((p) => p.id === envId)?.defaultCwd ??
+        null;
+
+      try {
+        set({ writerLockConflict: null });
+        if (statusType === "notLoaded") {
+          try {
+            await codexService.resumeThread({
+              envId,
+              threadId,
+              cwd,
+              model: settings.model,
+              serviceTier: settings.serviceTier,
+              approvalPolicy:
+                settings.approvalPolicy === "default" ? undefined : settings.approvalPolicy,
+              sandbox: settings.sandboxMode === "default" ? undefined : settings.sandboxMode,
+            });
+            // 立即标记为已加载，避免下一轮发送重复调用 thread/resume
+            set((s) => {
+              const cur = s.envStates[envId];
+              if (!cur) return s;
+              return {
+                envStates: {
+                  ...s.envStates,
+                  [envId]: {
+                    ...cur,
+                    threads: cur.threads.map((t) =>
+                      t.id === threadId ? { ...t, status: { type: "idle" } } : t
+                    ),
+                  },
+                },
+              };
+            });
+          } catch (resumeErr) {
+            const msg = resumeErr instanceof Error ? resumeErr.message : String(resumeErr);
+            if (msg.includes("already has an active writer")) {
+              // 可能是本进程已加载过该会话，先尝试直接 startTurn；若仍失败则确认是外部客户端占用写锁
+              try {
+                await codexService.startTurn({
+                  envId,
+                  threadId,
+                  input: inputItems,
+                  cwd,
+                  model: settings.model,
+                  effort: settings.effort,
+                  serviceTier: settings.serviceTier,
+                  approvalPolicy:
+                    settings.approvalPolicy === "default" ? undefined : settings.approvalPolicy,
+                  sandboxPolicy: buildSandboxPolicy(settings.sandboxMode, cwd),
+                });
+                void get().saveThreadDraft(envId, threadId, "");
+                return;
+              } catch {
+                set({
+                  writerLockConflict: { envId, threadId, text, attachments },
+                });
+                get().showToast(
+                  "error",
+                  "该会话正被其他 Codex 客户端（如终端、其他编辑器或官方 Daemon）占用写锁，可点击下方按钮派生新会话继续"
+                );
+                return;
+              }
+            }
+            throw resumeErr;
+          }
+        }
+
+        await codexService.startTurn({
+          envId,
+          threadId,
+          input: inputItems,
+          cwd,
+          model: settings.model,
+          effort: settings.effort,
+          serviceTier: settings.serviceTier,
+          approvalPolicy:
+            settings.approvalPolicy === "default" ? undefined : settings.approvalPolicy,
+          sandboxPolicy: buildSandboxPolicy(settings.sandboxMode, cwd),
+        });
+
+        // 清空该会话草稿
+        void get().saveThreadDraft(envId, threadId, "");
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg.includes("already has an active writer")) {
+          set({
+            writerLockConflict: { envId, threadId, text, attachments },
+          });
+          get().showToast(
+            "error",
+            "该会话正被其他 Codex 客户端占用写锁，可点击下方按钮派生新会话继续"
+          );
+          return;
+        }
+        get().showToast("error", `发送消息失败：${msg}`);
+      }
+    },
+
+    removeQueuedMessage: (threadId, msgId) => {
+      set((s) => ({
+        queuedMessagesByThread: {
+          ...s.queuedMessagesByThread,
+          [threadId]: (s.queuedMessagesByThread[threadId] ?? []).filter((m) => m.id !== msgId),
+        },
+      }));
+    },
+
+    interruptActiveTurn: async () => {
+      const envId = get().activeEnvId;
+      if (!envId) return;
+      const envState = get().envStates[envId];
+      const threadId = envState?.activeThreadId;
+      if (!envState || !threadId) return;
+      const activeTurn = [...(envState.turnsByThread[threadId] ?? [])]
+        .reverse()
+        .find((t) => t.status === "inProgress");
+      if (!activeTurn) return;
+      try {
+        await codexService.interruptTurn(envId, threadId, activeTurn.id);
+        get().showToast("info", "已请求中断当前任务");
+      } catch (e) {
+        get().showToast("error", `中断任务失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+
+    respondApprovalRequest: async (req, response) => {
+      try {
+        await codexService.respondApproval(req.envId, req.rawId, response);
+        set((s) => {
+          const cur = s.envStates[req.envId];
+          if (!cur) return s;
+          const nextPending = cur.pendingRequests.filter((r) => r.id !== req.id);
+          void updateDockBadge(nextPending.length);
+          return {
+            envStates: {
+              ...s.envStates,
+              [req.envId]: { ...cur, pendingRequests: nextPending },
+            },
+          };
+        });
+      } catch (e) {
+        get().showToast("error", `提交审批决定失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+
+    refreshRateLimits: async (envId) => {
+      if (get().envStates[envId]?.connectionState !== "connected") return;
+      try {
+        const res = await codexService.refreshRateLimits(envId);
+        set((s) => {
+          const cur = s.envStates[envId];
+          if (!cur) return s;
+          return {
+            envStates: {
+              ...s.envStates,
+              [envId]: { ...cur, rateLimits: res as unknown as EnvRuntimeState["rateLimits"] },
+            },
+          };
+        });
+      } catch {
+        // 额度接口不支持时静默保留原状态
+      }
+    },
+
+    refreshGitWorkspace: async (envId, cwd) => {
+      if (get().envStates[envId]?.connectionState !== "connected" || !cwd) return;
+      try {
+        const snap = await codexService.gitInspectWorkspace(envId, cwd);
+        set((s) => ({
+          gitSnapshotByKey: { ...s.gitSnapshotByKey, [`${envId}:${cwd}`]: snap },
+        }));
+      } catch {
+        // 非 git 目录或远程临时失败忽略
+      }
+    },
+
+    refreshMcpAndSkills: async (envId, cwd) => {
+      if (get().envStates[envId]?.connectionState !== "connected") return;
+      const [mcpRes, skillsRes] = await Promise.all([
+        codexService.listMcpServers(envId).catch(() => null),
+        codexService.listSkills(envId, cwd).catch(() => null),
+      ]);
+      const mcps = ((mcpRes?.data ?? []) as McpServerStatusItem[]) || [];
+      const skillEntries = (skillsRes?.data ?? []) as Array<{ skills?: SkillMetadataItem[] }>;
+      const flatSkills: SkillMetadataItem[] = [];
+      for (const entry of skillEntries) {
+        if (Array.isArray(entry.skills)) flatSkills.push(...entry.skills);
+      }
+      set((s) => ({
+        mcpServersByEnv: { ...s.mcpServersByEnv, [envId]: mcps },
+        skillsByEnv: { ...s.skillsByEnv, [envId]: flatSkills },
+      }));
+    },
+
+    openFilePreview: async (envId, workspaceRoot, targetPath) => {
+      try {
+        const file = await codexService.workspaceReadFile(envId, workspaceRoot, targetPath);
+        set((s) => ({
+          previewFile: file,
+          rightPanelTab: "files",
+          preferences: { ...s.preferences, rightSidebarOpen: true },
+        }));
+      } catch (e) {
+        get().showToast("error", `打开文件失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+
+    openFileInSystem: async (envId, workspaceRoot, targetPath) => {
+      try {
+        await codexService.openFileInSystem(envId, workspaceRoot, targetPath);
+        get().showToast("success", "已使用 macOS 系统默认应用打开文件");
+      } catch (e) {
+        get().showToast("error", `系统打开失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+
+    refreshDiagnostics: async () => {
+      if (!isTauriRuntime()) return;
+      const list = await codexService.listDiagnostics(300).catch(() => []);
+      set({ diagnostics: list });
+    },
+
+    clearDiagnostics: async () => {
+      if (!isTauriRuntime()) return;
+      await codexService.clearDiagnostics();
+      set({ diagnostics: [] });
+    },
+  };
+});

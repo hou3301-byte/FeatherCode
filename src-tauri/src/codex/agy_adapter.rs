@@ -1,0 +1,875 @@
+use crate::security::redact_sensitive;
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+/// 解析 `agy models` 输出为前端统一 CodexModel JSON 结构
+pub fn parse_agy_models_output(output: &str) -> Vec<Value> {
+    let mut models = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("Fetching ") {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, '\t');
+        let id = parts.next().unwrap_or("").trim();
+        let display = parts.next().unwrap_or(id).trim();
+        if id.is_empty() || id.contains(' ') {
+            continue;
+        }
+        models.push(json!({
+            "id": id,
+            "model": id,
+            "displayName": display,
+            "description": "AGY ACP 动态模型",
+            "hidden": false,
+            "isDefault": models.is_empty(),
+            "supportedReasoningEfforts": [],
+            "serviceTiers": []
+        }));
+    }
+    models
+}
+
+/// 解析 `agy usage` TSV 输出为前端统一 RateLimitsPayload 结构
+pub fn parse_agy_usage_output(output: &str) -> Option<Value> {
+    // 示例：
+    // Gemini Models	Weekly Limit Remaining	99%	2026-12-30T11:10:01Z
+    // Gemini Models	Five Hour Limit Remaining	97%	2026-12-29T09:05:50Z
+    // Claude and GPT models	Weekly Limit Remaining	100%
+    #[derive(Default)]
+    struct Bucket {
+        name: String,
+        five_hour_used: Option<i64>,
+        five_hour_reset: Option<i64>,
+        weekly_used: Option<i64>,
+        weekly_reset: Option<i64>,
+    }
+
+    let mut buckets: HashMap<String, Bucket> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split('\t').map(|s| s.trim()).collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let group = cols[0];
+        let metric = cols[1];
+        let pct_str = cols[2].trim_end_matches('%');
+        let Ok(remaining) = pct_str.parse::<i64>() else {
+            continue;
+        };
+        let used = (100 - remaining).clamp(0, 100);
+        let reset_ts = cols
+            .get(3)
+            .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+            .map(|dt| dt.timestamp());
+
+        if !buckets.contains_key(group) {
+            order.push(group.to_string());
+            buckets.insert(
+                group.to_string(),
+                Bucket {
+                    name: group.to_string(),
+                    ..Default::default()
+                },
+            );
+        }
+        let b = buckets.get_mut(group).unwrap();
+        let lower_metric = metric.to_ascii_lowercase();
+        if lower_metric.contains("five hour") || lower_metric.contains("5 hour") {
+            b.five_hour_used = Some(used);
+            b.five_hour_reset = reset_ts;
+        } else if lower_metric.contains("weekly") {
+            b.weekly_used = Some(used);
+            b.weekly_reset = reset_ts;
+        }
+    }
+
+    if order.is_empty() {
+        return None;
+    }
+
+    let make_snap = |id: &str, b: &Bucket| {
+        json!({
+            "limitId": id,
+            "limitName": b.name,
+            "primary": b.five_hour_used.map(|u| json!({
+                "usedPercent": u,
+                "windowDurationMins": 300,
+                "resetsAt": b.five_hour_reset
+            })),
+            "secondary": b.weekly_used.map(|u| json!({
+                "usedPercent": u,
+                "windowDurationMins": 10080,
+                "resetsAt": b.weekly_reset
+            })),
+            "planType": "antigravity"
+        })
+    };
+
+    let primary_group = &order[0];
+    let primary_snap = make_snap("codex", &buckets[primary_group]);
+
+    let mut by_id = serde_json::Map::new();
+    by_id.insert("codex".to_string(), primary_snap.clone());
+    for g in order.iter().skip(1) {
+        let b = &buckets[g];
+        by_id.insert(g.clone(), make_snap(g, b));
+    }
+
+    Some(json!({
+        "ordinaryUsageAllowed": true,
+        "rateLimits": primary_snap,
+        "rateLimitsByLimitId": by_id
+    }))
+}
+
+/// 解析 `agy mcp list` 输出为统一 McpServerStatusItem 列表（URL 敏感 key 自动脱敏）
+pub fn parse_agy_mcp_list(output: &str) -> Vec<Value> {
+    let mut items = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("NAME ") || trimmed.starts_with("NAME\t") {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let name = cols[0];
+        let kind = cols[1];
+        let status = cols[2];
+        let target = if cols.len() > 3 {
+            redact_sensitive(&cols[3..].join(" "))
+        } else {
+            String::new()
+        };
+        items.push(json!({
+            "name": name,
+            "authStatus": format!("{} ({})", status, kind),
+            "tools": {
+                target.clone(): { "name": target, "description": "AGY MCP endpoint" }
+            }
+        }));
+    }
+    items
+}
+
+/// 将 ACP `session/list` 结果转换为统一 ThreadSummary 列表
+pub fn map_acp_sessions_to_threads(result: &Value) -> Value {
+    let sessions = result
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let data: Vec<Value> = sessions
+        .into_iter()
+        .filter_map(|s| {
+            let id = s.get("sessionId").and_then(|v| v.as_str())?;
+            let cwd = s.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let updated_at = s
+                .get("updatedAt")
+                .and_then(|v| v.as_str())
+                .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+                .map(|dt| dt.timestamp())
+                .unwrap_or_else(|| Utc::now().timestamp());
+            Some(json!({
+                "id": id,
+                "name": if title.is_empty() || title == "(untitled)" { Value::Null } else { json!(title) },
+                "preview": title,
+                "cwd": cwd,
+                "model": Value::Null,
+                "reasoningEffort": Value::Null,
+                "createdAt": updated_at,
+                "updatedAt": updated_at,
+                "status": { "type": "idle" },
+                "archived": false
+            }))
+        })
+        .collect();
+
+    json!({ "data": data })
+}
+
+/// 收集 ACP `session/load` 期间的回放块，拼装成标准 TurnRecord 列表（含步骤 plan 与文件改动 turnDiff）
+pub struct AcpReplayCollector {
+    pub turns: Vec<Value>,
+    current_items: Vec<Value>,
+    current_plan: Option<Value>,
+    current_diffs: Vec<String>,
+    current_turn_idx: usize,
+}
+
+impl AcpReplayCollector {
+    pub fn new() -> Self {
+        Self {
+            turns: Vec::new(),
+            current_items: Vec::new(),
+            current_plan: None,
+            current_diffs: Vec::new(),
+            current_turn_idx: 0,
+        }
+    }
+
+    pub fn push_update(&mut self, update: &Value) {
+        let kind = update
+            .get("sessionUpdate")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        match kind {
+            "user_message_chunk" => {
+                let text = extract_acp_text(update);
+                if text.is_empty() {
+                    return;
+                }
+                // 如果前一项不是 userMessage 且已有内容，则开启新的一轮 Turn
+                let last_is_user = self
+                    .current_items
+                    .last()
+                    .and_then(|it| it.get("type").and_then(|t| t.as_str()))
+                    == Some("userMessage");
+                if !last_is_user && !self.current_items.is_empty() {
+                    self.flush_turn();
+                }
+                if last_is_user {
+                    if let Some(last) = self.current_items.last_mut() {
+                        if let Some(prev) = last
+                            .get_mut("content")
+                            .and_then(|c| c.get_mut(0))
+                            .and_then(|o| o.get_mut("text"))
+                            .and_then(|t| t.as_str())
+                            .map(|s| s.to_string())
+                        {
+                            last["content"][0]["text"] = json!(format!("{}{}", prev, text));
+                        }
+                    }
+                } else {
+                    self.current_items.push(json!({
+                        "id": format!("agy-u-{}-{}", self.current_turn_idx, self.current_items.len()),
+                        "type": "userMessage",
+                        "content": [{ "type": "text", "text": text }]
+                    }));
+                }
+            }
+            "agent_thought_chunk" => {
+                let text = extract_acp_text(update);
+                if text.is_empty() {
+                    return;
+                }
+                let last_is_reason = self
+                    .current_items
+                    .last()
+                    .and_then(|it| it.get("type").and_then(|t| t.as_str()))
+                    == Some("reasoning");
+                if last_is_reason {
+                    if let Some(last) = self.current_items.last_mut() {
+                        if let Some(prev) = last
+                            .get("summary")
+                            .and_then(|s| s.get(0))
+                            .and_then(|t| t.as_str())
+                            .map(|s| s.to_string())
+                        {
+                            last["summary"][0] = json!(format!("{}{}", prev, text));
+                        }
+                    }
+                } else {
+                    self.current_items.push(json!({
+                        "id": format!("agy-r-{}-{}", self.current_turn_idx, self.current_items.len()),
+                        "type": "reasoning",
+                        "status": "completed",
+                        "summary": [text]
+                    }));
+                }
+            }
+            "agent_message_chunk" => {
+                let text = extract_acp_text(update);
+                if text.is_empty() {
+                    return;
+                }
+                let last_is_agent = self
+                    .current_items
+                    .last()
+                    .and_then(|it| it.get("type").and_then(|t| t.as_str()))
+                    == Some("agentMessage");
+                if last_is_agent {
+                    if let Some(last) = self.current_items.last_mut() {
+                        let prev = last.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                        last["text"] = json!(format!("{}{}", prev, text));
+                    }
+                } else {
+                    self.current_items.push(json!({
+                        "id": format!("agy-a-{}-{}", self.current_turn_idx, self.current_items.len()),
+                        "type": "agentMessage",
+                        "phase": "final_answer",
+                        "text": text
+                    }));
+                }
+            }
+            "plan" => {
+                if let Some(steps) = extract_acp_plan_steps(update) {
+                    self.current_plan = Some(json!({
+                        "explanation": Value::Null,
+                        "steps": steps
+                    }));
+                }
+            }
+            "tool_call" | "tool_call_update" => {
+                // update_steps 转为本轮步骤进度卡，不污染工具命令列表
+                if let Some(steps) = extract_acp_plan_steps(update) {
+                    self.current_plan = Some(json!({
+                        "explanation": Value::Null,
+                        "steps": steps
+                    }));
+                    return;
+                }
+                // update_focus 仅用于实时状态提示，不混入命令执行列表
+                if is_acp_meta_tool(update) {
+                    return;
+                }
+                let item = map_acp_tool_call(update);
+                // 收集文件变更 Diff 用于本轮统一审查
+                if item.get("type").and_then(|v| v.as_str()) == Some("fileChange") {
+                    if let Some(changes) = item.get("changes").and_then(|v| v.as_array()) {
+                        for ch in changes {
+                            if let Some(d) = ch.get("diff").and_then(|v| v.as_str()) {
+                                if !d.trim().is_empty() {
+                                    self.current_diffs.push(d.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(existing) = self
+                    .current_items
+                    .iter_mut()
+                    .find(|it| it.get("id").and_then(|v| v.as_str()) == Some(id))
+                {
+                    if let (Some(dst), Some(src)) = (existing.as_object_mut(), item.as_object()) {
+                        for (k, v) in src {
+                            if !v.is_null() {
+                                dst.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                } else {
+                    self.current_items.push(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn flush_turn(&mut self) {
+        if self.current_items.is_empty() && self.current_plan.is_none() {
+            return;
+        }
+        let mut turn = json!({
+            "id": format!("agy-turn-{}", self.current_turn_idx),
+            "items": std::mem::take(&mut self.current_items),
+            "status": "completed"
+        });
+        if let Some(plan) = self.current_plan.take() {
+            turn["plan"] = plan;
+        }
+        let diffs = std::mem::take(&mut self.current_diffs);
+        if !diffs.is_empty() {
+            turn["turnDiff"] = json!(diffs.join("\n"));
+        }
+        self.turns.push(turn);
+        self.current_turn_idx += 1;
+    }
+
+    pub fn finish(mut self) -> Vec<Value> {
+        self.flush_turn();
+        self.turns
+    }
+}
+
+/// 判断是否为 AGY 内部状态元工具（如 update_focus / update_steps），避免当作普通 shell 命令展示
+pub fn is_acp_meta_tool(update: &Value) -> bool {
+    let name = update
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    matches!(name, "update_focus" | "update_steps")
+}
+
+/// 从 ACP `plan` 更新或 AGY `update_steps` 工具调用中提取标准步骤数组 `[{ step, status }]`
+pub fn extract_acp_plan_steps(update: &Value) -> Option<Vec<Value>> {
+    // 1. 标准 ACP sessionUpdate: "plan"
+    if let Some(entries) = update.get("entries").and_then(|v| v.as_array()) {
+        let steps: Vec<Value> = entries
+            .iter()
+            .filter_map(|e| {
+                let text = e.get("content").and_then(|c| c.as_str())?.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let status = normalize_step_status(e.get("status").and_then(|s| s.as_str()));
+                Some(json!({ "step": text, "status": status }))
+            })
+            .collect();
+        if !steps.is_empty() {
+            return Some(steps);
+        }
+    }
+
+    // 2. AGY 工具调用 tool_call(name = "update_steps")
+    let name = update.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let title = update.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    if name == "update_steps" || title.contains("update_steps") {
+        let arr = update
+            .get("args")
+            .and_then(|a| a.get("steps"))
+            .and_then(|s| s.as_array())
+            .or_else(|| {
+                update
+                    .get("rawInput")
+                    .and_then(|a| a.get("steps"))
+                    .and_then(|s| s.as_array())
+            })?;
+        let steps: Vec<Value> = arr
+            .iter()
+            .filter_map(|s| {
+                let text = s
+                    .get("title")
+                    .or_else(|| s.get("step"))
+                    .or_else(|| s.get("content"))
+                    .and_then(|v| v.as_str())?
+                    .trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let status = normalize_step_status(s.get("status").and_then(|v| v.as_str()));
+                Some(json!({ "step": text, "status": status }))
+            })
+            .collect();
+        if !steps.is_empty() {
+            return Some(steps);
+        }
+    }
+
+    None
+}
+
+fn normalize_step_status(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("pending").to_ascii_lowercase().as_str() {
+        "done" | "completed" => "completed",
+        "in_progress" | "inprogress" | "running" => "inProgress",
+        "failed" | "error" => "failed",
+        "skipped" => "skipped",
+        _ => "pending",
+    }
+}
+
+/// 生成标准 Unified Diff 文本（供前端 DiffPanel 统计增删行与双视图审查）
+pub fn build_unified_diff(path: &str, old_text: Option<&str>, new_text: &str) -> String {
+    let clean_path = path.trim_start_matches('/');
+    let old_str = old_text.unwrap_or("");
+    let old_lines: Vec<&str> = if old_str.is_empty() {
+        Vec::new()
+    } else {
+        old_str.lines().collect()
+    };
+    let new_lines: Vec<&str> = if new_text.is_empty() {
+        Vec::new()
+    } else {
+        new_text.lines().collect()
+    };
+
+    let is_add = old_lines.is_empty() && !new_lines.is_empty();
+    let mut out = String::new();
+    out.push_str(&format!("diff --git a/{0} b/{0}\n", clean_path));
+    if is_add {
+        out.push_str("new file mode 100644\n");
+        out.push_str("--- /dev/null\n");
+        out.push_str(&format!("+++ b/{}\n", clean_path));
+        out.push_str(&format!("@@ -0,0 +1,{} @@\n", new_lines.len()));
+        for l in &new_lines {
+            out.push('+');
+            out.push_str(l);
+            out.push('\n');
+        }
+        return out;
+    }
+
+    out.push_str(&format!("--- a/{}\n", clean_path));
+    out.push_str(&format!("+++ b/{}\n", clean_path));
+
+    // 先裁切公共前缀和后缀，缩小比较区间
+    let mut prefix = 0usize;
+    let min_len = old_lines.len().min(new_lines.len());
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (min_len - prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+
+    if old_mid.is_empty() && new_mid.is_empty() {
+        return out;
+    }
+
+    // 中间变动区适中时使用精确 LCS 算增删行，过大时退化为整块替换以保 O(N) 性能
+    let ctx_before = prefix.saturating_sub(3);
+    let ctx_after_end_old = (old_lines.len() - suffix + 3).min(old_lines.len());
+    let ctx_after_end_new = (new_lines.len() - suffix + 3).min(new_lines.len());
+    let old_count = ctx_after_end_old - ctx_before;
+    let new_count = ctx_after_end_new - ctx_before;
+
+    out.push_str(&format!(
+        "@@ -{},{} +{},{} @@\n",
+        ctx_before + 1,
+        old_count,
+        ctx_before + 1,
+        new_count
+    ));
+    for l in &old_lines[ctx_before..prefix] {
+        out.push(' ');
+        out.push_str(l);
+        out.push('\n');
+    }
+
+    if old_mid.len() * new_mid.len() <= 200_000 {
+        let m = old_mid.len();
+        let n = new_mid.len();
+        let mut dp = vec![vec![0u32; n + 1]; m + 1];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                if old_mid[i] == new_mid[j] {
+                    dp[i][j] = dp[i + 1][j + 1] + 1;
+                } else {
+                    dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
+                }
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < m && j < n {
+            if old_mid[i] == new_mid[j] {
+                out.push(' ');
+                out.push_str(old_mid[i]);
+                out.push('\n');
+                i += 1;
+                j += 1;
+            } else if dp[i + 1][j] >= dp[i][j + 1] {
+                out.push('-');
+                out.push_str(old_mid[i]);
+                out.push('\n');
+                i += 1;
+            } else {
+                out.push('+');
+                out.push_str(new_mid[j]);
+                out.push('\n');
+                j += 1;
+            }
+        }
+        while i < m {
+            out.push('-');
+            out.push_str(old_mid[i]);
+            out.push('\n');
+            i += 1;
+        }
+        while j < n {
+            out.push('+');
+            out.push_str(new_mid[j]);
+            out.push('\n');
+            j += 1;
+        }
+    } else {
+        for l in old_mid {
+            out.push('-');
+            out.push_str(l);
+            out.push('\n');
+        }
+        for l in new_mid {
+            out.push('+');
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+
+    for l in &old_lines[old_lines.len() - suffix..ctx_after_end_old] {
+        out.push(' ');
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
+pub fn extract_acp_text(update: &Value) -> String {
+    if let Some(t) = update
+        .get("content")
+        .and_then(|c| c.get("text"))
+        .and_then(|v| v.as_str())
+    {
+        return t.to_string();
+    }
+    if let Some(arr) = update.get("content").and_then(|c| c.as_array()) {
+        return arr
+            .iter()
+            .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("");
+    }
+    String::new()
+}
+
+pub fn map_acp_tool_call(update: &Value) -> Value {
+    let tool_id = update
+        .get("toolCallId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("agy-tool")
+        .to_string();
+    let title = update
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("工具调用");
+    let kind = update
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("other");
+    let tool_name = update
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let status = update
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("inProgress");
+    let mapped_status = match status {
+        "completed" => "completed",
+        "failed" | "error" => "failed",
+        _ => "inProgress",
+    };
+
+    // 文件修改类工具（write_file / edit_file / kind == "edit"）映射为标准 fileChange 并构造 Unified Diff
+    let diff_entries: Vec<&Value> = update
+        .get("content")
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|x| x.get("type").and_then(|t| t.as_str()) == Some("diff"))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if kind == "edit"
+        || !diff_entries.is_empty()
+        || matches!(tool_name, "write_file" | "edit_file")
+    {
+        let mut changes = Vec::new();
+        for entry in &diff_entries {
+            let path = entry
+                .get("path")
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    update
+                        .get("locations")
+                        .and_then(|l| l.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|o| o.get("path"))
+                        .and_then(|v| v.as_str())
+                })
+                .unwrap_or(title);
+            let old_text = entry.get("oldText").and_then(|v| v.as_str());
+            let new_text = entry.get("newText").and_then(|v| v.as_str()).unwrap_or("");
+            let is_add = old_text.map(|s| s.is_empty()).unwrap_or(true);
+            let unified = build_unified_diff(path, old_text, new_text);
+            changes.push(json!({
+                "path": path,
+                "kind": if is_add { json!({ "type": "add" }) } else { json!({ "type": "update" }) },
+                "diff": unified
+            }));
+        }
+
+        if changes.is_empty() {
+            if let Some(loc_path) = update
+                .get("locations")
+                .and_then(|l| l.as_array())
+                .and_then(|a| a.first())
+                .and_then(|o| o.get("path"))
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    update
+                        .get("args")
+                        .and_then(|a| a.get("Path"))
+                        .and_then(|v| v.as_str())
+                })
+            {
+                let content_str = update
+                    .get("args")
+                    .and_then(|a| a.get("Content").or_else(|| a.get("Replacement")))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let unified = if !content_str.is_empty() {
+                    build_unified_diff(loc_path, None, content_str)
+                } else {
+                    String::new()
+                };
+                changes.push(json!({
+                    "path": loc_path,
+                    "kind": { "type": "update" },
+                    "diff": unified
+                }));
+            }
+        }
+
+        return json!({
+            "id": tool_id,
+            "type": "fileChange",
+            "status": mapped_status,
+            "changes": changes
+        });
+    }
+
+    let output_text = update
+        .get("rawOutput")
+        .map(|v| {
+            if let Some(s) = v.as_str() {
+                s.to_string()
+            } else {
+                serde_json::to_string_pretty(v).unwrap_or_default()
+            }
+        })
+        .or_else(|| {
+            update.get("content").and_then(|c| c.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|e| {
+                        e.get("content")
+                            .and_then(|inner| inner.get("text"))
+                            .and_then(|t| t.as_str())
+                            .or_else(|| e.get("text").and_then(|t| t.as_str()))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        });
+
+    let location_path = update
+        .get("locations")
+        .and_then(|l| l.as_array())
+        .and_then(|a| a.first())
+        .and_then(|o| o.get("path"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(title);
+
+    let command_actions = match kind {
+        "read" => json!([{ "type": "read", "command": title, "name": location_path, "path": location_path }]),
+        "search" => json!([{ "type": "search", "command": title, "query": title, "path": location_path }]),
+        _ => json!([{ "type": "unknown", "command": title }]),
+    };
+
+    json!({
+        "id": tool_id,
+        "type": "commandExecution",
+        "command": title,
+        "status": mapped_status,
+        "commandActions": command_actions,
+        "aggregatedOutput": output_text
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_agy_models_and_usage() {
+        let models_txt = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
+        let models = parse_agy_models_output(models_txt);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["id"], "gemini-4-neon-high");
+        assert_eq!(models[0]["isDefault"], true);
+
+        let usage_txt = "Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-30T11:10:01Z\nGemini Models\tFive Hour Limit Remaining\t97%\t2026-12-29T09:05:50Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\n";
+        let limits = parse_agy_usage_output(usage_txt).unwrap();
+        assert_eq!(limits["rateLimits"]["primary"]["usedPercent"], 3);
+        assert_eq!(limits["rateLimits"]["secondary"]["usedPercent"], 1);
+        assert!(limits["rateLimitsByLimitId"]["Claude and GPT models"].is_object());
+    }
+
+    #[test]
+    fn test_parse_agy_mcp_redacts_query_keys() {
+        let raw = "NAME TYPE STATUS COMMAND/URL\ndingtalk-docs http enabled https://mcp-gw.dingtalk.com/server/abc?key=secret_xyz\n";
+        let parsed = parse_agy_mcp_list(raw);
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(!serialized.contains("secret_xyz"));
+        assert!(serialized.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_acp_replay_steps_and_file_diff() {
+        let mut collector = AcpReplayCollector::new();
+        collector.push_update(&json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "text": "归档第 4 章" }
+        }));
+        collector.push_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c1",
+            "name": "update_focus",
+            "args": { "focus": "归档中" },
+            "status": "completed"
+        }));
+        collector.push_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c2",
+            "name": "update_steps",
+            "args": {
+                "steps": [
+                    { "status": "done", "title": "Archive Chapter 4" },
+                    { "status": "done", "title": "Update project-notes.md" }
+                ]
+            },
+            "status": "completed"
+        }));
+        collector.push_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c3",
+            "name": "write_file",
+            "kind": "edit",
+            "status": "completed",
+            "locations": [{ "path": "/Users/devuser/docs/project-notes.md" }],
+            "content": [{
+                "type": "diff",
+                "path": "/Users/devuser/docs/project-notes.md",
+                "oldText": "line1\nold2\n",
+                "newText": "line1\nnew2\nadded3\n"
+            }]
+        }));
+        collector.push_update(&json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "text": "完成归档" }
+        }));
+
+        let turns = collector.finish();
+        assert_eq!(turns.len(), 1);
+        let turn = &turns[0];
+        let steps = turn["plan"]["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0]["status"], "completed");
+        assert_eq!(steps[1]["step"], "Update project-notes.md");
+
+        // update_focus 不应混入 items
+        let items = turn["items"].as_array().unwrap();
+        assert!(!items.iter().any(|it| it["command"] == "Run update_focus"));
+        // write_file 应映射为 fileChange 且自动拼装 turnDiff
+        let fc = items.iter().find(|it| it["type"] == "fileChange").unwrap();
+        assert_eq!(fc["changes"][0]["path"], "/Users/devuser/docs/project-notes.md");
+        let diff = turn["turnDiff"].as_str().unwrap();
+        assert!(diff.contains("-old2"));
+        assert!(diff.contains("+new2"));
+        assert!(diff.contains("+added3"));
+    }
+}

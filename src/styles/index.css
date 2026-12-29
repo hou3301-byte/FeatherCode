@@ -1,0 +1,300 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@theme {
+  --color-background: var(--fc-bg);
+  --color-sidebar: var(--fc-sidebar);
+  --color-surface: var(--fc-surface);
+  --color-surface-elevated: var(--fc-surface-elevated);
+  --color-surface-hover: var(--fc-surface-hover);
+  --color-border: var(--fc-border);
+  --color-border-strong: var(--fc-border-strong);
+  --color-foreground: var(--fc-fg);
+  --color-muted: var(--fc-muted);
+  --color-subtle: var(--fc-subtle);
+  --color-accent: var(--fc-accent);
+  --color-accent-hover: var(--fc-accent-hover);
+  --color-accent-fg: var(--fc-accent-fg);
+  --color-accent-subtle: var(--fc-accent-subtle);
+  --color-codex: var(--fc-codex);
+  --color-codex-subtle: var(--fc-codex-subtle);
+  --color-user-bubble: var(--fc-user-bubble);
+  --color-success: var(--fc-success);
+  --color-warning: var(--fc-warning);
+  --color-danger: var(--fc-danger);
+  --color-diff-add-bg: var(--fc-diff-add-bg);
+  --color-diff-add-fg: var(--fc-diff-add-fg);
+  --color-diff-del-bg: var(--fc-diff-del-bg);
+  --color-diff-del-fg: var(--fc-diff-del-fg);
+}
+
+:root {
+  /* 浅色主题：温暖纸白画布 + 柔和暖沙侧栏 + 陶土暖橙点缀 */
+  --fc-bg: #faf9f5;
+  --fc-sidebar: #f3f1ec;
+  --fc-surface: #ffffff;
+  --fc-surface-elevated: #f1efe9;
+  --fc-surface-hover: #eae7df;
+  --fc-user-bubble: #efece6;
+  --fc-border: #e6e3db;
+  --fc-border-strong: #d5d0c5;
+  --fc-fg: #1f1e1b;
+  --fc-muted: #5c5851;
+  --fc-subtle: #8b857b;
+  --fc-accent: #d97757;
+  --fc-accent-hover: #c96646;
+  --fc-accent-fg: #ffffff;
+  --fc-accent-subtle: rgba(217, 119, 87, 0.12);
+  --fc-codex: #2b6b7c;
+  --fc-codex-subtle: rgba(43, 107, 124, 0.11);
+  --fc-success: #2f7d4c;
+  --fc-warning: #b86e18;
+  --fc-danger: #c84032;
+  --fc-diff-add-bg: rgba(47, 125, 76, 0.11);
+  --fc-diff-add-fg: #1f5c36;
+  --fc-diff-del-bg: rgba(200, 64, 50, 0.10);
+  --fc-diff-del-fg: #8c281e;
+  --fc-shadow-composer: 0 2px 12px rgba(31, 30, 27, 0.05), 0 1px 2px rgba(31, 30, 27, 0.04);
+  --fc-shadow-popover: 0 10px 30px rgba(31, 30, 27, 0.10), 0 2px 8px rgba(31, 30, 27, 0.05);
+  --fc-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --fc-font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", "PingFang SC", serif;
+  --fc-font-mono: "SF Mono", Menlo, Monaco, ui-monospace, monospace;
+  --fc-font-size: 14px;
+}
+
+:root.dark {
+  /* 深色主题：温暖深炭画布 + 柔和深咖侧栏 + 柔陶土橙点缀 */
+  --fc-bg: #1d1c1a;
+  --fc-sidebar: #161513;
+  --fc-surface: #252421;
+  --fc-surface-elevated: #2c2a27;
+  --fc-surface-hover: #34322e;
+  --fc-user-bubble: #2c2a26;
+  --fc-border: #33312c;
+  --fc-border-strong: #45423b;
+  --fc-fg: #eceae4;
+  --fc-muted: #aba59c;
+  --fc-subtle: #89837a;
+  --fc-accent: #e08262;
+  --fc-accent-hover: #ea9173;
+  --fc-accent-fg: #1b1512;
+  --fc-accent-subtle: rgba(224, 130, 98, 0.16);
+  --fc-codex: #64b0c4;
+  --fc-codex-subtle: rgba(100, 176, 196, 0.16);
+  --fc-success: #5cc181;
+  --fc-warning: #e5a94c;
+  --fc-danger: #e97567;
+  --fc-diff-add-bg: rgba(92, 193, 129, 0.14);
+  --fc-diff-add-fg: #9ce2b6;
+  --fc-diff-del-bg: rgba(233, 117, 103, 0.14);
+  --fc-diff-del-fg: #f4aca3;
+  --fc-shadow-composer: 0 4px 18px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.22);
+  --fc-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.30);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--fc-font-sans);
+  font-size: var(--fc-font-size);
+  line-height: 1.65;
+  background-color: var(--fc-bg);
+  color: var(--fc-fg);
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--fc-font-mono);
+}
+
+.font-editorial {
+  font-family: var(--fc-font-serif);
+}
+
+.fc-composer-card {
+  box-shadow: var(--fc-shadow-composer);
+}
+
+.fc-popover-card {
+  box-shadow: var(--fc-shadow-popover);
+}
+
+/* 柔和细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fc-subtle) 35%, transparent);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fc-subtle) 65%, transparent);
+}
+
+/* 顶部 macOS Overlay 标题栏拖拽区域 */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+}
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] input,
+[data-tauri-drag-region] select,
+[data-tauri-drag-region] a {
+  -webkit-app-region: no-drag;
+}
+
+/* 富层次 Markdown 排版样式 */
+.fc-markdown {
+  font-size: var(--fc-font-size);
+  line-height: 1.75;
+  word-break: break-word;
+}
+.fc-markdown p {
+  margin: 0.65em 0;
+}
+.fc-markdown p:first-child {
+  margin-top: 0;
+}
+.fc-markdown p:last-child {
+  margin-bottom: 0;
+}
+.fc-markdown strong {
+  font-weight: 650;
+  color: var(--fc-fg);
+}
+.fc-markdown h1,
+.fc-markdown h2,
+.fc-markdown h3,
+.fc-markdown h4 {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+  color: var(--fc-fg);
+}
+.fc-markdown h1 {
+  font-size: 1.42em;
+  margin-top: 1.4em;
+  margin-bottom: 0.6em;
+  padding-bottom: 0.35em;
+  border-bottom: 1px solid var(--fc-border);
+}
+.fc-markdown h2 {
+  font-size: 1.22em;
+  margin-top: 1.35em;
+  margin-bottom: 0.55em;
+  padding-bottom: 0.28em;
+  border-bottom: 1px solid color-mix(in srgb, var(--fc-border) 75%, transparent);
+}
+.fc-markdown h3 {
+  font-size: 1.08em;
+  margin-top: 1.15em;
+  margin-bottom: 0.45em;
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+}
+.fc-markdown h3::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--fc-accent);
+  flex-shrink: 0;
+}
+.fc-markdown h1:first-child,
+.fc-markdown h2:first-child,
+.fc-markdown h3:first-child {
+  margin-top: 0;
+}
+.fc-markdown ul,
+.fc-markdown ol {
+  margin: 0.6em 0;
+  padding-left: 1.5em;
+}
+.fc-markdown ul { list-style-type: disc; }
+.fc-markdown ol { list-style-type: decimal; }
+.fc-markdown li {
+  margin: 0.32em 0;
+  padding-left: 0.15em;
+}
+.fc-markdown li::marker {
+  color: var(--fc-accent);
+  font-weight: 600;
+}
+.fc-markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0;
+  font-size: 0.91em;
+}
+.fc-markdown th,
+.fc-markdown td {
+  border-bottom: 1px solid var(--fc-border);
+  border-right: 1px solid color-mix(in srgb, var(--fc-border) 65%, transparent);
+  padding: 8px 12px;
+  text-align: left;
+}
+.fc-markdown th:last-child,
+.fc-markdown td:last-child {
+  border-right: none;
+}
+.fc-markdown tr:last-child td {
+  border-bottom: none;
+}
+.fc-markdown th {
+  background: var(--fc-surface-elevated);
+  font-weight: 650;
+  color: var(--fc-fg);
+}
+.fc-markdown tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--fc-surface-elevated) 40%, transparent);
+}
+.fc-markdown hr {
+  border: none;
+  border-top: 1px solid var(--fc-border);
+  margin: 1.25em 0;
+}
+.fc-markdown a {
+  color: var(--fc-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* 温润和谐语法高亮令牌 */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-title.function_ { color: #b4532a; }
+.hljs-string,
+.hljs-attr { color: #2f7d4c; }
+.hljs-number,
+.hljs-literal { color: #9c6615; }
+.hljs-comment,
+.hljs-quote { color: #8b857b; font-style: italic; }
+.hljs-type,
+.hljs-class .hljs-title { color: #6d4c9c; }
+
+:root.dark .hljs-keyword,
+:root.dark .hljs-selector-tag,
+:root.dark .hljs-title.function_ { color: #e5906e; }
+:root.dark .hljs-string,
+:root.dark .hljs-attr { color: #7cd49c; }
+:root.dark .hljs-number,
+:root.dark .hljs-literal { color: #e5b769; }
+:root.dark .hljs-comment,
+:root.dark .hljs-quote { color: #89837a; }
+:root.dark .hljs-type,
+:root.dark .hljs-class .hljs-title { color: #c4a3f5; }

@@ -1,0 +1,191 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type {
+  AgentKind,
+  AppEvent,
+  DiagnosticEntry,
+  EnvConnectionSnapshot,
+  EnvKind,
+  EnvProfile,
+  EnvironmentProbeResult,
+  GitWorkspaceSnapshot,
+  SshHostEntry,
+  ThreadLocalMeta,
+  WorkspaceProject,
+} from "@/types/codex";
+
+export const isTauriRuntime = (): boolean => {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+};
+
+export async function subscribeAppEvents(handler: (event: AppEvent) => void): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const channel = new Channel<AppEvent>();
+  channel.onmessage = handler;
+  await invoke("register_event_channel", { onEvent: channel });
+}
+
+export const codexService = {
+  listSshHosts: () => invoke<SshHostEntry[]>("list_ssh_hosts"),
+  listEnvProfiles: () => invoke<EnvProfile[]>("list_env_profiles"),
+  saveEnvProfile: (input: {
+    id?: string;
+    name: string;
+    kind: EnvKind;
+    agentKind?: AgentKind;
+    sshHost?: string | null;
+    sshUser?: string | null;
+    sshPort?: number | null;
+    codexPath?: string | null;
+    defaultCwd?: string | null;
+    useDaemonProxy?: boolean;
+  }) => invoke<EnvProfile>("save_env_profile", { input }),
+  deleteEnvProfile: (envId: string) => invoke<void>("delete_env_profile", { envId }),
+  probeEnvProfile: (envId: string) => invoke<EnvironmentProbeResult>("probe_env_profile", { envId }),
+  connectEnv: (envId: string) => invoke<EnvConnectionSnapshot>("connect_env", { envId }),
+  disconnectEnv: (envId: string) => invoke<void>("disconnect_env", { envId }),
+  getEnvSnapshot: (envId: string) => invoke<EnvConnectionSnapshot | null>("get_env_snapshot", { envId }),
+
+  refreshRateLimits: (envId: string) => invoke<Record<string, unknown>>("refresh_rate_limits", { envId }),
+  listModels: (envId: string) => invoke<{ data?: unknown[] }>("list_models", { envId }),
+  listMcpServers: (envId: string) => invoke<{ data?: unknown[] }>("list_mcp_servers", { envId }),
+  listSkills: (envId: string, cwd?: string) => invoke<{ data?: unknown[] }>("list_skills", { envId, cwd }),
+  readCodexConfig: (envId: string) => invoke<Record<string, unknown>>("read_codex_config", { envId }),
+
+  listThreads: (params: {
+    envId: string;
+    cwd?: string | null;
+    searchTerm?: string | null;
+    archived?: boolean | null;
+    cursor?: string | null;
+    limit?: number;
+  }) => invoke<{ data?: unknown[]; nextCursor?: string | null }>("list_threads", params),
+
+  readThread: (envId: string, threadId: string, includeTurns = true) =>
+    invoke<{ thread?: unknown }>("read_thread", { envId, threadId, includeTurns }),
+
+  startThread: (input: {
+    envId: string;
+    cwd?: string | null;
+    model?: string | null;
+    serviceTier?: string | null;
+    approvalPolicy?: unknown;
+    sandbox?: string | null;
+  }) => invoke<{ thread?: unknown }>("start_thread", { input }),
+
+  resumeThread: (input: {
+    envId: string;
+    threadId: string;
+    cwd?: string | null;
+    model?: string | null;
+    serviceTier?: string | null;
+    approvalPolicy?: unknown;
+    sandbox?: string | null;
+  }) => invoke<{ thread?: unknown }>("resume_thread", { input }),
+
+  forkThread: (input: {
+    envId: string;
+    threadId: string;
+    cwd?: string | null;
+    model?: string | null;
+    serviceTier?: string | null;
+    approvalPolicy?: unknown;
+    sandbox?: string | null;
+  }) => invoke<{ thread?: unknown }>("fork_thread", { input }),
+
+  renameThread: (envId: string, threadId: string, name: string) =>
+    invoke<unknown>("rename_thread", { envId, threadId, name }),
+
+  archiveThread: (envId: string, threadId: string, archived: boolean) =>
+    invoke<unknown>("archive_thread", { envId, threadId, archived }),
+
+  compactThread: (envId: string, threadId: string) =>
+    invoke<unknown>("compact_thread", { envId, threadId }),
+
+  startTurn: (input: {
+    envId: string;
+    threadId: string;
+    input: unknown[];
+    cwd?: string | null;
+    model?: string | null;
+    effort?: string | null;
+    serviceTier?: string | null;
+    approvalPolicy?: unknown;
+    sandboxPolicy?: unknown;
+  }) => invoke<{ turn?: unknown }>("start_turn", { input }),
+
+  steerTurn: (envId: string, threadId: string, expectedTurnId: string, input: unknown[]) =>
+    invoke<{ turnId?: string }>("steer_turn", { envId, threadId, expectedTurnId, input }),
+
+  interruptTurn: (envId: string, threadId: string, turnId: string) =>
+    invoke<unknown>("interrupt_turn", { envId, threadId, turnId }),
+
+  respondApproval: (envId: string, requestId: unknown, response: unknown) =>
+    invoke<void>("respond_approval", { envId, requestId, response }),
+
+  workspaceReadDir: (envId: string, workspaceRoot: string, targetPath: string) =>
+    invoke<{ entries?: Array<{ fileName: string; isDirectory: boolean; isFile: boolean }> }>(
+      "workspace_read_dir",
+      { envId, workspaceRoot, targetPath }
+    ),
+
+  workspaceReadFile: (envId: string, workspaceRoot: string, targetPath: string) =>
+    invoke<{
+      path: string;
+      fileKind?: "text" | "image" | "pdf" | "binary" | "directory";
+      mimeType?: string;
+      content: string;
+      dataBase64?: string | null;
+      entries?: Array<{ name: string; path: string; isDirectory: boolean }>;
+      truncated: boolean;
+      sizeBytes: number;
+    }>("workspace_read_file", { envId, workspaceRoot, targetPath }),
+
+  openFileInSystem: (envId: string, workspaceRoot: string, targetPath: string) =>
+    invoke<string>("open_file_in_system", { envId, workspaceRoot, targetPath }),
+
+  workspaceFuzzySearch: (envId: string, workspaceRoot: string, query: string) =>
+    invoke<{ files?: Array<{ root: string; path: string; file_name: string; score: number }> }>(
+      "workspace_fuzzy_search",
+      { envId, workspaceRoot, query }
+    ),
+
+  gitInspectWorkspace: (envId: string, cwd: string) =>
+    invoke<GitWorkspaceSnapshot>("git_inspect_workspace", { envId, cwd }),
+
+  gitFileDiff: (envId: string, cwd: string, relPath: string, ignoreWhitespace: boolean) =>
+    invoke<string>("git_file_diff", { envId, cwd, relPath, ignoreWhitespace }),
+
+  terminalExecCommand: (envId: string, cwd: string, command: string[]) =>
+    invoke<{ exitCode: number; stdout: string; stderr: string }>("terminal_exec_command", {
+      envId,
+      cwd,
+      command,
+    }),
+
+  listProjects: (envId: string) => invoke<WorkspaceProject[]>("list_projects", { envId }),
+  saveProject: (envId: string, path: string, name?: string, pinned?: boolean) =>
+    invoke<WorkspaceProject>("save_project", { envId, path, name, pinned }),
+  deleteProject: (envId: string, path: string) => invoke<void>("delete_project", { envId, path }),
+
+  listThreadMeta: (envId: string) => invoke<ThreadLocalMeta[]>("list_thread_meta", { envId }),
+  saveThreadMeta: (meta: ThreadLocalMeta) => invoke<void>("save_thread_meta", { meta }),
+
+  getPreference: (key: string) => invoke<string | null>("get_preference", { key }),
+  setPreference: (key: string, value: string) => invoke<void>("set_preference", { key, value }),
+
+  listDiagnostics: (limit = 200) => invoke<DiagnosticEntry[]>("list_diagnostics", { limit }),
+  clearDiagnostics: () => invoke<void>("clear_diagnostics"),
+  exportMarkdownFile: (filePath: string, content: string) =>
+    invoke<void>("export_markdown_file", { filePath, content }),
+
+  // 真实 PTY 交互式终端
+  ptySpawn: (envId: string, cwd: string | null, cols: number, rows: number) =>
+    invoke<string>("pty_spawn", { envId, cwd, cols, rows }),
+  ptyWrite: (sessionId: string, data: string) =>
+    invoke<void>("pty_write", { sessionId, data }),
+  ptyResize: (sessionId: string, cols: number, rows: number) =>
+    invoke<void>("pty_resize", { sessionId, cols, rows }),
+  ptyClose: (sessionId: string) => invoke<void>("pty_close", { sessionId }),
+  openExternalTerminal: (envId: string, cwd: string | null) =>
+    invoke<void>("open_external_terminal", { envId, cwd }),
+};
