@@ -5,19 +5,21 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT_YML="$ROOT/src-tauri-mobile/gen/apple/project.yml"
 BUNDLE_ID="${1:-}"
 TEAM_ID="${2:-}"
+BUILD_NUMBER="${3:-}"
 
 if [ ! -f "$PROJECT_YML" ]; then
   echo "未找到 $PROJECT_YML，请先执行 pnpm tauri:ios:init" >&2
   exit 1
 fi
 
-python3 - "$PROJECT_YML" "$BUNDLE_ID" "$TEAM_ID" <<'PY'
+python3 - "$PROJECT_YML" "$BUNDLE_ID" "$TEAM_ID" "$BUILD_NUMBER" <<'PY'
 import re, sys
 from pathlib import Path
 
 yml_path = Path(sys.argv[1])
 bundle_id = sys.argv[2].strip()
 team_id = sys.argv[3].strip()
+build_number = sys.argv[4].strip()
 text = yml_path.read_text(encoding="utf-8")
 
 # 1. 重写 preBuildScripts：兼容 `tauri ios build/dev` 以及直接在 Xcode GUI 点击 Archive/Build
@@ -92,6 +94,10 @@ elif "CODE_SIGN_STYLE:" not in text:
         1,
     )
 
+# 5. 若传入 Build Number，同步替换 CFBundleVersion
+if build_number:
+    text = re.sub(r'(?m)^        CFBundleVersion: .*$', f'        CFBundleVersion: "{build_number}"', text)
+
 yml_path.write_text(text, encoding="utf-8")
 print("project.yml updated successfully")
 PY
@@ -99,11 +105,47 @@ PY
 cd "$ROOT/src-tauri-mobile/gen/apple"
 xcodegen generate
 
-# 确保所有提交 App Store 的 iOS AppIcon 均为无 Alpha 通道的 PNG24（防止 ITMS-90717 拒收）
-if command -v magick >/dev/null 2>&1; then
-  for f in "$ROOT"/src-tauri-mobile/gen/apple/Assets.xcassets/AppIcon.appiconset/*.png; do
-    [ -f "$f" ] && magick "$f" -background "#1E1D1A" -alpha remove -alpha off PNG24:"$f"
-  done
+# 从 src-tauri-mobile/icons/icon.png 按 Contents.json 精确覆盖全部 iOS AppIcon（无 Alpha 通道 PNG24，彻底替换 Tauri 默认占位图标）
+APPICON_DIR="$ROOT/src-tauri-mobile/gen/apple/Assets.xcassets/AppIcon.appiconset"
+SRC_ICON="$ROOT/src-tauri-mobile/icons/icon.png"
+if [ -f "$SRC_ICON" ] && [ -f "$APPICON_DIR/Contents.json" ] && command -v magick >/dev/null 2>&1; then
+  python3 - "$APPICON_DIR" "$SRC_ICON" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+
+icon_dir = Path(sys.argv[1])
+src_icon = Path(sys.argv[2])
+data = json.loads((icon_dir / "Contents.json").read_text(encoding="utf-8"))
+count = 0
+for item in data.get("images", []):
+    fname = item.get("filename")
+    size_str = item.get("size", "")
+    scale_str = item.get("scale", "1x")
+    if not fname or "x" not in size_str:
+        continue
+    base = float(size_str.split("x")[0])
+    scale = float(scale_str.rstrip("x"))
+    px = int(round(base * scale))
+    out_path = icon_dir / fname
+    subprocess.run(
+        [
+            "magick",
+            str(src_icon),
+            "-background",
+            "#1E1D1A",
+            "-alpha",
+            "remove",
+            "-alpha",
+            "off",
+            "-resize",
+            f"{px}x{px}!",
+            f"PNG24:{out_path}",
+        ],
+        check=True,
+    )
+    count += 1
+print(f"Generated {count} FeatherCode iOS AppIcon PNG24 assets")
+PY
 fi
 
 echo "Xcode project regenerated at $ROOT/src-tauri-mobile/gen/apple/feathercode-mobile.xcodeproj"
