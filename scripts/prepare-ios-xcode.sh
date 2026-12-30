@@ -43,10 +43,10 @@ new_script = """      - script: |
             fi
             CONF_LOWER="$(echo "${CONFIGURATION:-release}" | tr '[:upper:]' '[:lower:]')"
             if [ "$CONF_LOWER" = "release" ]; then
-              cargo build --manifest-path "$TAURI_MOBILE_DIR/Cargo.toml" --target "$TARGET_TRIPLE" --release
+              cargo build --manifest-path "$TAURI_MOBILE_DIR/Cargo.toml" --target "$TARGET_TRIPLE" --release --features tauri/custom-protocol
               LIB_SRC="$TAURI_MOBILE_DIR/target/$TARGET_TRIPLE/release/libfeathercode_mobile_lib.a"
             else
-              cargo build --manifest-path "$TAURI_MOBILE_DIR/Cargo.toml" --target "$TARGET_TRIPLE"
+              cargo build --manifest-path "$TAURI_MOBILE_DIR/Cargo.toml" --target "$TARGET_TRIPLE" --features tauri/custom-protocol
               LIB_SRC="$TAURI_MOBILE_DIR/target/$TARGET_TRIPLE/debug/libfeathercode_mobile_lib.a"
             fi
             mkdir -p "$SRCROOT/Externals/arm64/${CONFIGURATION:?}"

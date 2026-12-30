@@ -13,6 +13,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { extractTurnPromptAnchors, PromptJumpRail } from "@/components/PromptJumpRail";
 import { ThoughtBlock, ToolActivityBlock } from "@/features/tools/ToolActivityBlock";
 import { buildTurnTimelineSegments } from "@/features/tools/toolAggregator";
 import type { AgentKind, ThreadItem, TurnPlanStep, TurnRecord } from "@/types/codex";
@@ -327,6 +328,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   const [showJumpBottom, setShowJumpBottom] = useState(false);
 
   const hasRunningTurn = turns.some((t) => t.status === "inProgress") || Boolean(streamingDelta);
+  const promptAnchors = useMemo(() => extractTurnPromptAnchors(turns), [turns]);
 
   // 切换会话时自动滚到最底部
   useEffect(() => {
@@ -404,7 +406,9 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto overscroll-contain px-4 py-4"
+        className={`h-full overflow-y-auto overscroll-contain py-4 pl-4 ${
+          promptAnchors.length >= 2 ? "pr-6" : "pr-4"
+        }`}
         style={{ WebkitOverflowScrolling: "touch" }}
       >
         <div className="mx-auto max-w-2xl space-y-6 pb-4">
@@ -415,13 +419,14 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
           )}
 
           {turns.map((turn) => (
-            <MobileTurnBlock
-              key={turn.id}
-              turn={turn}
-              agentKind={agentKind}
-              onOpenDiffSheet={onOpenDiffSheet}
-              onOpenFile={onOpenFile}
-            />
+            <div key={turn.id} data-prompt-anchor={turn.id}>
+              <MobileTurnBlock
+                turn={turn}
+                agentKind={agentKind}
+                onOpenDiffSheet={onOpenDiffSheet}
+                onOpenFile={onOpenFile}
+              />
+            </div>
           ))}
 
           {streamingDelta && (
@@ -453,11 +458,21 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
         </div>
       </div>
 
+      <PromptJumpRail
+        anchors={promptAnchors}
+        scrollContainerRef={scrollRef}
+        variant="mobile"
+        onBeforeJump={() => {
+          pinnedRef.current = false;
+          setShowJumpBottom(true);
+        }}
+      />
+
       {showJumpBottom && (
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute right-4 bottom-3 inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-sm"
+          className="absolute right-6 bottom-3 inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-sm"
         >
           <ArrowDown className="h-3.5 w-3.5" />
           回到底部

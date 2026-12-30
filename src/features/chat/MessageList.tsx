@@ -21,6 +21,11 @@ import {
   XCircle,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import {
+  extractUserMessageText,
+  PromptJumpRail,
+  type PromptAnchorItem,
+} from "@/components/PromptJumpRail";
 import { ThoughtBlock, ToolActivityBlock } from "@/features/tools/ToolActivityBlock";
 import { buildTurnTimelineSegments, type TimelineSegment } from "@/features/tools/toolAggregator";
 import { parseUnifiedDiff } from "@/features/diff/diffParser";
@@ -592,6 +597,32 @@ export const MessageList: React.FC<MessageListProps> = ({
     [flatRows, hiddenCount]
   );
 
+  // 提取全部用户提问锚点，供右侧圆点导航快速跳转（支持自动展开更早折叠消息）
+  const promptAnchors = useMemo<PromptAnchorItem[]>(() => {
+    const items: PromptAnchorItem[] = [];
+    for (const row of flatRows) {
+      if (row.kind !== "segment" || row.segment.kind !== "userMessage") continue;
+      const text = extractUserMessageText(row.segment.item);
+      if (!text) continue;
+      const singleLine = text.replace(/\s+/g, " ").trim();
+      items.push({
+        anchorId: row.key,
+        index: items.length + 1,
+        preview: singleLine.length > 96 ? `${singleLine.slice(0, 96)}…` : singleLine,
+        isLong: text.length >= 60 || text.includes("\n"),
+      });
+    }
+    return items;
+  }, [flatRows]);
+
+  const handleBeforePromptJump = (anchorId: string) => {
+    setAutoScroll(false);
+    const targetIdx = flatRows.findIndex((r) => r.key === anchorId);
+    if (targetIdx >= 0 && targetIdx < hiddenCount) {
+      setVisibleLimit(flatRows.length - targetIdx + 20);
+    }
+  };
+
   // 监测用户主动向上翻阅：仅当 scrollTop 主动减小且离开底部 > 80px 时暂停自动跟随
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -823,7 +854,15 @@ export const MessageList: React.FC<MessageListProps> = ({
           {/* 原生文档流消息列表（零 position:absolute，物理级杜绝动态高度/折行/缩放引起的重叠错位） */}
           <div className="flex flex-col">
             {visibleRows.map((row) => (
-              <div key={row.key} className="w-full">
+              <div
+                key={row.key}
+                data-prompt-anchor={
+                  row.kind === "segment" && row.segment.kind === "userMessage"
+                    ? row.key
+                    : undefined
+                }
+                className="w-full"
+              >
                   {row.kind === "turnSteps" && (
                     <TurnStepsCard plan={row.plan} isRunning={row.isRunning} />
                   )}
@@ -947,12 +986,20 @@ export const MessageList: React.FC<MessageListProps> = ({
         </div>
       </div>
 
+      {/* 右侧会话问题快速跳转圆点轨 */}
+      <PromptJumpRail
+        anchors={promptAnchors}
+        scrollContainerRef={scrollRef}
+        variant="desktop"
+        onBeforeJump={handleBeforePromptJump}
+      />
+
       {/* 向上阅读时浮现“回到底部”按钮 */}
       {!autoScroll && (
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute right-6 bottom-4 inline-flex items-center gap-1 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground shadow-md transition-colors hover:bg-surface-hover"
+          className="absolute right-10 bottom-4 inline-flex items-center gap-1 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground shadow-md transition-colors hover:bg-surface-hover"
         >
           <ArrowDown className="h-3.5 w-3.5" />
           <span>回到最新消息</span>
