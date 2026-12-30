@@ -29,6 +29,8 @@ dirs = "6"
 regex = "1"
 base64 = "0.22"
 portable-pty = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
 
 [profile.release]
 panic = "abort"

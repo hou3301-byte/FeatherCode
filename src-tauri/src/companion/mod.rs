@@ -1,0 +1,1178 @@
+pub mod tunnel;
+
+use crate::codex::{EnvConnectionSnapshot, EnvironmentManager};
+use crate::diagnostics::DiagnosticsStore;
+use crate::git::inspect_git_workspace;
+use crate::security::{validate_safe_path, validate_ssh_host};
+use crate::storage::LocalStore;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, watch, Mutex, RwLock};
+use tunnel::{ReverseTunnelHandle, SleepInhibitor, TunnelRuntimeStatus};
+use uuid::Uuid;
+
+const PREF_KEY_COMPANION_CONFIG: &str = "companion_config_v1";
+const SESSION_COOKIE_NAME: &str = "fc_companion_session";
+const SESSION_TTL_SECS: i64 = 30 * 24 * 3600; // 30 天，可随时一键吊销
+
+const PWA_INDEX_HTML: &str = include_str!("pwa.html");
+const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../icons/icon.png");
+const LOGO_SVG_STR: &str = include_str!("../../../public/feathercode-icon.svg");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub access_token: String,
+    pub public_url: Option<String>,
+    pub tunnel_enabled: bool,
+    pub tunnel_ssh_host: Option<String>,
+    pub tunnel_remote_port: u16,
+    pub prevent_sleep: bool,
+}
+
+impl CompanionConfig {
+    pub fn generate_default() -> Self {
+        Self {
+            enabled: false,
+            port: 4789,
+            access_token: generate_access_token(),
+            public_url: None,
+            tunnel_enabled: false,
+            tunnel_ssh_host: None,
+            tunnel_remote_port: 4789,
+            prevent_sleep: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionConfigPatch {
+    pub enabled: Option<bool>,
+    pub port: Option<u16>,
+    pub public_url: Option<String>,
+    pub tunnel_enabled: Option<bool>,
+    pub tunnel_ssh_host: Option<String>,
+    pub tunnel_remote_port: Option<u16>,
+    pub prevent_sleep: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionStatus {
+    pub running: bool,
+    pub listen_addr: Option<String>,
+    pub active_sessions: usize,
+    pub active_ws_clients: usize,
+    pub tunnel_state: String,
+    pub tunnel_detail: Option<String>,
+    pub prevent_sleep_active: bool,
+    pub last_error: Option<String>,
+    pub config: CompanionConfig,
+}
+
+#[derive(Debug, Clone)]
+struct AuthSession {
+    expires_at: i64,
+}
+
+#[derive(Debug, Default)]
+struct LoginFailureRecord {
+    failures: u32,
+    locked_until: i64,
+}
+
+pub fn generate_access_token() -> String {
+    let a = Uuid::new_v4().simple().to_string();
+    let b = Uuid::new_v4().simple().to_string();
+    format!("fc_{}{}", &a[..24], &b[..24])
+}
+
+/// 常量时间字节对比，防止令牌比对出现时序侧信道
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+struct GatewaySharedState {
+    store: Arc<LocalStore>,
+    manager: Arc<EnvironmentManager>,
+    diagnostics: Arc<DiagnosticsStore>,
+    access_token: RwLock<String>,
+    sessions: RwLock<HashMap<String, AuthSession>>,
+    rate_limits: Mutex<HashMap<String, LoginFailureRecord>>,
+    ws_clients: AtomicUsize,
+    revoke_tx: broadcast::Sender<()>,
+}
+
+impl GatewaySharedState {
+    async fn verify_auth(&self, headers: &HeaderMap, query_token: Option<&str>) -> bool {
+        // 1. Authorization: Bearer <session_token or access_token>（供原生 iOS App 或 API 客户端）
+        if let Some(auth_hdr) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+            if let Some(bearer) = auth_hdr.strip_prefix("Bearer ").map(str::trim) {
+                if self.is_valid_session_or_token(bearer).await {
+                    return true;
+                }
+            }
+        }
+        // 2. HttpOnly Cookie（供移动端 PWA 浏览器）
+        if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+            for part in cookie_hdr.split(';') {
+                let trimmed = part.trim();
+                if let Some(val) = trimmed.strip_prefix(&format!("{}=", SESSION_COOKIE_NAME)) {
+                    if self.is_valid_session(val.trim()).await {
+                        return true;
+                    }
+                }
+            }
+        }
+        // 3. WebSocket 场景允许 query 传已签发 sessionToken（用于不支持自定义 Header 的原生 WS 客户端）
+        if let Some(qt) = query_token {
+            if self.is_valid_session(qt.trim()).await {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn is_valid_session(&self, sid: &str) -> bool {
+        if sid.is_empty() {
+            return false;
+        }
+        let now = Utc::now().timestamp();
+        let guard = self.sessions.read().await;
+        guard
+            .get(sid)
+            .map(|sess| sess.expires_at > now)
+            .unwrap_or(false)
+    }
+
+    async fn is_valid_session_or_token(&self, candidate: &str) -> bool {
+        if self.is_valid_session(candidate).await {
+            return true;
+        }
+        let expected = self.access_token.read().await;
+        constant_time_eq(candidate, &expected)
+    }
+
+    async fn check_rate_limit(&self, client_key: &str) -> Result<(), i64> {
+        let now = Utc::now().timestamp();
+        let guard = self.rate_limits.lock().await;
+        if let Some(rec) = guard.get(client_key) {
+            if rec.locked_until > now {
+                return Err(rec.locked_until - now);
+            }
+        }
+        Ok(())
+    }
+
+    async fn record_login_failure(&self, client_key: &str) {
+        let now = Utc::now().timestamp();
+        let mut guard = self.rate_limits.lock().await;
+        let rec = guard.entry(client_key.to_string()).or_default();
+        rec.failures = rec.failures.saturating_add(1);
+        if rec.failures >= 10 {
+            rec.locked_until = now + 300;
+        } else if rec.failures >= 5 {
+            rec.locked_until = now + 60;
+        }
+    }
+
+    async fn clear_login_failure(&self, client_key: &str) {
+        self.rate_limits.lock().await.remove(client_key);
+    }
+
+    async fn create_session(&self) -> String {
+        let sid = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let expires_at = Utc::now().timestamp() + SESSION_TTL_SECS;
+        self.sessions
+            .write()
+            .await
+            .insert(sid.clone(), AuthSession { expires_at });
+        sid
+    }
+
+    async fn revoke_all_sessions(&self) {
+        self.sessions.write().await.clear();
+        let _ = self.revoke_tx.send(());
+    }
+}
+
+struct RunningServer {
+    port: u16,
+    shutdown_tx: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+    tunnel: Option<ReverseTunnelHandle>,
+    sleep_inhibitor: Option<SleepInhibitor>,
+}
+
+pub struct CompanionGateway {
+    store: Arc<LocalStore>,
+    diagnostics: Arc<DiagnosticsStore>,
+    shared: Arc<GatewaySharedState>,
+    config: RwLock<CompanionConfig>,
+    running: Mutex<Option<RunningServer>>,
+    tunnel_status: Arc<RwLock<TunnelRuntimeStatus>>,
+    last_error: RwLock<Option<String>>,
+}
+
+impl CompanionGateway {
+    pub fn new(
+        store: Arc<LocalStore>,
+        manager: Arc<EnvironmentManager>,
+        diagnostics: Arc<DiagnosticsStore>,
+    ) -> Arc<Self> {
+        let loaded = load_config_from_store(&store);
+        let (revoke_tx, _) = broadcast::channel(32);
+        let shared = Arc::new(GatewaySharedState {
+            store: store.clone(),
+            manager,
+            diagnostics: diagnostics.clone(),
+            access_token: RwLock::new(loaded.access_token.clone()),
+            sessions: RwLock::new(HashMap::new()),
+            rate_limits: Mutex::new(HashMap::new()),
+            ws_clients: AtomicUsize::new(0),
+            revoke_tx,
+        });
+        Arc::new(Self {
+            store,
+            diagnostics,
+            shared,
+            config: RwLock::new(loaded),
+            running: Mutex::new(None),
+            tunnel_status: Arc::new(RwLock::new(TunnelRuntimeStatus::default())),
+            last_error: RwLock::new(None),
+        })
+    }
+
+    /// 应用启动时如果上次保存为 enabled=true，则自动恢复监听与隧道
+    pub async fn auto_start_if_enabled(self: &Arc<Self>) {
+        let cfg = self.config.read().await.clone();
+        if cfg.enabled {
+            if let Err(e) = self.apply_runtime(&cfg).await {
+                self.diagnostics.warn(
+                    "companion",
+                    None,
+                    format!("伴侣网关自动启动失败：{}", e),
+                );
+            }
+        }
+    }
+
+    pub async fn get_status(&self) -> CompanionStatus {
+        let cfg = self.config.read().await.clone();
+        let run_guard = self.running.lock().await;
+        let (is_running, listen_addr, prevent_sleep_active) = match run_guard.as_ref() {
+            Some(srv) => (
+                true,
+                Some(format!("127.0.0.1:{}", srv.port)),
+                srv.sleep_inhibitor.is_some(),
+            ),
+            None => (false, None, false),
+        };
+        drop(run_guard);
+
+        let now = Utc::now().timestamp();
+        let active_sessions = self
+            .shared
+            .sessions
+            .read()
+            .await
+            .values()
+            .filter(|s| s.expires_at > now)
+            .count();
+        let t_st = self.tunnel_status.read().await.clone();
+        let err = self.last_error.read().await.clone();
+
+        CompanionStatus {
+            running: is_running,
+            listen_addr,
+            active_sessions,
+            active_ws_clients: self.shared.ws_clients.load(Ordering::Relaxed),
+            tunnel_state: t_st.state,
+            tunnel_detail: t_st.detail,
+            prevent_sleep_active,
+            last_error: err,
+            config: cfg,
+        }
+    }
+
+    pub async fn update_config(
+        self: &Arc<Self>,
+        patch: CompanionConfigPatch,
+    ) -> Result<CompanionStatus, String> {
+        let mut next = self.config.read().await.clone();
+        if let Some(enabled) = patch.enabled {
+            next.enabled = enabled;
+        }
+        if let Some(port) = patch.port {
+            if port < 1024 {
+                return Err("本地监听端口必须在 1024~65535 之间".to_string());
+            }
+            next.port = port;
+        }
+        if let Some(url) = patch.public_url {
+            let trimmed = url.trim().trim_end_matches('/').to_string();
+            if trimmed.is_empty() {
+                next.public_url = None;
+            } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                next.public_url = Some(trimmed);
+            } else {
+                return Err("公网访问地址必须以 https:// 或 http:// 开头".to_string());
+            }
+        }
+        if let Some(te) = patch.tunnel_enabled {
+            next.tunnel_enabled = te;
+        }
+        if let Some(host) = patch.tunnel_ssh_host {
+            let trimmed = host.trim();
+            if trimmed.is_empty() {
+                next.tunnel_ssh_host = None;
+            } else {
+                next.tunnel_ssh_host =
+                    Some(validate_ssh_host(trimmed).map_err(|e| e.to_string())?);
+            }
+        }
+        if let Some(rp) = patch.tunnel_remote_port {
+            if rp < 1024 {
+                return Err("远端转发端口必须在 1024~65535 之间".to_string());
+            }
+            next.tunnel_remote_port = rp;
+        }
+        if let Some(ps) = patch.prevent_sleep {
+            next.prevent_sleep = ps;
+        }
+
+        save_config_to_store(&self.store, &next)?;
+        *self.config.write().await = next.clone();
+        self.apply_runtime(&next).await?;
+        Ok(self.get_status().await)
+    }
+
+    pub async fn rotate_access_token(self: &Arc<Self>) -> Result<CompanionStatus, String> {
+        let new_token = generate_access_token();
+        let mut next = self.config.read().await.clone();
+        next.access_token = new_token.clone();
+        save_config_to_store(&self.store, &next)?;
+        *self.config.write().await = next;
+        *self.shared.access_token.write().await = new_token;
+        self.shared.revoke_all_sessions().await;
+        self.diagnostics
+            .info("companion", None, "已重置移动伴侣访问密钥并吊销全部旧设备会话");
+        Ok(self.get_status().await)
+    }
+
+    pub async fn revoke_all_sessions(&self) -> CompanionStatus {
+        self.shared.revoke_all_sessions().await;
+        self.diagnostics
+            .info("companion", None, "已一键吊销全部移动伴侣已登录设备");
+        self.get_status().await
+    }
+
+    pub async fn shutdown(&self) {
+        let prev = self.running.lock().await.take();
+        if let Some(mut srv) = prev {
+            let _ = srv.shutdown_tx.send(true);
+            if let Some(t) = srv.tunnel.take() {
+                t.stop().await;
+            }
+            if let Some(mut s) = srv.sleep_inhibitor.take() {
+                s.release().await;
+            }
+            let _ = srv.task.await;
+            self.shared.revoke_all_sessions().await;
+            self.diagnostics
+                .info("companion", None, "移动伴侣网关已停止");
+        }
+    }
+
+    async fn apply_runtime(self: &Arc<Self>, cfg: &CompanionConfig) -> Result<(), String> {
+        self.shutdown().await;
+        *self.last_error.write().await = None;
+        if !cfg.enabled {
+            return Ok(());
+        }
+
+        // 严格只监听本机回环 127.0.0.1，绝不绑定 0.0.0.0
+        let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
+        let listener = match TcpListener::bind(addr).await {
+            Ok(l) => l,
+            Err(e) => {
+                let msg = format!("绑定本地端口 127.0.0.1:{} 失败：{}", cfg.port, e);
+                *self.last_error.write().await = Some(msg.clone());
+                return Err(msg);
+            }
+        };
+
+        let app = build_router(self.shared.clone());
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let diag = self.diagnostics.clone();
+
+        let task = tokio::spawn(async move {
+            let server = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                while shutdown_rx.changed().await.is_ok() {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            });
+            if let Err(e) = server.await {
+                diag.warn("companion", None, format!("伴侣网关 HTTP 服务异常退出：{}", e));
+            }
+        });
+
+        let tunnel = if cfg.tunnel_enabled {
+            if let Some(host) = cfg.tunnel_ssh_host.as_deref() {
+                match ReverseTunnelHandle::spawn(
+                    host.to_string(),
+                    cfg.port,
+                    cfg.tunnel_remote_port,
+                    self.tunnel_status.clone(),
+                    self.diagnostics.clone(),
+                ) {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        *self.last_error.write().await = Some(e);
+                        None
+                    }
+                }
+            } else {
+                let mut st = self.tunnel_status.write().await;
+                st.state = "error".to_string();
+                st.detail = Some("已启用 SSH 反向隧道，但尚未选择 SSH Host 别名".to_string());
+                None
+            }
+        } else {
+            let mut st = self.tunnel_status.write().await;
+            st.state = "stopped".to_string();
+            st.detail = None;
+            None
+        };
+
+        let sleep_inhibitor = if cfg.prevent_sleep {
+            SleepInhibitor::acquire()
+        } else {
+            None
+        };
+
+        *self.running.lock().await = Some(RunningServer {
+            port: cfg.port,
+            shutdown_tx,
+            task,
+            tunnel,
+            sleep_inhibitor,
+        });
+
+        self.diagnostics.info(
+            "companion",
+            None,
+            format!("移动伴侣网关已启动：仅监听 127.0.0.1:{}", cfg.port),
+        );
+        Ok(())
+    }
+}
+
+fn load_config_from_store(store: &LocalStore) -> CompanionConfig {
+    if let Ok(Some(raw)) = store.get_preference(PREF_KEY_COMPANION_CONFIG) {
+        if let Ok(mut cfg) = serde_json::from_str::<CompanionConfig>(&raw) {
+            if cfg.access_token.trim().is_empty() {
+                cfg.access_token = generate_access_token();
+            }
+            if cfg.port < 1024 {
+                cfg.port = 4789;
+            }
+            if cfg.tunnel_remote_port < 1024 {
+                cfg.tunnel_remote_port = 4789;
+            }
+            return cfg;
+        }
+    }
+    let default_cfg = CompanionConfig::generate_default();
+    let _ = save_config_to_store(store, &default_cfg);
+    default_cfg
+}
+
+fn save_config_to_store(store: &LocalStore, cfg: &CompanionConfig) -> Result<(), String> {
+    let serialized =
+        serde_json::to_string(cfg).map_err(|e| format!("序列化伴侣配置失败：{}", e))?;
+    store.set_preference(PREF_KEY_COMPANION_CONFIG, &serialized)
+}
+
+fn build_router(state: Arc<GatewaySharedState>) -> Router {
+    Router::new()
+        .route("/", get(serve_pwa_index))
+        .route("/manifest.webmanifest", get(serve_manifest))
+        .route("/assets/logo.png", get(serve_logo_png))
+        .route("/assets/logo.svg", get(serve_logo_svg))
+        .route("/api/health", get(api_health))
+        .route("/api/auth/login", post(api_auth_login))
+        .route("/api/auth/logout", post(api_auth_logout))
+        .route("/api/auth/me", get(api_auth_me))
+        .route("/api/bootstrap", get(api_bootstrap))
+        .route("/api/envs/{env_id}/connect", post(api_connect_env))
+        .route("/api/envs/{env_id}/disconnect", post(api_disconnect_env))
+        .route("/api/envs/{env_id}/threads", get(api_list_threads).post(api_start_thread))
+        .route("/api/envs/{env_id}/threads/{thread_id}", get(api_read_thread))
+        .route("/api/envs/{env_id}/threads/{thread_id}/turn", post(api_send_turn))
+        .route(
+            "/api/envs/{env_id}/threads/{thread_id}/interrupt",
+            post(api_interrupt_turn),
+        )
+        .route("/api/envs/{env_id}/approvals/respond", post(api_respond_approval))
+        .route("/api/envs/{env_id}/git", get(api_git_inspect))
+        .route("/api/envs/{env_id}/rate-limits", get(api_rate_limits))
+        .route("/api/ws", get(api_ws_upgrade))
+        .with_state(state)
+}
+
+fn with_security_headers(mut resp: Response) -> Response {
+    let h = resp.headers_mut();
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    resp
+}
+
+fn json_err(status: StatusCode, msg: impl Into<String>) -> Response {
+    with_security_headers((status, Json(json!({ "error": msg.into() }))).into_response())
+}
+
+fn json_ok(val: Value) -> Response {
+    let mut resp = (StatusCode::OK, Json(val)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    with_security_headers(resp)
+}
+
+fn extract_client_key(headers: &HeaderMap, addr: SocketAddr) -> String {
+    if let Some(cf_ip) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
+        return cf_ip.trim().to_string();
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = xff.split(',').next() {
+            return first.trim().to_string();
+        }
+    }
+    addr.ip().to_string()
+}
+
+fn is_https_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+}
+
+async fn serve_pwa_index() -> Response {
+    with_security_headers(Html(PWA_INDEX_HTML).into_response())
+}
+
+async fn serve_manifest() -> Response {
+    let manifest = json!({
+        "name": "FeatherCode 移动伴侣",
+        "short_name": "FeatherCode",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#faf9f5",
+        "theme_color": "#d97757",
+        "icons": [
+            { "src": "./assets/logo.png", "sizes": "1024x1024", "type": "image/png" }
+        ]
+    });
+    let mut resp = (StatusCode::OK, Json(manifest)).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/manifest+json; charset=utf-8"),
+    );
+    with_security_headers(resp)
+}
+
+async fn serve_logo_png() -> Response {
+    let mut resp = (StatusCode::OK, LOGO_PNG_BYTES).into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    with_security_headers(resp)
+}
+
+async fn serve_logo_svg() -> Response {
+    let mut resp = (StatusCode::OK, LOGO_SVG_STR).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+    );
+    with_security_headers(resp)
+}
+
+async fn api_health() -> Response {
+    json_ok(json!({
+        "ok": true,
+        "service": "feathercode-companion",
+        "version": env!("CARGO_PKG_VERSION")
+    }))
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    token: String,
+}
+
+async fn api_auth_login(
+    State(state): State<Arc<GatewaySharedState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    let client_key = extract_client_key(&headers, addr);
+    if let Err(wait_secs) = state.check_rate_limit(&client_key).await {
+        return json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("尝试次数过多，请 {} 秒后再试", wait_secs),
+        );
+    }
+
+    let expected = state.access_token.read().await.clone();
+    if !constant_time_eq(body.token.trim(), &expected) {
+        state.record_login_failure(&client_key).await;
+        state
+            .diagnostics
+            .warn("companion", None, format!("移动伴侣登录失败（来源 {}）", client_key));
+        return json_err(StatusCode::UNAUTHORIZED, "配对访问密钥不正确");
+    }
+
+    state.clear_login_failure(&client_key).await;
+    let sid = state.create_session().await;
+    state
+        .diagnostics
+        .info("companion", None, format!("新移动设备已配对登录（来源 {}）", client_key));
+
+    let secure_attr = if is_https_request(&headers) {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
+        SESSION_COOKIE_NAME, sid, SESSION_TTL_SECS, secure_attr
+    );
+
+    let mut resp = json_ok(json!({
+        "ok": true,
+        "sessionToken": sid
+    }));
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+async fn api_auth_logout(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed.strip_prefix(&format!("{}=", SESSION_COOKIE_NAME)) {
+                state.sessions.write().await.remove(val.trim());
+            }
+        }
+    }
+    let mut resp = json_ok(json!({ "ok": true }));
+    if let Ok(hv) = HeaderValue::from_str(&format!(
+        "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+        SESSION_COOKIE_NAME
+    )) {
+        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+async fn api_auth_me(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    json_ok(json!({ "authenticated": true }))
+}
+
+async fn api_bootstrap(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let profiles = match state.store.list_env_profiles() {
+        Ok(p) => p,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let mut snapshots: HashMap<String, EnvConnectionSnapshot> = HashMap::new();
+    let mut projects_by_env: HashMap<String, Value> = HashMap::new();
+    for p in &profiles {
+        if let Some(snap) = state.manager.get_snapshot(&p.id).await {
+            snapshots.insert(p.id.clone(), snap);
+        }
+        if let Ok(projects) = state.store.list_projects(&p.id) {
+            projects_by_env.insert(p.id.clone(), json!(projects));
+        }
+    }
+    let pending_approvals = state.manager.list_pending_approvals().await;
+    json_ok(json!({
+        "profiles": profiles,
+        "snapshots": snapshots,
+        "projectsByEnv": projects_by_env,
+        "pendingApprovals": pending_approvals,
+    }))
+}
+
+async fn api_connect_env(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let profile = match state.store.get_env_profile(&env_id) {
+        Ok(Some(p)) => p,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "未找到指定的环境配置"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match state.manager.connect_env(&profile).await {
+        Ok(snap) => json_ok(json!(snap)),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn api_disconnect_env(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    state.manager.disconnect_env(&env_id).await;
+    json_ok(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct ThreadListQuery {
+    cwd: Option<String>,
+    search: Option<String>,
+    limit: Option<u32>,
+}
+
+async fn api_list_threads(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Query(q): Query<ThreadListQuery>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let mut params = serde_json::Map::new();
+    params.insert("limit".to_string(), json!(q.limit.unwrap_or(50)));
+    if let Some(cwd) = q.cwd.filter(|s| !s.trim().is_empty()) {
+        params.insert("cwd".to_string(), json!(cwd));
+    }
+    if let Some(search) = q.search.filter(|s| !s.trim().is_empty()) {
+        params.insert("searchTerm".to_string(), json!(search));
+    }
+    match state
+        .manager
+        .list_threads_unified(&env_id, Value::Object(params))
+        .await
+    {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn api_read_thread(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    match state
+        .manager
+        .read_thread_unified(&env_id, &thread_id, true)
+        .await
+    {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartThreadBody {
+    cwd: Option<String>,
+    model: Option<String>,
+}
+
+async fn api_start_thread(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Json(body): Json<StartThreadBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let cwd = match body.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(p) => match validate_safe_path(p) {
+            Ok(s) => Some(s),
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        },
+        None => None,
+    };
+    let mut codex_params = serde_json::Map::new();
+    if let Some(ref c) = cwd {
+        codex_params.insert("cwd".to_string(), json!(c));
+    }
+    if let Some(ref m) = body.model {
+        codex_params.insert("model".to_string(), json!(m));
+    }
+    match state
+        .manager
+        .start_thread_unified(&env_id, cwd, body.model, Value::Object(codex_params))
+        .await
+    {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendTurnBody {
+    text: String,
+    cwd: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    active_turn_id: Option<String>,
+}
+
+async fn api_send_turn(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+    Json(body): Json<SendTurnBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let text = body.text.trim();
+    if text.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "消息内容不能为空");
+    }
+    let input = vec![json!({ "type": "text", "text": text })];
+
+    // 若当前已有运行中的 Turn 且是 Codex，优先尝试 turn/steer 追加
+    if let Some(expected_turn_id) = body.active_turn_id.as_deref().filter(|s| !s.is_empty()) {
+        if state
+            .manager
+            .get_agent_kind(&env_id)
+            .await
+            .map(|k| k == crate::storage::AgentKind::Codex)
+            .unwrap_or(false)
+        {
+            if let Ok(val) = state
+                .manager
+                .rpc_call(
+                    &env_id,
+                    "turn/steer",
+                    Some(json!({
+                        "threadId": thread_id,
+                        "expectedTurnId": expected_turn_id,
+                        "input": input,
+                    })),
+                    20,
+                )
+                .await
+            {
+                return json_ok(val);
+            }
+        }
+    }
+
+    let cwd = match body.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(p) => match validate_safe_path(p) {
+            Ok(s) => Some(s),
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        },
+        None => None,
+    };
+
+    let mut codex_params = serde_json::Map::new();
+    codex_params.insert("threadId".to_string(), json!(thread_id));
+    codex_params.insert("input".to_string(), json!(input));
+    if let Some(c) = cwd {
+        codex_params.insert("cwd".to_string(), json!(c));
+    }
+    if let Some(ref m) = body.model {
+        codex_params.insert("model".to_string(), json!(m));
+    }
+    if let Some(eff) = body.effort {
+        codex_params.insert("effort".to_string(), json!(eff));
+    }
+
+    match state
+        .manager
+        .start_turn_unified(
+            &env_id,
+            &thread_id,
+            input,
+            body.model,
+            Value::Object(codex_params),
+        )
+        .await
+    {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InterruptBody {
+    turn_id: String,
+}
+
+async fn api_interrupt_turn(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+    Json(body): Json<InterruptBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    match state
+        .manager
+        .interrupt_turn_unified(&env_id, &thread_id, &body.turn_id)
+        .await
+    {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RespondApprovalBody {
+    request_id: Value,
+    result: Value,
+}
+
+async fn api_respond_approval(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Json(body): Json<RespondApprovalBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    match state
+        .manager
+        .respond_server_request(&env_id, body.request_id, body.result)
+        .await
+    {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct GitQuery {
+    cwd: String,
+}
+
+async fn api_git_inspect(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Query(q): Query<GitQuery>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let safe_cwd = match validate_safe_path(&q.cwd) {
+        Ok(p) => p,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    match inspect_git_workspace(&state.manager, &env_id, &safe_cwd).await {
+        Ok(val) => json_ok(json!(val)),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn api_rate_limits(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    match state.manager.refresh_rate_limits_unified(&env_id).await {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct WsQuery {
+    token: Option<String>,
+}
+
+async fn api_ws_upgrade(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Query(q): Query<WsQuery>,
+) -> Response {
+    if !state.verify_auth(&headers, q.token.as_deref()).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
+}
+
+async fn handle_ws_connection(socket: WebSocket, state: Arc<GatewaySharedState>) {
+    state.ws_clients.fetch_add(1, Ordering::Relaxed);
+    let mut events_rx = state.manager.subscribe_events();
+    let mut revoke_rx = state.revoke_tx.subscribe();
+    let (mut sender, mut receiver) = socket.split();
+
+    let send_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = revoke_rx.recv() => {
+                    let _ = sender.send(Message::Close(None)).await;
+                    break;
+                }
+                ev = events_rx.recv() => {
+                    match ev {
+                        Ok(app_ev) => {
+                            // 跳过高频终端字节流，避免移动端带宽浪费
+                            if matches!(
+                                app_ev,
+                                crate::protocol::AppEvent::TerminalOutput { .. }
+                                    | crate::protocol::AppEvent::TerminalExited { .. }
+                            ) {
+                                continue;
+                            }
+                            if let Ok(text) = serde_json::to_string(&app_ev) {
+                                if sender.send(Message::Text(text.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = receiver.next().await {
+        if matches!(msg, Message::Close(_)) {
+            break;
+        }
+    }
+    send_task.abort();
+    state.ws_clients.fetch_sub(1, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::companion::tunnel::build_reverse_tunnel_args;
+
+    #[test]
+    fn test_constant_time_eq_and_token_format() {
+        let tok = generate_access_token();
+        assert!(tok.starts_with("fc_"));
+        assert!(tok.len() >= 48);
+        assert!(constant_time_eq(&tok, &tok));
+        assert!(!constant_time_eq(&tok, "fc_wrong"));
+        assert!(!constant_time_eq("abc", "abd"));
+    }
+
+    #[test]
+    fn test_reverse_tunnel_args_strict_security() {
+        let args = build_reverse_tunnel_args("my-vps", 4789, 4789).expect("valid args");
+        assert!(args.contains(&"-N".to_string()));
+        assert!(args.contains(&"-T".to_string()));
+        assert!(args.contains(&"127.0.0.1:4789:127.0.0.1:4789".to_string()));
+        assert!(args.contains(&"--".to_string()));
+        assert_eq!(args.last().unwrap(), "my-vps");
+        assert!(!args.iter().any(|a| a.contains("StrictHostKeyChecking=no")));
+
+        assert!(build_reverse_tunnel_args("-oProxyCommand=evil", 4789, 4789).is_err());
+        assert!(build_reverse_tunnel_args("my-vps", 80, 4789).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_rate_limit_locks_after_five_failures() {
+        let dir = std::env::temp_dir().join(format!("fc-companion-test-{}", Uuid::new_v4()));
+        let store = Arc::new(LocalStore::open(&dir.join("test.db")).unwrap());
+        let diag = Arc::new(DiagnosticsStore::new());
+        let mgr = Arc::new(EnvironmentManager::new(diag.clone()));
+        let gw = CompanionGateway::new(store, mgr, diag);
+
+        for _ in 0..4 {
+            gw.shared.record_login_failure("203.0.113.10").await;
+            assert!(gw.shared.check_rate_limit("203.0.113.10").await.is_ok());
+        }
+        gw.shared.record_login_failure("203.0.113.10").await;
+        assert!(gw.shared.check_rate_limit("203.0.113.10").await.is_err());
+
+        gw.shared.clear_login_failure("203.0.113.10").await;
+        assert!(gw.shared.check_rate_limit("203.0.113.10").await.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

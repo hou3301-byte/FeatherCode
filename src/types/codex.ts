@@ -378,3 +378,36 @@ export interface AppUiPreferences {
   lastProjectPathByEnv: Record<string, string>;
   desktopNotifications: boolean;
 }
+
+export interface CompanionConfig {
+  enabled: boolean;
+  port: number;
+  accessToken: string;
+  publicUrl: string | null;
+  tunnelEnabled: boolean;
+  tunnelSshHost: string | null;
+  tunnelRemotePort: number;
+  preventSleep: boolean;
+}
+
+export interface CompanionConfigPatch {
+  enabled?: boolean;
+  port?: number;
+  publicUrl?: string;
+  tunnelEnabled?: boolean;
+  tunnelSshHost?: string;
+  tunnelRemotePort?: number;
+  preventSleep?: boolean;
+}
+
+export interface CompanionStatus {
+  running: boolean;
+  listenAddr: string | null;
+  activeSessions: number;
+  activeWsClients: number;
+  tunnelState: "stopped" | "connecting" | "connected" | "error" | string;
+  tunnelDetail: string | null;
+  preventSleepActive: boolean;
+  lastError: string | null;
+  config: CompanionConfig;
+}

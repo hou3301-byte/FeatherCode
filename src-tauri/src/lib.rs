@@ -1,5 +1,6 @@
 pub mod codex;
 pub mod commands;
+pub mod companion;
 pub mod diagnostics;
 pub mod git;
 pub mod protocol;
@@ -12,6 +13,7 @@ pub mod workspace;
 
 use crate::codex::EnvironmentManager;
 use crate::commands::AppState;
+use crate::companion::CompanionGateway;
 use crate::diagnostics::DiagnosticsStore;
 use crate::storage::LocalStore;
 use crate::terminal::TerminalManager;
@@ -35,11 +37,21 @@ pub fn run() {
             diagnostics.info("app", None, "FeatherCode 后端初始化完成（零遥测模式）");
             let manager = Arc::new(EnvironmentManager::new(diagnostics.clone()));
             let terminals = Arc::new(TerminalManager::new());
+            let companion = CompanionGateway::new(
+                store.clone(),
+                manager.clone(),
+                diagnostics.clone(),
+            );
+            let companion_boot = companion.clone();
+            tauri::async_runtime::spawn(async move {
+                companion_boot.auto_start_if_enabled().await;
+            });
 
             app.manage(AppState {
                 store,
                 manager,
                 terminals,
+                companion,
                 diagnostics,
             });
             Ok(())
@@ -50,8 +62,10 @@ pub fn run() {
                     let state = window.state::<AppState>();
                     let manager = state.manager.clone();
                     let terminals = state.terminals.clone();
+                    let companion = state.companion.clone();
                     terminals.close_all();
                     tauri::async_runtime::spawn(async move {
+                        companion.shutdown().await;
                         manager.disconnect_all().await;
                     });
                 }
@@ -106,6 +120,10 @@ pub fn run() {
             commands::pty_resize,
             commands::pty_close,
             commands::open_external_terminal,
+            commands::companion_get_status,
+            commands::companion_update_config,
+            commands::companion_rotate_token,
+            commands::companion_revoke_sessions,
         ])
         .run(tauri::generate_context!())
         .expect("启动 FeatherCode 应用失败");

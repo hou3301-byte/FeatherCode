@@ -20,8 +20,19 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApprovalSnapshot {
+    pub id: String,
+    pub raw_id: Value,
+    pub env_id: String,
+    pub method: String,
+    pub params: Value,
+    pub received_at: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,16 +71,35 @@ struct EnvRuntime {
 pub struct EnvironmentManager {
     runtimes: RwLock<HashMap<String, Arc<Mutex<EnvRuntime>>>>,
     event_channel: RwLock<Option<Channel<AppEvent>>>,
+    event_tx: broadcast::Sender<AppEvent>,
+    pending_requests: RwLock<HashMap<String, Vec<PendingApprovalSnapshot>>>,
     diagnostics: Arc<DiagnosticsStore>,
 }
 
 impl EnvironmentManager {
     pub fn new(diagnostics: Arc<DiagnosticsStore>) -> Self {
+        let (event_tx, _) = broadcast::channel(512);
         Self {
             runtimes: RwLock::new(HashMap::new()),
             event_channel: RwLock::new(None),
+            event_tx,
+            pending_requests: RwLock::new(HashMap::new()),
             diagnostics,
         }
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<AppEvent> {
+        self.event_tx.subscribe()
+    }
+
+    pub async fn list_pending_approvals(&self) -> Vec<PendingApprovalSnapshot> {
+        let guard = self.pending_requests.read().await;
+        let mut all: Vec<PendingApprovalSnapshot> = guard
+            .values()
+            .flat_map(|list| list.iter().cloned())
+            .collect();
+        all.sort_by_key(|item| item.received_at);
+        all
     }
 
     pub async fn set_event_channel(&self, channel: Channel<AppEvent>) {
@@ -78,6 +108,48 @@ impl EnvironmentManager {
     }
 
     async fn emit(&self, event: AppEvent) {
+        match &event {
+            AppEvent::ServerRequest {
+                env_id,
+                request_id,
+                method,
+                params,
+            } => {
+                let id_str = request_id.to_string();
+                let snap = PendingApprovalSnapshot {
+                    id: id_str.clone(),
+                    raw_id: request_id.clone(),
+                    env_id: env_id.clone(),
+                    method: method.clone(),
+                    params: params.clone(),
+                    received_at: chrono::Utc::now().timestamp_millis(),
+                };
+                let mut map = self.pending_requests.write().await;
+                let list = map.entry(env_id.clone()).or_default();
+                list.retain(|item| item.id != id_str);
+                list.push(snap);
+            }
+            AppEvent::ConnectionStateChanged { env_id, state, .. }
+                if state == "disconnected" || state == "error" =>
+            {
+                self.pending_requests.write().await.remove(env_id);
+            }
+            AppEvent::Notification {
+                env_id,
+                method,
+                params,
+            } if method == "serverRequest/resolved" => {
+                if let Some(req_id) = params.get("requestId") {
+                    let id_str = req_id.to_string();
+                    if let Some(list) = self.pending_requests.write().await.get_mut(env_id) {
+                        list.retain(|item| item.id != id_str);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let _ = self.event_tx.send(event.clone());
         let guard = self.event_channel.read().await;
         if let Some(ch) = guard.as_ref() {
             let _ = ch.send(event);
@@ -633,7 +705,23 @@ impl EnvironmentManager {
         result: Value,
     ) -> Result<(), String> {
         let session = self.get_session(env_id).await?;
-        session.respond_to_server_request(request_id, result).await
+        let res = session
+            .respond_to_server_request(request_id.clone(), result)
+            .await;
+        if res.is_ok() {
+            let id_str = request_id.to_string();
+            if let Some(list) = self.pending_requests.write().await.get_mut(env_id) {
+                list.retain(|item| item.id != id_str);
+            }
+            // 同步通知桌面端与所有已连移动端清除该待审批卡片
+            self.emit(AppEvent::Notification {
+                env_id: env_id.to_string(),
+                method: "serverRequest/resolved".to_string(),
+                params: json!({ "requestId": request_id }),
+            })
+            .await;
+        }
+        res
     }
 
     // ==================== 统一多引擎高层业务接口 ====================

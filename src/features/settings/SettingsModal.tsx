@@ -13,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { codexService } from "@/services/codexService";
+import { CompanionSettingsTab } from "@/features/settings/CompanionSettingsTab";
 import type {
   AgentKind,
   AppUiPreferences,
@@ -51,7 +52,7 @@ interface SettingsModalProps {
   onClearDiagnostics: () => Promise<void>;
 }
 
-type SettingsTab = "environments" | "appearance" | "diagnostics" | "privacy";
+type SettingsTab = "environments" | "companion" | "appearance" | "diagnostics" | "privacy";
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
@@ -186,6 +187,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {(
                 [
                   ["environments", "环境与 SSH 连接"],
+                  ["companion", "远程伴侣 (手机)"],
                   ["appearance", "外观与排版"],
                   ["diagnostics", "脱敏诊断日志"],
                   ["privacy", "安全与零遥测"],
@@ -212,6 +214,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between border-b border-border px-5 py-3">
               <div className="text-sm font-medium text-foreground">
                 {tab === "environments" && "运行环境管理（本地与远程 SSH 隔离）"}
+                {tab === "companion" && "移动伴侣网关与远程访问（PWA / iOS 后端）"}
                 {tab === "appearance" && "外观主题、字号与通知"}
                 {tab === "diagnostics" && "运行时诊断日志（已自动脱敏）"}
                 {tab === "privacy" && "隐私保护与数据边界"}
@@ -668,6 +671,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
+              {tab === "companion" && <CompanionSettingsTab sshHosts={sshHosts} />}
+
               {tab === "privacy" && (
                 <div className="space-y-3 leading-relaxed text-muted">
                   <div className="flex items-center gap-2 rounded-lg border border-success/30 bg-success/10 p-3 text-foreground">
@@ -688,7 +693,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       、SSH 私钥或浏览器 Cookie。
                     </li>
                     <li>不自动生成标题、总结或翻译，绝不在你的 Prompt 中注入隐藏提示词。</li>
-                    <li>不开放任何本地或公网 HTTP/WebSocket 端口，严格启用 Tauri CSP 与最小权限集。</li>
+                    <li>
+                      默认不开放任何本地或公网 HTTP/WebSocket 端口；仅当你在「远程伴侣」中显式开启时监听本机{" "}
+                      <code className="rounded bg-surface-elevated px-1 py-0.5 font-mono text-[11px]">
+                        127.0.0.1
+                      </code>
+                      ，绝不直接绑定{" "}
+                      <code className="rounded bg-surface-elevated px-1 py-0.5 font-mono text-[11px]">
+                        0.0.0.0
+                      </code>
+                      。
+                    </li>
                     <li>
                       SSH 通道严格保留 OpenSSH{" "}
                       <code className="rounded bg-surface-elevated px-1 py-0.5 font-mono text-[11px]">

@@ -1,4 +1,5 @@
 use crate::codex::{EnvConnectionSnapshot, EnvironmentManager};
+use crate::companion::{CompanionConfigPatch, CompanionGateway, CompanionStatus};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticsStore};
 use crate::git::{get_file_git_diff, inspect_git_workspace, GitWorkspaceSnapshot};
 use crate::protocol::AppEvent;
@@ -20,6 +21,7 @@ pub struct AppState {
     pub store: Arc<LocalStore>,
     pub manager: Arc<EnvironmentManager>,
     pub terminals: Arc<TerminalManager>,
+    pub companion: Arc<CompanionGateway>,
     pub diagnostics: Arc<DiagnosticsStore>,
 }
 
@@ -1121,4 +1123,31 @@ pub async fn open_external_terminal(
         }
     }
     Ok(())
+}
+
+// ==================== 移动伴侣网关命令 ====================
+
+#[tauri::command]
+pub async fn companion_get_status(state: State<'_, AppState>) -> Result<CompanionStatus, String> {
+    Ok(state.companion.get_status().await)
+}
+
+#[tauri::command]
+pub async fn companion_update_config(
+    state: State<'_, AppState>,
+    patch: CompanionConfigPatch,
+) -> Result<CompanionStatus, String> {
+    state.companion.update_config(patch).await
+}
+
+#[tauri::command]
+pub async fn companion_rotate_token(state: State<'_, AppState>) -> Result<CompanionStatus, String> {
+    state.companion.rotate_access_token().await
+}
+
+#[tauri::command]
+pub async fn companion_revoke_sessions(
+    state: State<'_, AppState>,
+) -> Result<CompanionStatus, String> {
+    Ok(state.companion.revoke_all_sessions().await)
 }

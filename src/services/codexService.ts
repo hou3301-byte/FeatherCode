@@ -2,6 +2,8 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AgentKind,
   AppEvent,
+  CompanionConfigPatch,
+  CompanionStatus,
   DiagnosticEntry,
   EnvConnectionSnapshot,
   EnvKind,
@@ -188,4 +190,11 @@ export const codexService = {
   ptyClose: (sessionId: string) => invoke<void>("pty_close", { sessionId }),
   openExternalTerminal: (envId: string, cwd: string | null) =>
     invoke<void>("open_external_terminal", { envId, cwd }),
+
+  // 移动伴侣网关（默认关闭，仅监听 127.0.0.1）
+  companionGetStatus: () => invoke<CompanionStatus>("companion_get_status"),
+  companionUpdateConfig: (patch: CompanionConfigPatch) =>
+    invoke<CompanionStatus>("companion_update_config", { patch }),
+  companionRotateToken: () => invoke<CompanionStatus>("companion_rotate_token"),
+  companionRevokeSessions: () => invoke<CompanionStatus>("companion_revoke_sessions"),
 };
