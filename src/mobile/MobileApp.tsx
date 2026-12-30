@@ -26,6 +26,7 @@ import {
   saveActiveGatewayId,
   saveGateways,
   type MobileFilePreviewData,
+  type MobileThreadPagination,
   type SavedGateway,
 } from "./api";
 import { MobileApprovalBanner } from "./MobileApprovalBanner";
@@ -64,6 +65,12 @@ export const MobileApp: React.FC = () => {
   const [threadsByEnv, setThreadsByEnv] = useState<Record<string, ThreadSummary[]>>({});
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [activeThread, setActiveThread] = useState<ThreadSummary | null>(null);
+  const [loadingThread, setLoadingThread] = useState(false);
+  const [loadingMoreTurns, setLoadingMoreTurns] = useState(false);
+  const [threadTailLimit, setThreadTailLimit] = useState(12);
+  const [threadPagination, setThreadPagination] = useState<MobileThreadPagination | null>(null);
+  const openThreadSeqRef = useRef(0);
+  const refreshTimerRef = useRef<number | null>(null);
   const [streamingDelta, setStreamingDelta] = useState("");
   const [wsConnected, setWsConnected] = useState(false);
   const [loadingThreads, setLoadingThreads] = useState(false);
@@ -117,16 +124,53 @@ export const MobileApp: React.FC = () => {
     }
   }, []);
 
-  const openThread = useCallback(async (envId: string, threadId: string) => {
-    setActiveThreadId(threadId);
-    setStreamingDelta("");
-    try {
-      const detail = await companionApi.readThread(envId, threadId);
-      setActiveThread(detail);
-    } catch (err) {
-      setToast(err instanceof Error ? err.message : "读取会话失败");
-    }
-  }, []);
+  const openThread = useCallback(
+    async (
+      envId: string,
+      threadId: string,
+      opts?: { tail?: number; silent?: boolean }
+    ) => {
+      const seq = ++openThreadSeqRef.current;
+      const isSwitching = activeThreadIdRef.current !== threadId;
+      const targetTail = opts?.tail ?? (isSwitching ? 12 : threadTailLimit);
+      setActiveThreadId(threadId);
+      if (isSwitching) {
+        setActiveThread(null);
+        setThreadPagination(null);
+        setThreadTailLimit(12);
+        setStreamingDelta("");
+      }
+      if (!opts?.silent) {
+        if (isSwitching) setLoadingThread(true);
+        else if (opts?.tail && opts.tail > threadTailLimit) setLoadingMoreTurns(true);
+      }
+      try {
+        const { thread, pagination } = await companionApi.readThread(envId, threadId, {
+          tail: targetTail,
+          compact: true,
+        });
+        if (openThreadSeqRef.current !== seq) return;
+        setActiveThread(thread);
+        setThreadPagination(pagination);
+        setThreadTailLimit(targetTail);
+      } catch (err) {
+        if (openThreadSeqRef.current !== seq) return;
+        setToast(err instanceof Error ? err.message : "读取会话失败");
+      } finally {
+        if (openThreadSeqRef.current === seq) {
+          setLoadingThread(false);
+          setLoadingMoreTurns(false);
+        }
+      }
+    },
+    [threadTailLimit]
+  );
+
+  const handleLoadMoreTurns = useCallback(() => {
+    if (!activeEnvId || !activeThreadId || loadingMoreTurns) return;
+    const nextTail = threadTailLimit + 20;
+    void openThread(activeEnvId, activeThreadId, { tail: nextTail });
+  }, [activeEnvId, activeThreadId, loadingMoreTurns, openThread, threadTailLimit]);
 
   const loadBootstrap = useCallback(async () => {
     const data = await companionApi.bootstrap();
@@ -192,8 +236,18 @@ export const MobileApp: React.FC = () => {
             ev.method === "item/completed" ||
             ev.method === "turn/plan/updated"
           ) {
-            setStreamingDelta("");
-            void openThread(ev.envId, tid);
+            if (ev.method === "turn/completed") {
+              setStreamingDelta("");
+            }
+            // 防抖 650ms 合并高频工具完成事件，避免长会话被重复全量拉取
+            if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
+            const delay = ev.method === "turn/completed" ? 120 : 650;
+            refreshTimerRef.current = window.setTimeout(() => {
+              refreshTimerRef.current = null;
+              if (activeEnvIdRef.current === ev.envId && activeThreadIdRef.current === tid) {
+                void openThread(ev.envId, tid, { silent: true });
+              }
+            }, delay);
           }
         }
       }
@@ -605,7 +659,7 @@ export const MobileApp: React.FC = () => {
     : null;
 
   return (
-    <div className="flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
+    <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-background text-foreground">
       {/* 极简原生感顶栏 */}
       <header
         className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 px-3 py-2 backdrop-blur-md"
@@ -695,6 +749,15 @@ export const MobileApp: React.FC = () => {
         streamingDelta={streamingDelta}
         agentKind={activeProfile?.agentKind ?? "codex"}
         threadId={activeThreadId}
+        loadingThread={loadingThread}
+        loadingMoreTurns={loadingMoreTurns}
+        hasMoreTurns={Boolean(threadPagination?.hasMore)}
+        hiddenTurnCount={
+          threadPagination
+            ? Math.max(0, threadPagination.totalTurns - threadPagination.returnedTurns)
+            : 0
+        }
+        onLoadMoreTurns={handleLoadMoreTurns}
         onOpenDiffSheet={(raw) => void handleOpenDiffSheet(raw)}
         onOpenFile={(p) => void handleOpenFile(p)}
         onOpenDrawer={() => setDrawerOpen(true)}

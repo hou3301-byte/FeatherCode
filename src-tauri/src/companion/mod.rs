@@ -1014,10 +1014,116 @@ async fn api_list_threads(
     }
 }
 
+#[derive(Deserialize)]
+struct ReadThreadQuery {
+    tail: Option<usize>,
+    compact: Option<bool>,
+}
+
+fn truncate_middle_text(s: &str, max_chars: usize) -> String {
+    let total = s.chars().count();
+    if total <= max_chars {
+        return s.to_string();
+    }
+    let head_len = (max_chars * 55) / 100;
+    let tail_len = max_chars.saturating_sub(head_len);
+    let head: String = s.chars().take(head_len).collect();
+    let tail: String = s
+        .chars()
+        .skip(total.saturating_sub(tail_len))
+        .collect();
+    format!(
+        "{}\n\n…（移动端已折叠中间 {} 字符，完整日志可在 Mac 端查看）…\n\n{}",
+        head,
+        total.saturating_sub(head_len + tail_len),
+        tail
+    )
+}
+
+/// 移动端轻量瘦身与分页：
+/// - `tail`：仅返回最后 N 轮对话，返回 `mobilePagination` 元数据按需加载更早轮次；
+/// - `compact`：对单条超长命令输出/MCP 返回/超大 Diff 做首尾智能截断，确保 5G 下秒开。
+fn compact_thread_response_for_mobile(
+    mut val: Value,
+    tail: Option<usize>,
+    compact: bool,
+) -> Value {
+    let mut total_turns = 0usize;
+    let mut returned_turns = 0usize;
+
+    if let Some(turns_arr) = val
+        .get_mut("thread")
+        .and_then(|t| t.get_mut("turns"))
+        .and_then(|t| t.as_array_mut())
+    {
+        total_turns = turns_arr.len();
+        if let Some(limit) = tail.filter(|&n| n > 0 && turns_arr.len() > n) {
+            let drain_count = turns_arr.len() - limit;
+            turns_arr.drain(0..drain_count);
+        }
+        returned_turns = turns_arr.len();
+
+        if compact {
+            for turn in turns_arr.iter_mut() {
+                if let Some(diff_val) = turn.get_mut("turnDiff") {
+                    if let Some(s) = diff_val.as_str() {
+                        if s.len() > 16_000 {
+                            *diff_val = json!(truncate_middle_text(s, 14_000));
+                        }
+                    }
+                }
+                if let Some(items) = turn.get_mut("items").and_then(|i| i.as_array_mut()) {
+                    for item in items.iter_mut() {
+                        if let Some(out) = item.get_mut("aggregatedOutput") {
+                            if let Some(s) = out.as_str() {
+                                if s.len() > 4_000 {
+                                    *out = json!(truncate_middle_text(s, 3_600));
+                                }
+                            }
+                        }
+                        if let Some(changes) = item.get_mut("changes").and_then(|c| c.as_array_mut()) {
+                            for ch in changes.iter_mut() {
+                                if let Some(d) = ch.get_mut("diff") {
+                                    if let Some(s) = d.as_str() {
+                                        if s.len() > 12_000 {
+                                            *d = json!(truncate_middle_text(s, 10_000));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if item.get("type").and_then(|v| v.as_str()) == Some("mcpToolCall") {
+                            if let Some(res_val) = item.get_mut("result") {
+                                let serialized = serde_json::to_string(res_val).unwrap_or_default();
+                                if serialized.len() > 3_200 {
+                                    *res_val = json!(truncate_middle_text(&serialized, 2_800));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "mobilePagination".to_string(),
+            json!({
+                "totalTurns": total_turns,
+                "returnedTurns": returned_turns,
+                "hasMore": returned_turns < total_turns
+            }),
+        );
+    }
+    val
+}
+
 async fn api_read_thread(
     State(state): State<Arc<GatewaySharedState>>,
     headers: HeaderMap,
     Path((env_id, thread_id)): Path<(String, String)>,
+    Query(query): Query<ReadThreadQuery>,
 ) -> Response {
     if !state.verify_auth(&headers, None).await {
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
@@ -1027,7 +1133,15 @@ async fn api_read_thread(
         .read_thread_unified(&env_id, &thread_id, true)
         .await
     {
-        Ok(val) => json_ok(val),
+        Ok(val) => {
+            let compact = query.compact.unwrap_or(false);
+            let out = if compact || query.tail.is_some() {
+                compact_thread_response_for_mobile(val, query.tail, compact)
+            } else {
+                val
+            };
+            json_ok(out)
+        }
         Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
     }
 }

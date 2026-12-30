@@ -23,6 +23,11 @@ interface MobileChatStreamProps {
   streamingDelta: string;
   agentKind: AgentKind;
   threadId: string | null;
+  loadingThread?: boolean;
+  loadingMoreTurns?: boolean;
+  hasMoreTurns?: boolean;
+  hiddenTurnCount?: number;
+  onLoadMoreTurns?: () => void;
   onOpenDiffSheet: (turnDiff?: string) => void;
   onOpenFile: (path: string) => void;
   onOpenDrawer: () => void;
@@ -170,7 +175,7 @@ const MobileTurnBlock: React.FC<{
   agentKind: AgentKind;
   onOpenDiffSheet: (turnDiff?: string) => void;
   onOpenFile: (path: string) => void;
-}> = ({ turn, agentKind, onOpenDiffSheet, onOpenFile }) => {
+}> = React.memo(({ turn, agentKind, onOpenDiffSheet, onOpenFile }) => {
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const isRunning = turn.status === "inProgress";
   const segments = useMemo(
@@ -192,7 +197,7 @@ const MobileTurnBlock: React.FC<{
       : null;
 
   return (
-    <div className="space-y-2.5">
+    <div className="min-w-0 max-w-full space-y-2.5 overflow-x-hidden">
       {turn.plan && turn.plan.steps.length > 0 && <MobileStepsCard steps={turn.plan.steps} />}
 
       {segments.map((seg, idx) => {
@@ -294,13 +299,13 @@ const MobileTurnBlock: React.FC<{
               onClick={() => onOpenDiffSheet(diffMeta.raw)}
               className="flex w-full items-center justify-between rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs transition-colors active:bg-surface-hover"
             >
-              <span className="inline-flex items-center gap-2 font-medium text-foreground">
-                <FileDiff className="h-4 w-4 text-accent" />
-                <span>已更改 {diffMeta.files} 个文件</span>
-                <span className="font-mono text-[11.5px] text-success">+{diffMeta.add}</span>
-                <span className="font-mono text-[11.5px] text-danger">-{diffMeta.del}</span>
+              <span className="inline-flex min-w-0 items-center gap-2 font-medium text-foreground">
+                <FileDiff className="h-4 w-4 shrink-0 text-accent" />
+                <span className="truncate">已更改 {diffMeta.files} 个文件</span>
+                <span className="shrink-0 font-mono text-[11.5px] text-success">+{diffMeta.add}</span>
+                <span className="shrink-0 font-mono text-[11.5px] text-danger">-{diffMeta.del}</span>
               </span>
-              <span className="inline-flex items-center gap-0.5 font-medium text-muted">
+              <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-muted">
                 审查
                 <ChevronRight className="h-3.5 w-3.5" />
               </span>
@@ -310,13 +315,18 @@ const MobileTurnBlock: React.FC<{
       )}
     </div>
   );
-};
+});
 
 export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   turns,
   streamingDelta,
   agentKind,
   threadId,
+  loadingThread = false,
+  loadingMoreTurns = false,
+  hasMoreTurns = false,
+  hiddenTurnCount = 0,
+  onLoadMoreTurns,
   onOpenDiffSheet,
   onOpenFile,
   onOpenDrawer,
@@ -410,24 +420,51 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   }
 
   return (
-    <div className="relative flex-1 min-h-0">
+    <div className="relative flex-1 min-h-0 min-w-0 max-w-full overflow-hidden">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className={`h-full overflow-y-auto overscroll-contain py-4 pl-4 ${
+        className={`h-full w-full overflow-y-auto overflow-x-hidden overscroll-contain py-4 pl-4 ${
           promptAnchors.length >= 2 ? "pr-6" : "pr-4"
         }`}
         style={{ WebkitOverflowScrolling: "touch" }}
       >
-        <div className="mx-auto max-w-2xl space-y-6 pb-4">
-          {turns.length === 0 && !streamingDelta && (
+        <div className="mx-auto min-w-0 max-w-2xl space-y-6 pb-4">
+          {hasMoreTurns && onLoadMoreTurns && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                disabled={loadingMoreTurns}
+                onClick={onLoadMoreTurns}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-4 py-1.5 text-xs font-medium text-muted shadow-2xs active:bg-surface-hover disabled:opacity-60"
+              >
+                {loadingMoreTurns && <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />}
+                <span>
+                  {loadingMoreTurns
+                    ? "正在加载更早轮次…"
+                    : hiddenTurnCount > 0
+                      ? `加载更早消息（还有 ${hiddenTurnCount} 轮）`
+                      : "加载更早消息"}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {loadingThread && turns.length === 0 && !streamingDelta && (
+            <div className="flex flex-col items-center justify-center gap-2 py-20 text-xs text-muted">
+              <Loader2 className="h-5 w-5 animate-spin text-accent" />
+              <span>正在加密拉取会话记录…</span>
+            </div>
+          )}
+
+          {!loadingThread && turns.length === 0 && !streamingDelta && (
             <div className="py-16 text-center text-xs text-subtle">
               在下方输入任务指令开始对话…
             </div>
           )}
 
           {turns.map((turn) => (
-            <div key={turn.id} data-prompt-anchor={turn.id}>
+            <div key={turn.id} data-prompt-anchor={turn.id} className="min-w-0 max-w-full">
               <MobileTurnBlock
                 turn={turn}
                 agentKind={agentKind}

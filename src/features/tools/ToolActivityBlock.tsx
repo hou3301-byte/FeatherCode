@@ -123,16 +123,16 @@ const ToolDetailBody: React.FC<{
   onOpenDiff?: () => void;
   onOpenFile?: (path: string) => void;
 }> = ({ item, onOpenDiff, onOpenFile }) => (
-  <div className="mt-1 ml-2.5 space-y-2 border-l-2 border-border/80 py-1 pl-3.5 text-xs">
+  <div className="mt-1 ml-2.5 min-w-0 max-w-full space-y-2 overflow-hidden border-l-2 border-border/80 py-1 pl-3 text-xs">
     {item.type === "commandExecution" && (
       <>
         {item.command && (
-          <div className="rounded-xl border border-border/80 bg-surface-elevated/75 px-3 py-1.5 font-mono text-[11.5px] text-foreground">
+          <div className="max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded-xl border border-border/80 bg-surface-elevated/75 px-3 py-1.5 font-mono text-[11.5px] text-foreground">
             $ {item.command}
           </div>
         )}
         {item.aggregatedOutput && (
-          <pre className="max-h-56 overflow-auto rounded-xl border border-border/80 bg-surface px-3 py-2 font-mono text-[11.5px] leading-snug text-muted">
+          <pre className="max-h-56 max-w-full overflow-auto rounded-xl border border-border/80 bg-surface px-3 py-2 font-mono text-[11.5px] leading-snug text-muted">
             {item.aggregatedOutput}
           </pre>
         )}
@@ -171,14 +171,14 @@ const ToolDetailBody: React.FC<{
     )}
 
     {item.type === "mcpToolCall" && (
-      <div className="space-y-1.5">
+      <div className="min-w-0 max-w-full space-y-1.5">
         {item.arguments !== undefined && (
-          <pre className="max-h-36 overflow-auto rounded-xl border border-border/80 bg-surface px-3 py-2 font-mono text-[11px] text-muted">
+          <pre className="max-h-36 max-w-full overflow-auto rounded-xl border border-border/80 bg-surface px-3 py-2 font-mono text-[11px] text-muted">
             {JSON.stringify(item.arguments, null, 2)}
           </pre>
         )}
         {item.error !== undefined && item.error !== null && (
-          <div className="rounded-xl border border-danger/30 bg-danger/10 p-2 text-danger">
+          <div className="break-words rounded-xl border border-danger/30 bg-danger/10 p-2 text-danger">
             {typeof item.error === "string" ? item.error : JSON.stringify(item.error)}
           </div>
         )}
@@ -212,8 +212,14 @@ const SingleToolRow: React.FC<{
       : null;
 
   return (
-    <div className={standalone ? "my-1.5" : "border-t border-border/50 first:border-t-0"}>
-      <div className="flex items-center gap-1.5">
+    <div
+      className={
+        standalone
+          ? "my-1.5 min-w-0 max-w-full overflow-hidden"
+          : "min-w-0 max-w-full overflow-hidden border-t border-border/50 first:border-t-0"
+      }
+    >
+      <div className="flex min-w-0 max-w-full items-center gap-1.5">
         <button
           type="button"
           onClick={() => hasDetail && setOpen((v) => !v)}
@@ -293,7 +299,7 @@ export const ToolActivityBlock: React.FC<ToolActivityBlockProps> = ({
   const summaryParts = groups.map((g) => g.summaryText);
 
   return (
-    <div className="my-1.5 overflow-hidden rounded-2xl border border-border/75 bg-surface-elevated/45">
+    <div className="my-1.5 min-w-0 max-w-full overflow-hidden rounded-2xl border border-border/75 bg-surface-elevated/45">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}

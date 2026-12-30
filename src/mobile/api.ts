@@ -166,6 +166,29 @@ interface RelayEventBatch {
   events: AppEvent[];
 }
 
+interface RelayChunkFrame {
+  t: "chunk";
+  id: string;
+  seq: number;
+  total: number;
+  data: string;
+}
+
+export interface MobileThreadPagination {
+  totalTurns: number;
+  returnedTurns: number;
+  hasMore: boolean;
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
 export class CompanionApiClient {
   private gateway: SavedGateway | null = null;
   private relayKey: CryptoKey | null = null;
@@ -174,6 +197,10 @@ export class CompanionApiClient {
   private relayPending = new Map<
     string,
     { resolve: (r: RelayRpcResponse) => void; reject: (err: Error) => void; timer: number }
+  >();
+  private relayChunks = new Map<
+    string,
+    { total: number; parts: Array<Uint8Array | undefined>; received: number; createdAt: number }
   >();
   private eventListener: ((ev: AppEvent) => void) | null = null;
   private stateListener: ((connected: boolean, hostOnline?: boolean) => void) | null = null;
@@ -220,6 +247,7 @@ export class CompanionApiClient {
       p.reject(new Error("中继连接已关闭"));
     }
     this.relayPending.clear();
+    this.relayChunks.clear();
   }
 
   async ensureRelayConnected(): Promise<void> {
@@ -281,6 +309,7 @@ export class CompanionApiClient {
           p.reject(new Error("与 E2EE 中继连接已断开"));
         }
         this.relayPending.clear();
+        this.relayChunks.clear();
 
         if (!this.relayManualClose && this.gateway?.mode === "relay") {
           if (this.relayReconnectTimer) window.clearTimeout(this.relayReconnectTimer);
@@ -307,11 +336,9 @@ export class CompanionApiClient {
 
         if (!this.relayKey || !gw.relayRoomId) return;
         try {
-          const msg = await decryptE2eeJson<RelayRpcResponse | RelayEventBatch | { t: string }>(
-            this.relayKey,
-            gw.relayRoomId,
-            txt
-          );
+          const msg = await decryptE2eeJson<
+            RelayRpcResponse | RelayEventBatch | RelayChunkFrame | { t: string }
+          >(this.relayKey, gw.relayRoomId, txt);
           if (msg.t === "res") {
             const res = msg as RelayRpcResponse;
             const waiter = this.relayPending.get(res.id);
@@ -319,6 +346,48 @@ export class CompanionApiClient {
               this.relayPending.delete(res.id);
               window.clearTimeout(waiter.timer);
               waiter.resolve(res);
+            }
+          } else if (msg.t === "chunk") {
+            const ch = msg as RelayChunkFrame;
+            if (!ch.id || ch.total <= 0 || ch.seq < 0 || ch.seq >= ch.total) return;
+            // 清理超过 60s 未收齐的过期分片，防止内存泄漏
+            const now = Date.now();
+            for (const [k, v] of this.relayChunks) {
+              if (now - v.createdAt > 60_000) this.relayChunks.delete(k);
+            }
+            let entry = this.relayChunks.get(ch.id);
+            if (!entry || entry.total !== ch.total) {
+              entry = {
+                total: ch.total,
+                parts: new Array<Uint8Array | undefined>(ch.total),
+                received: 0,
+                createdAt: now,
+              };
+              this.relayChunks.set(ch.id, entry);
+            }
+            if (!entry.parts[ch.seq]) {
+              entry.parts[ch.seq] = base64ToUint8Array(ch.data);
+              entry.received += 1;
+            }
+            if (entry.received === entry.total) {
+              this.relayChunks.delete(ch.id);
+              let totalLen = 0;
+              for (const part of entry.parts) totalLen += part?.byteLength ?? 0;
+              const merged = new Uint8Array(totalLen);
+              let offset = 0;
+              for (const part of entry.parts) {
+                if (!part) continue;
+                merged.set(part, offset);
+                offset += part.byteLength;
+              }
+              const decoded = new TextDecoder().decode(merged);
+              const res = JSON.parse(decoded) as RelayRpcResponse;
+              const waiter = this.relayPending.get(res.id);
+              if (waiter) {
+                this.relayPending.delete(res.id);
+                window.clearTimeout(waiter.timer);
+                waiter.resolve(res);
+              }
             }
           } else if (msg.t === "evBatch") {
             const batch = msg as RelayEventBatch;
@@ -479,11 +548,23 @@ export class CompanionApiClient {
     return res.data ?? [];
   }
 
-  async readThread(envId: string, threadId: string): Promise<ThreadSummary | null> {
-    const res = await this.request<{ thread?: ThreadSummary }>(
-      `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}`
-    );
-    return res.thread ?? null;
+  async readThread(
+    envId: string,
+    threadId: string,
+    opts?: { tail?: number; compact?: boolean }
+  ): Promise<{ thread: ThreadSummary | null; pagination: MobileThreadPagination | null }> {
+    const qs = new URLSearchParams();
+    if (opts?.tail && opts.tail > 0) qs.set("tail", String(opts.tail));
+    if (opts?.compact) qs.set("compact", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await this.request<{
+      thread?: ThreadSummary;
+      mobilePagination?: MobileThreadPagination;
+    }>(`/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}${suffix}`);
+    return {
+      thread: res.thread ?? null,
+      pagination: res.mobilePagination ?? null,
+    };
   }
 
   async startThread(envId: string, cwd?: string | null): Promise<ThreadSummary | null> {

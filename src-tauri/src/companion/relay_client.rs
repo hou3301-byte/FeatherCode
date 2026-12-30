@@ -456,12 +456,52 @@ async fn handle_encrypted_client_frame(
             };
 
             if let Ok(bytes) = serde_json::to_vec(&resp_frame) {
-                if let Ok(enc) = encrypt_frame(key, room_id, &bytes) {
-                    let _ = out_tx.send(enc).await;
+                let frames = encode_response_frames(key, room_id, &resp_frame.id, &bytes);
+                for enc in frames {
+                    if out_tx.send(enc).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
     }
+}
+
+/// Cloudflare Workers WebSocket 单帧硬限为 1 MiB；
+/// 超过 420 KiB 的明文（加密 + Base64 约 560 KiB）自动按 400 KiB 分片发送，
+/// 每片独立 AES-256-GCM 加密，彻底避免大历史会话或大文件预览被边缘断连。
+const MAX_SINGLE_PLAIN_BYTES: usize = 420 * 1024;
+const CHUNK_RAW_BYTES: usize = 400 * 1024;
+
+fn encode_response_frames(
+    key: &[u8; 32],
+    room_id: &str,
+    req_id: &str,
+    plain_bytes: &[u8],
+) -> Vec<String> {
+    if plain_bytes.len() <= MAX_SINGLE_PLAIN_BYTES {
+        return encrypt_frame(key, room_id, plain_bytes)
+            .map(|f| vec![f])
+            .unwrap_or_default();
+    }
+    let chunks: Vec<&[u8]> = plain_bytes.chunks(CHUNK_RAW_BYTES).collect();
+    let total = chunks.len();
+    let mut out = Vec::with_capacity(total);
+    for (seq, slice) in chunks.into_iter().enumerate() {
+        let envelope = json!({
+            "t": "chunk",
+            "id": req_id,
+            "seq": seq,
+            "total": total,
+            "data": B64.encode(slice),
+        });
+        if let Ok(bytes) = serde_json::to_vec(&envelope) {
+            if let Ok(enc) = encrypt_frame(key, room_id, &bytes) {
+                out.push(enc);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -482,5 +522,30 @@ mod tests {
     fn build_relay_ws_url_converts_https_to_wss() {
         let url = build_relay_ws_url("https://relay.example.com/", "room123").unwrap();
         assert_eq!(url, "wss://relay.example.com/ws/room123?role=host");
+    }
+
+    #[test]
+    fn large_response_payload_splits_into_sub_1mb_encrypted_chunks() {
+        let key = [7u8; 32];
+        let room_id = "room_chunk_test_12345678901234567890";
+        let big = vec![b'x'; 950 * 1024];
+        let frames = encode_response_frames(&key, room_id, "req-big", &big);
+        assert_eq!(frames.len(), 3);
+        let mut rebuilt = Vec::new();
+        for (idx, frame) in frames.iter().enumerate() {
+            assert!(
+                frame.len() < 750 * 1024,
+                "每片加密帧必须远小于 Cloudflare 1 MiB 限制"
+            );
+            let plain = decrypt_frame(&key, room_id, frame).unwrap();
+            let val: Value = serde_json::from_slice(&plain).unwrap();
+            assert_eq!(val["t"], "chunk");
+            assert_eq!(val["id"], "req-big");
+            assert_eq!(val["seq"], idx);
+            assert_eq!(val["total"], 3);
+            let part = B64.decode(val["data"].as_str().unwrap()).unwrap();
+            rebuilt.extend_from_slice(&part);
+        }
+        assert_eq!(rebuilt, big);
     }
 }

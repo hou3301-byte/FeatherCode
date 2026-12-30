@@ -238,7 +238,7 @@ const CodeBlock: React.FC<{ language?: string; code: string }> = ({ language, co
   };
 
   return (
-    <div className="my-3.5 overflow-hidden rounded-2xl border border-border bg-surface-elevated/85 shadow-2xs">
+    <div className="my-3.5 max-w-full overflow-hidden rounded-2xl border border-border bg-surface-elevated/85 shadow-2xs">
       <div className="flex items-center justify-between border-b border-border/75 bg-surface-elevated px-3.5 py-1.5 text-[11px] text-muted">
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-accent/70" />
@@ -397,22 +397,22 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
                     type="button"
                     onClick={() => onFileClick(rawText.replace(/:\d+$/, ""))}
                     title={`在右侧预览文件：${rawText}`}
-                    className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-accent/25 bg-accent-subtle px-1.5 py-0.2 align-baseline font-mono text-[0.86em] font-medium text-accent transition-colors hover:bg-accent/20"
+                    className="mx-0.5 inline-flex max-w-full items-center gap-1 break-all rounded-md border border-accent/25 bg-accent-subtle px-1.5 py-0.2 text-left align-baseline font-mono text-[0.86em] font-medium text-accent transition-colors hover:bg-accent/20"
                   >
                     <FileCode2 className="h-3 w-3 shrink-0" />
-                    <span>{rawText}</span>
+                    <span className="break-all">{rawText}</span>
                   </button>
                 );
               }
               return (
-                <code className="mx-0.5 rounded-md border border-border/80 bg-surface-elevated px-1.5 py-0.5 font-mono text-[0.87em] font-medium text-[#9e4425] dark:text-[#f0a386]">
+                <code className="mx-0.5 break-all rounded-md border border-border/80 bg-surface-elevated px-1.5 py-0.5 font-mono text-[0.87em] font-medium text-[#9e4425] dark:text-[#f0a386]">
                   {children}
                 </code>
               );
             },
             table({ children }) {
               return (
-                <div className="my-3.5 overflow-x-auto rounded-2xl border border-border bg-surface shadow-2xs">
+                <div className="my-3.5 max-w-full overflow-x-auto rounded-2xl border border-border bg-surface shadow-2xs">
                   <table>{children}</table>
                 </div>
               );
