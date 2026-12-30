@@ -71,6 +71,20 @@ export const MobileApp: React.FC = () => {
   const [threadPagination, setThreadPagination] = useState<MobileThreadPagination | null>(null);
   const openThreadSeqRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
+  /** 移动端会话 LRU 内存缓存（按 envId:threadId 严格隔离，切回已读会话 0ms 秒开） */
+  const threadCacheRef = useRef<
+    Map<
+      string,
+      {
+        thread: ThreadSummary;
+        pagination: MobileThreadPagination | null;
+        tailLimit: number;
+        summaryUpdatedAt: number | null;
+        cachedAt: number;
+      }
+    >
+  >(new Map());
+  const threadsByEnvRef = useRef<Record<string, ThreadSummary[]>>({});
   const [streamingDelta, setStreamingDelta] = useState("");
   const [wsConnected, setWsConnected] = useState(false);
   const [loadingThreads, setLoadingThreads] = useState(false);
@@ -107,6 +121,10 @@ export const MobileApp: React.FC = () => {
   }, [activeThreadId]);
 
   useEffect(() => {
+    threadsByEnvRef.current = threadsByEnv;
+  }, [threadsByEnv]);
+
+  useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(t);
@@ -128,34 +146,88 @@ export const MobileApp: React.FC = () => {
     async (
       envId: string,
       threadId: string,
-      opts?: { tail?: number; silent?: boolean }
+      opts?: { tail?: number; silent?: boolean; forceRefresh?: boolean }
     ) => {
       const seq = ++openThreadSeqRef.current;
+      const cacheKey = `${envId}:${threadId}`;
+      const cached = threadCacheRef.current.get(cacheKey);
       const isSwitching = activeThreadIdRef.current !== threadId;
-      const targetTail = opts?.tail ?? (isSwitching ? 12 : threadTailLimit);
+      const targetTail = opts?.tail ?? (cached ? cached.tailLimit : isSwitching ? 12 : threadTailLimit);
+
+      const summary = (threadsByEnvRef.current[envId] ?? []).find((t) => t.id === threadId);
+      const summaryUpdatedAt = summary?.updatedAt ?? null;
+      const summaryStatus =
+        typeof summary?.status === "string" ? summary.status : summary?.status?.type;
+      const isSummaryActive = summaryStatus === "active";
+
       setActiveThreadId(threadId);
       if (isSwitching) {
+        setStreamingDelta("");
+      }
+
+      // 1. 命中缓存：立即 0ms 展示已缓存会话，避免切会话闪白等待
+      if (cached && (!opts?.tail || opts.tail <= cached.tailLimit)) {
+        setActiveThread(cached.thread);
+        setThreadPagination(cached.pagination);
+        setThreadTailLimit(cached.tailLimit);
+        setLoadingThread(false);
+        setLoadingMoreTurns(false);
+
+        const cachedHasRunning = (cached.thread.turns ?? []).some(
+          (t) => t.status === "inProgress"
+        );
+        const unchanged =
+          !opts?.forceRefresh &&
+          !isSummaryActive &&
+          !cachedHasRunning &&
+          summaryUpdatedAt !== null &&
+          cached.summaryUpdatedAt === summaryUpdatedAt;
+        // 历史静态会话时间戳未变且非强制刷新：0 网络请求，直接秒切
+        if (unchanged) {
+          return;
+        }
+      } else if (isSwitching) {
         setActiveThread(null);
         setThreadPagination(null);
         setThreadTailLimit(12);
-        setStreamingDelta("");
       }
-      if (!opts?.silent) {
-        if (isSwitching) setLoadingThread(true);
-        else if (opts?.tail && opts.tail > threadTailLimit) setLoadingMoreTurns(true);
+
+      const showLoading = !opts?.silent && !cached;
+      if (showLoading) {
+        setLoadingThread(true);
+      } else if (!opts?.silent && opts?.tail && opts.tail > (cached?.tailLimit ?? threadTailLimit)) {
+        setLoadingMoreTurns(true);
       }
+
       try {
         const { thread, pagination } = await companionApi.readThread(envId, threadId, {
           tail: targetTail,
           compact: true,
         });
+        if (thread) {
+          // 维护最近 24 个会话的 LRU 缓存
+          threadCacheRef.current.delete(cacheKey);
+          threadCacheRef.current.set(cacheKey, {
+            thread,
+            pagination,
+            tailLimit: targetTail,
+            summaryUpdatedAt: thread.updatedAt ?? summaryUpdatedAt,
+            cachedAt: Date.now(),
+          });
+          if (threadCacheRef.current.size > 24) {
+            const oldestKey = threadCacheRef.current.keys().next().value;
+            if (oldestKey) threadCacheRef.current.delete(oldestKey);
+          }
+        }
         if (openThreadSeqRef.current !== seq) return;
         setActiveThread(thread);
         setThreadPagination(pagination);
         setThreadTailLimit(targetTail);
       } catch (err) {
         if (openThreadSeqRef.current !== seq) return;
-        setToast(err instanceof Error ? err.message : "读取会话失败");
+        if (!cached) {
+          setToast(err instanceof Error ? err.message : "读取会话失败");
+        }
       } finally {
         if (openThreadSeqRef.current === seq) {
           setLoadingThread(false);
@@ -169,7 +241,7 @@ export const MobileApp: React.FC = () => {
   const handleLoadMoreTurns = useCallback(() => {
     if (!activeEnvId || !activeThreadId || loadingMoreTurns) return;
     const nextTail = threadTailLimit + 20;
-    void openThread(activeEnvId, activeThreadId, { tail: nextTail });
+    void openThread(activeEnvId, activeThreadId, { tail: nextTail, forceRefresh: true });
   }, [activeEnvId, activeThreadId, loadingMoreTurns, openThread, threadTailLimit]);
 
   const loadBootstrap = useCallback(async () => {
@@ -227,6 +299,11 @@ export const MobileApp: React.FC = () => {
         }
 
         const tid = typeof ev.params?.threadId === "string" ? ev.params.threadId : null;
+        if (tid && (ev.envId !== activeEnvIdRef.current || tid !== activeThreadIdRef.current)) {
+          if (ev.method === "turn/completed" || ev.method === "turn/started") {
+            threadCacheRef.current.delete(`${ev.envId}:${tid}`);
+          }
+        }
         if (ev.envId === activeEnvIdRef.current && tid && tid === activeThreadIdRef.current) {
           if (ev.method === "item/agentMessage/delta" && typeof ev.params?.delta === "string") {
             setStreamingDelta((prev) => prev + String(ev.params.delta));
@@ -245,7 +322,7 @@ export const MobileApp: React.FC = () => {
             refreshTimerRef.current = window.setTimeout(() => {
               refreshTimerRef.current = null;
               if (activeEnvIdRef.current === ev.envId && activeThreadIdRef.current === tid) {
-                void openThread(ev.envId, tid, { silent: true });
+                void openThread(ev.envId, tid, { silent: true, forceRefresh: true });
               }
             }, delay);
           }
@@ -586,7 +663,7 @@ export const MobileApp: React.FC = () => {
         cwd: activeThread?.cwd ?? activeProfile?.defaultCwd ?? null,
         activeTurnId,
       });
-      await openThread(activeEnvId, targetThreadId);
+      await openThread(activeEnvId, targetThreadId, { silent: true, forceRefresh: true });
     } catch (err) {
       setDraft(text);
       setToast(err instanceof Error ? err.message : "发送失败");
@@ -612,6 +689,7 @@ export const MobileApp: React.FC = () => {
     setDrawerOpen(false);
     setActiveThread(null);
     setActiveThreadId(null);
+    threadCacheRef.current.clear();
   };
 
   if (booting) {

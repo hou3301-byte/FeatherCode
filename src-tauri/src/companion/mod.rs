@@ -1042,7 +1042,9 @@ fn truncate_middle_text(s: &str, max_chars: usize) -> String {
 
 /// 移动端轻量瘦身与分页：
 /// - `tail`：仅返回最后 N 轮对话，返回 `mobilePagination` 元数据按需加载更早轮次；
-/// - `compact`：对单条超长命令输出/MCP 返回/超大 Diff 做首尾智能截断，确保 5G 下秒开。
+/// - `compact`：精准瘦身巨型工具字段（`commandExecution.command` / `commandActions` /
+///   `aggregatedOutput` / `mcpToolCall.result` / `mcpToolCall.arguments` / 超大 `diff`），
+///   完整保留所有用户提问、模型答复与推理摘要，确保 20MB+ 超长会话也能在 5G 下秒开。
 fn compact_thread_response_for_mobile(
     mut val: Value,
     tail: Option<usize>,
@@ -1067,36 +1069,75 @@ fn compact_thread_response_for_mobile(
             for turn in turns_arr.iter_mut() {
                 if let Some(diff_val) = turn.get_mut("turnDiff") {
                     if let Some(s) = diff_val.as_str() {
-                        if s.len() > 16_000 {
-                            *diff_val = json!(truncate_middle_text(s, 14_000));
+                        if s.len() > 14_000 {
+                            *diff_val = json!(truncate_middle_text(s, 12_000));
                         }
                     }
                 }
                 if let Some(items) = turn.get_mut("items").and_then(|i| i.as_array_mut()) {
                     for item in items.iter_mut() {
-                        if let Some(out) = item.get_mut("aggregatedOutput") {
-                            if let Some(s) = out.as_str() {
-                                if s.len() > 4_000 {
-                                    *out = json!(truncate_middle_text(s, 3_600));
+                        let item_type = item
+                            .get("type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+
+                        if item_type == "commandExecution" {
+                            if let Some(cmd) = item.get_mut("command") {
+                                if let Some(s) = cmd.as_str() {
+                                    if s.len() > 600 {
+                                        *cmd = json!(truncate_middle_text(s, 520));
+                                    }
+                                }
+                            }
+                            if let Some(actions) =
+                                item.get_mut("commandActions").and_then(|a| a.as_array_mut())
+                            {
+                                // 移动端聚合展示仅需 type / path / name / 简短 command
+                                for act in actions.iter_mut() {
+                                    if let Some(cmd) = act.get_mut("command") {
+                                        if let Some(s) = cmd.as_str() {
+                                            if s.len() > 160 {
+                                                let preview: String = s.chars().take(160).collect();
+                                                *cmd = json!(format!("{}…", preview));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(out) = item.get_mut("aggregatedOutput") {
+                                if let Some(s) = out.as_str() {
+                                    if s.len() > 1_200 {
+                                        *out = json!(truncate_middle_text(s, 1_000));
+                                    }
                                 }
                             }
                         }
-                        if let Some(changes) = item.get_mut("changes").and_then(|c| c.as_array_mut()) {
+
+                        if let Some(changes) =
+                            item.get_mut("changes").and_then(|c| c.as_array_mut())
+                        {
                             for ch in changes.iter_mut() {
                                 if let Some(d) = ch.get_mut("diff") {
                                     if let Some(s) = d.as_str() {
-                                        if s.len() > 12_000 {
-                                            *d = json!(truncate_middle_text(s, 10_000));
+                                        if s.len() > 10_000 {
+                                            *d = json!(truncate_middle_text(s, 8_000));
                                         }
                                     }
                                 }
                             }
                         }
-                        if item.get("type").and_then(|v| v.as_str()) == Some("mcpToolCall") {
-                            if let Some(res_val) = item.get_mut("result") {
-                                let serialized = serde_json::to_string(res_val).unwrap_or_default();
-                                if serialized.len() > 3_200 {
-                                    *res_val = json!(truncate_middle_text(&serialized, 2_800));
+
+                        if item_type == "mcpToolCall" {
+                            // 移动端工具详情页不渲染巨型原始 MCP result，仅保留简短摘要或移除
+                            if let Some(obj) = item.as_object_mut() {
+                                obj.remove("result");
+                            }
+                            if let Some(args_val) = item.get_mut("arguments") {
+                                let serialized =
+                                    serde_json::to_string(args_val).unwrap_or_default();
+                                if serialized.len() > 420 {
+                                    *args_val = json!(truncate_middle_text(&serialized, 360));
                                 }
                             }
                         }
