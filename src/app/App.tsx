@@ -323,6 +323,7 @@ export const App: React.FC = () => {
             envState={activeEnvState}
             allEnvStates={envStates}
             projects={activeEnvId ? (projectsByEnv[activeEnvId] ?? []) : []}
+            hiddenProjectPaths={activeEnvId ? (store.hiddenProjectsByEnv[activeEnvId] ?? []) : []}
             selectedProjectPath={activeEnvId ? (selectedProjectPathByEnv[activeEnvId] ?? null) : null}
             threadMeta={activeEnvId ? (threadMetaByEnv[activeEnvId] ?? {}) : {}}
             searchQuery={searchQuery}

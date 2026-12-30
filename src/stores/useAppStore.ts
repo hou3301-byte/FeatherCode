@@ -44,6 +44,12 @@ export interface QueuedMessage {
 }
 
 const LOCAL_ARCHIVED_STORAGE_KEY = "feathercode.localArchivedByEnv.v1";
+const HIDDEN_PROJECTS_STORAGE_KEY = "feathercode.hiddenProjectsByEnv.v1";
+
+function normalizeProjectPath(p: string): string {
+  const trimmed = p.trim();
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
+}
 
 function loadLocalArchivedByEnv(): Record<string, string[]> {
   try {
@@ -71,6 +77,35 @@ function saveLocalArchivedByEnv(map: Record<string, string[]>) {
   }
 }
 
+function loadHiddenProjectsByEnv(): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_PROJECTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k] = v
+          .filter((x): x is string => typeof x === "string")
+          .map(normalizeProjectPath)
+          .filter(Boolean);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveHiddenProjectsByEnv(map: Record<string, string[]>) {
+  try {
+    window.localStorage.setItem(HIDDEN_PROJECTS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // 忽略隐私模式或配额异常
+  }
+}
+
 const DEFAULT_PREFERENCES: AppUiPreferences = {
   theme: "system",
   fontSize: 14,
@@ -92,6 +127,7 @@ interface AppStoreState {
   activeEnvId: string | null;
   envStates: Record<string, EnvRuntimeState>;
   projectsByEnv: Record<string, WorkspaceProject[]>;
+  hiddenProjectsByEnv: Record<string, string[]>;
   selectedProjectPathByEnv: Record<string, string | null>;
   threadMetaByEnv: Record<string, Record<string, ThreadLocalMeta>>;
   threadSettingsByKey: Record<string, ThreadRuntimeSettings>;
@@ -359,6 +395,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     activeEnvId: null,
     envStates: {},
     projectsByEnv: {},
+    hiddenProjectsByEnv: loadHiddenProjectsByEnv(),
     selectedProjectPathByEnv: {},
     threadMetaByEnv: {},
     threadSettingsByKey: {},
@@ -663,7 +700,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     addProject: async (envId, path, name) => {
-      const saved = await codexService.saveProject(envId, path, name, false);
+      const norm = normalizeProjectPath(path);
+      // 若此前从侧栏隐藏过该项目，重新手动添加时自动恢复显示
+      const curHidden = get().hiddenProjectsByEnv[envId] ?? [];
+      if (curHidden.includes(norm)) {
+        const nextHiddenMap = {
+          ...get().hiddenProjectsByEnv,
+          [envId]: curHidden.filter((p) => p !== norm),
+        };
+        saveHiddenProjectsByEnv(nextHiddenMap);
+        set({ hiddenProjectsByEnv: nextHiddenMap });
+      }
+      const saved = await codexService.saveProject(envId, norm, name, false);
       const list = await codexService.listProjects(envId);
       set((s) => ({
         projectsByEnv: { ...s.projectsByEnv, [envId]: list },
@@ -680,15 +728,37 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     removeProject: async (envId, path) => {
-      await codexService.deleteProject(envId, path);
-      const list = await codexService.listProjects(envId);
+      const norm = normalizeProjectPath(path);
+      try {
+        await codexService.deleteProject(envId, norm);
+        if (norm !== path) {
+          await codexService.deleteProject(envId, path).catch(() => {});
+        }
+      } catch {
+        // 仅由历史会话自动出现的目录可能不在 projects 表中，忽略删除报错
+      }
+      const curHidden = new Set(get().hiddenProjectsByEnv[envId] ?? []);
+      curHidden.add(norm);
+      const nextHiddenMap = {
+        ...get().hiddenProjectsByEnv,
+        [envId]: Array.from(curHidden),
+      };
+      saveHiddenProjectsByEnv(nextHiddenMap);
+
+      const list = isTauriRuntime()
+        ? await codexService.listProjects(envId).catch(() => get().projectsByEnv[envId] ?? [])
+        : (get().projectsByEnv[envId] ?? []).filter((p) => normalizeProjectPath(p.path) !== norm);
+
       set((s) => ({
         projectsByEnv: { ...s.projectsByEnv, [envId]: list },
+        hiddenProjectsByEnv: nextHiddenMap,
         selectedProjectPathByEnv:
-          s.selectedProjectPathByEnv[envId] === path
+          s.selectedProjectPathByEnv[envId] &&
+          normalizeProjectPath(s.selectedProjectPathByEnv[envId]!) === norm
             ? { ...s.selectedProjectPathByEnv, [envId]: null }
             : s.selectedProjectPathByEnv,
       }));
+      get().showToast("info", "已从侧栏移除该项目");
     },
 
     selectProject: async (envId, path) => {
@@ -723,12 +793,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             ? rawList.filter((t) => localArchivedSet.has(t.id))
             : rawList
           : rawList.filter((t) => !localArchivedSet.has(t.id));
-        // 自动将历史会话里的 cwd 收录到当前环境最近项目（不重复）
+        // 自动将历史会话里的 cwd 收录到当前环境最近项目（跳过已被用户从侧栏移除的项目）
         const existingProjects = get().projectsByEnv[envId] ?? [];
-        const existingSet = new Set(existingProjects.map((p) => p.path));
-        const discoveredCwds = Array.from(new Set(list.map((t) => t.cwd).filter(Boolean))).filter(
-          (cwd) => !existingSet.has(cwd)
-        );
+        const existingSet = new Set(existingProjects.map((p) => normalizeProjectPath(p.path)));
+        const hiddenSet = new Set(get().hiddenProjectsByEnv[envId] ?? []);
+        const discoveredCwds = Array.from(
+          new Set(list.map((t) => (t.cwd ? normalizeProjectPath(t.cwd) : "")).filter(Boolean))
+        ).filter((cwd) => !existingSet.has(cwd) && !hiddenSet.has(cwd));
         if (discoveredCwds.length > 0 && isTauriRuntime()) {
           for (const cwd of discoveredCwds.slice(0, 8)) {
             await codexService.saveProject(envId, cwd).catch(() => {});

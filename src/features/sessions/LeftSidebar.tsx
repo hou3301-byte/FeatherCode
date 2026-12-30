@@ -34,6 +34,7 @@ interface LeftSidebarProps {
   envState: EnvRuntimeState | null;
   allEnvStates: Record<string, EnvRuntimeState>;
   projects: WorkspaceProject[];
+  hiddenProjectPaths?: string[];
   selectedProjectPath: string | null;
   threadMeta: Record<string, ThreadLocalMeta>;
   searchQuery: string;
@@ -72,6 +73,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   envState,
   allEnvStates,
   projects,
+  hiddenProjectPaths = [],
   selectedProjectPath,
   threadMeta,
   searchQuery,
@@ -167,15 +169,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       threadsByCwd.get(key)!.push(t);
     }
 
-    // 合并所有项目路径（搜索时仅保留命中或目录名匹配的）
+    // 合并所有项目路径（跳过已被用户从侧栏移除的隐藏项目；搜索时仅保留命中或目录名匹配的）
+    const hiddenSet = new Set(hiddenProjectPaths.map(normalizeCwd));
     const allPaths = new Set<string>();
     for (const p of projects) {
       const norm = normalizeCwd(p.path);
+      if (hiddenSet.has(norm)) continue;
       if (!q || p.name.toLowerCase().includes(q) || norm.toLowerCase().includes(q) || threadsByCwd.has(norm)) {
         allPaths.add(norm);
       }
     }
     for (const cwd of threadsByCwd.keys()) {
+      if (hiddenSet.has(cwd)) continue;
       allPaths.add(cwd);
     }
 
@@ -218,7 +223,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     });
 
     return list;
-  }, [envState?.threads, projects, searchQuery, threadMeta]);
+  }, [envState?.threads, projects, hiddenProjectPaths, searchQuery, threadMeta]);
 
   const toggleProjectCollapse = (cwd: string) => {
     const key = `${activeEnvId ?? "env"}:${cwd}`;
@@ -523,28 +528,34 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
                     <div className="flex shrink-0 items-center gap-0.5">
                       {group.project && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => void onTogglePinProject(group.project!)}
-                            className={`rounded-lg p-1 transition-opacity ${
-                              group.pinned
-                                ? "text-warning opacity-100"
-                                : "text-subtle opacity-0 hover:bg-surface hover:text-foreground group-hover:opacity-100"
-                            }`}
-                            title={group.pinned ? "取消收藏项目" : "收藏置顶项目"}
-                          >
-                            <Star className={`h-3 w-3 ${group.pinned ? "fill-current" : ""}`} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void onRemoveProject(group.cwd)}
-                            className="rounded-lg p-1 text-subtle opacity-0 transition-opacity hover:bg-surface hover:text-danger group-hover:opacity-100"
-                            title="从侧栏移除项目"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onTogglePinProject(group.project!);
+                          }}
+                          className={`rounded-lg p-1 transition-opacity ${
+                            group.pinned
+                              ? "text-warning opacity-100"
+                              : "text-subtle opacity-0 hover:bg-surface hover:text-foreground group-hover:opacity-100"
+                          }`}
+                          title={group.pinned ? "取消收藏项目" : "收藏置顶项目"}
+                        >
+                          <Star className={`h-3 w-3 ${group.pinned ? "fill-current" : ""}`} />
+                        </button>
+                      )}
+                      {group.cwd !== "未指定目录" && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onRemoveProject(group.cwd);
+                          }}
+                          className="rounded-lg p-1 text-subtle opacity-0 transition-opacity hover:bg-surface hover:text-danger group-hover:opacity-100"
+                          title="从侧栏移除项目"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                       )}
                       <button
                         type="button"
