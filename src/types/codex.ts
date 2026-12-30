@@ -388,6 +388,10 @@ export interface CompanionConfig {
   tunnelSshHost: string | null;
   tunnelRemotePort: number;
   preventSleep: boolean;
+  relayEnabled: boolean;
+  relayUrl: string;
+  relayRoomId: string;
+  relayE2eeKey: string;
 }
 
 export interface CompanionConfigPatch {
@@ -398,6 +402,8 @@ export interface CompanionConfigPatch {
   tunnelSshHost?: string;
   tunnelRemotePort?: number;
   preventSleep?: boolean;
+  relayEnabled?: boolean;
+  relayUrl?: string;
 }
 
 export interface CompanionStatus {
@@ -407,6 +413,8 @@ export interface CompanionStatus {
   activeWsClients: number;
   tunnelState: "stopped" | "connecting" | "connected" | "error" | string;
   tunnelDetail: string | null;
+  relayState: "stopped" | "connecting" | "connected" | "error" | string;
+  relayDetail: string | null;
   preventSleepActive: boolean;
   lastError: string | null;
   config: CompanionConfig;

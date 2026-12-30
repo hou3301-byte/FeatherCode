@@ -9,6 +9,7 @@ pnpm-debug.log*
 # Dependencies
 node_modules
 .pnpm-store
+.wrangler
 
 # Build outputs
 dist

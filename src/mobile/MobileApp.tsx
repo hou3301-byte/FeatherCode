@@ -22,6 +22,7 @@ import {
   isStandaloneMobileApp,
   loadActiveGatewayId,
   loadSavedGateways,
+  parsePairingInput,
   saveActiveGatewayId,
   saveGateways,
   type MobileFilePreviewData,
@@ -201,12 +202,22 @@ export const MobileApp: React.FC = () => {
   );
 
   const connectWs = useCallback(() => {
+    if (companionApi.isRelayMode()) {
+      companionApi.setListeners(handleWsEvent, (online, hostOnline) => {
+        setWsConnected(online && hostOnline !== false);
+        if (online && hostOnline === false) {
+          setToast("中继已连上，但你的 Mac 端暂未在线（请确认 Mac 已开启 FeatherCode 扫码远控）");
+        }
+      });
+      void companionApi.ensureRelayConnected().catch(() => {});
+      return;
+    }
     if (wsRef.current && wsRef.current.readyState <= 1) return;
     if (reconnectTimerRef.current) {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
-    const ws = companionApi.openWebSocket(handleWsEvent, (online) => {
+    const ws = companionApi.openDirectWebSocket(handleWsEvent, (online) => {
       setWsConnected(online);
       if (!online) {
         wsRef.current = null;
@@ -219,6 +230,7 @@ export const MobileApp: React.FC = () => {
   }, [handleWsEvent]);
 
   const disconnectWs = useCallback(() => {
+    companionApi.disconnectRelay();
     if (reconnectTimerRef.current) {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -233,8 +245,11 @@ export const MobileApp: React.FC = () => {
 
   const performLogin = useCallback(
     async (params: {
+      mode: "direct" | "relay";
       baseUrl: string;
-      token: string;
+      token?: string;
+      roomId?: string;
+      e2eeKey?: string;
       name: string;
       cfAccessClientId?: string;
       cfAccessClientSecret?: string;
@@ -242,16 +257,44 @@ export const MobileApp: React.FC = () => {
       setConnecting(true);
       setLoginError(null);
       try {
+        if (params.mode === "relay") {
+          const relayGw: SavedGateway = {
+            id: `relay-${params.roomId?.slice(0, 12) ?? Date.now()}`,
+            mode: "relay",
+            name: params.name || "Mac 工作台",
+            baseUrl: params.baseUrl,
+            accessToken: "",
+            relayRoomId: params.roomId,
+            relayE2eeKey: params.e2eeKey,
+          };
+          companionApi.setGateway(relayGw);
+          companionApi.setListeners(handleWsEvent, (online, hostOnline) => {
+            setWsConnected(online && hostOnline !== false);
+          });
+          await companionApi.ensureRelayConnected();
+          await loadBootstrap();
+          setSavedGateways((prev) => {
+            const next = [relayGw, ...prev.filter((g) => g.relayRoomId !== relayGw.relayRoomId)];
+            saveGateways(next);
+            return next;
+          });
+          saveActiveGatewayId(relayGw.id);
+          setAuthed(true);
+          setWsConnected(true);
+          return;
+        }
+
         const tempGw: SavedGateway = {
           id: `gw-${Date.now()}`,
+          mode: "direct",
           name: params.name,
           baseUrl: params.baseUrl,
-          accessToken: params.token,
+          accessToken: params.token ?? "",
           cfAccessClientId: params.cfAccessClientId,
           cfAccessClientSecret: params.cfAccessClientSecret,
         };
         companionApi.setGateway(tempGw);
-        const loginRes = await companionApi.login(params.token);
+        const loginRes = await companionApi.login(params.token ?? "");
         const finalGw: SavedGateway = { ...tempGw, sessionToken: loginRes.sessionToken };
         companionApi.setGateway(finalGw);
 
@@ -274,13 +317,30 @@ export const MobileApp: React.FC = () => {
         setConnecting(false);
       }
     },
-    [connectWs, loadBootstrap]
+    [connectWs, handleWsEvent, loadBootstrap]
   );
 
-  // 初始化检测登录态或 ?pair= 自动配对
+  // 初始化检测 URL `#room=&key=` E2EE 扫码配对、`?pair=` 直连配对或已保存会话
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      // 1. 优先识别 URL `#` 中的 E2EE 扫码配对参数，读取后立刻清除地址栏锚点防历史残留
+      const hashParsed = parsePairingInput(window.location.href);
+      if (hashParsed?.mode === "relay") {
+        window.history.replaceState({}, "", window.location.pathname);
+        if (!cancelled) {
+          setBooting(false);
+          await performLogin({
+            mode: "relay",
+            baseUrl: hashParsed.baseUrl,
+            roomId: hashParsed.roomId,
+            e2eeKey: hashParsed.e2eeKey,
+            name: hashParsed.name,
+          });
+        }
+        return;
+      }
+
       const search = new URLSearchParams(window.location.search);
       const pair = search.get("pair")?.trim();
       if (pair) {
@@ -288,51 +348,58 @@ export const MobileApp: React.FC = () => {
         setInitialPairToken(pair);
       }
 
-      if (isStandaloneMobileApp()) {
-        const saved = loadSavedGateways();
-        const activeId = loadActiveGatewayId();
-        const active = saved.find((g) => g.id === activeId) ?? saved[0];
-        if (active) {
-          companionApi.setGateway(active);
-          try {
-            await loadBootstrap();
-            if (!cancelled) {
-              setAuthed(true);
-              connectWs();
-            }
-            setBooting(false);
-            return;
-          } catch {
-            // 回落登录页
-          }
-        }
-        setBooting(false);
-        return;
-      }
-
-      // 同源 Web 伴侣模式
-      const ok = await companionApi.checkMe();
-      if (ok && !cancelled) {
+      // 2. 尝试恢复已绑定的 E2EE 中继工作台或独立 App 工作台
+      const saved = loadSavedGateways();
+      const activeId = loadActiveGatewayId();
+      const active = saved.find((g) => g.id === activeId) ?? saved[0];
+      if (active && (active.mode === "relay" || isStandaloneMobileApp())) {
+        companionApi.setGateway(active);
+        companionApi.setListeners(handleWsEvent, (online, hostOnline) => {
+          setWsConnected(online && hostOnline !== false);
+        });
         try {
+          if (active.mode === "relay") {
+            await companionApi.ensureRelayConnected();
+          }
           await loadBootstrap();
-          setAuthed(true);
-          connectWs();
+          if (!cancelled) {
+            setAuthed(true);
+            connectWs();
+          }
           setBooting(false);
           return;
         } catch {
-          // ignore
+          // 恢复失败回落登录页
         }
       }
 
-      if (pair && !cancelled) {
-        setBooting(false);
-        await performLogin({
-          baseUrl: "",
-          token: pair,
-          name: window.location.hostname,
-        });
-        return;
+      // 3. 同源 Web 直连模式检查 Cookie 登录态
+      if (!isStandaloneMobileApp()) {
+        companionApi.setGateway(null);
+        const ok = await companionApi.checkMe();
+        if (ok && !cancelled) {
+          try {
+            await loadBootstrap();
+            setAuthed(true);
+            connectWs();
+            setBooting(false);
+            return;
+          } catch {
+            // ignore
+          }
+        }
+        if (pair && !cancelled) {
+          setBooting(false);
+          await performLogin({
+            mode: "direct",
+            baseUrl: "",
+            token: pair,
+            name: window.location.hostname,
+          });
+          return;
+        }
       }
+
       if (!cancelled) setBooting(false);
     })();
 
@@ -386,7 +453,10 @@ export const MobileApp: React.FC = () => {
       try {
         const data = await companionApi.readFile(activeEnvId, root, targetPath);
         setFileSheetData(data);
-        setFileSheetRawUrl(companionApi.buildRawFileUrl(activeEnvId, root, data.path));
+        if (!companionApi.isRelayMode()) {
+          const url = await companionApi.resolveRawFileUrl(activeEnvId, root, data.path);
+          setFileSheetRawUrl(url);
+        }
       } catch (err) {
         setFileSheetError(err instanceof Error ? err.message : "读取文件失败");
       } finally {
@@ -508,8 +578,11 @@ export const MobileApp: React.FC = () => {
         onLogin={performLogin}
         onSelectSaved={async (gw) => {
           await performLogin({
+            mode: gw.mode,
             baseUrl: gw.baseUrl,
             token: gw.accessToken,
+            roomId: gw.relayRoomId,
+            e2eeKey: gw.relayE2eeKey,
             name: gw.name,
             cfAccessClientId: gw.cfAccessClientId,
             cfAccessClientSecret: gw.cfAccessClientSecret,
@@ -760,13 +833,31 @@ export const MobileApp: React.FC = () => {
         onRefresh={() => void handleOpenDiffSheet(diffSheetRaw)}
       />
 
-      {/* 底部文件预览 Sheet（支持代码、Markdown、目录浏览、图片、PDF/Office 原生查看） */}
+      {/* 底部文件预览 Sheet（支持代码、Markdown、目录浏览、图片、PDF/Office 原生查看，E2EE 模式下本地解密） */}
       <MobileFilePreviewSheet
         open={fileSheetOpen}
         loading={fileSheetLoading}
         error={fileSheetError}
         file={fileSheetData}
         rawUrl={fileSheetRawUrl}
+        onDownloadRaw={async () => {
+          if (!activeEnvId || !fileSheetData) return;
+          const root =
+            activeThread?.cwd ??
+            projectsByEnv[activeEnvId]?.[0]?.path ??
+            activeProfile?.defaultCwd ??
+            "/";
+          try {
+            const blobUrl = await companionApi.resolveRawFileUrl(
+              activeEnvId,
+              root,
+              fileSheetData.path
+            );
+            window.open(blobUrl, "_blank", "noopener,noreferrer");
+          } catch (err) {
+            setToast(err instanceof Error ? err.message : "拉取原始文件失败");
+          }
+        }}
         onClose={() => setFileSheetOpen(false)}
         onOpenPath={(p) => void handleOpenFile(p)}
       />

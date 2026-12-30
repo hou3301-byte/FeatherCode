@@ -15,8 +15,8 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.1.0-D97757?style=flat-square" alt="Release v0.1.0" /></a>
-  <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20(Apple%20Silicon)-1D1C1A?style=flat-square" alt="macOS 13+" />
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.2.0-D97757?style=flat-square" alt="Release v0.2.0" /></a>
+  <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Mobile%20PWA%20%C2%B7%20iOS-1D1C1A?style=flat-square" alt="macOS 13+ / Mobile" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
   <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -65,11 +65,15 @@
     - **代码 Diff**：Unified / 对比双视图、忽略空白、严格区分「Agent 本轮修改 / Agent 本会话修改 / 工作区原有修改（只读保护）」，严禁 `git reset --hard`。
     - **文件预览 / Git / 上下文 / MCP & Skills**：延迟加载工作区文件树、Git 分支与 Worktree 状态、Token 拆分与额度窗口、MCP 工具与 Skills 清单。
     - **真实交互式 PTY 终端**：基于 Rust `portable-pty` + `@xterm/xterm` 真 POSIX 伪终端，支持本机 `$SHELL -l` 与远程 `ssh -tt` 彩色交互、多标签页与一键在系统终端 / iTerm 中打开。
+- **手机扫码零门槛远程控制（v0.2.0 新增 · AES-256-GCM 端到端加密）**
+  - **扫一次二维码永久绑定**：在 Mac 设置页开启「扫码远控」即离线生成高清配对二维码，iPhone 相机或移动端 App 扫一下即可随时随地操控 Mac 上的 Codex 与 AGY，**无需自备 VPS、无需域名、无需配置网络**。
+  - **严格零知识端到端加密**：256 位对称密钥仅存于用户自己的 Mac 与手机本地（通过 URL `#` 锚点传递，永不发往服务器），开源中继（`relay/cloudflare-worker/`）仅转发密文帧，绝不可见对话、代码或审批正文；也支持自定义中继地址或自有 VPS OpenSSH 反向隧道。
+  - **统一移动前端（PWA & Tauri 2 iOS 同源）**：与桌面端共享满血 `MarkdownRenderer`（GFM 表格、Callout 提示块、14 种语言高亮代码块、KaTeX 公式）、单层思考摘要、`4/4 steps` 步骤卡、工具聚合、底部只读 Diff 审查抽屉与安全文件/目录/图片/PDF 预览抽屉。
 - **零遥测 · 零凭证接触 · 低资源占用**
-  - 无任何第三方统计、埋点、错误上报、云中继或隐式自动更新。
+  - 无任何第三方统计、埋点、错误上报或隐式自动更新。
   - 不读取、不复制 `~/.codex/auth.json`、SSH 私钥或浏览器 Cookie。
   - 不调用额外模型生成标题、摘要或翻译，不向 Prompt 注入隐藏指令。
-  - 完整 macOS `.app` 仅约 **8.0 MB**（`.dmg` 约 **5.3 MB**），空闲内存约 **150~170 MB**（含 WebKit 全部子进程）。
+  - 完整 macOS `.app`（内嵌移动伴侣前端与全部 KaTeX 字体）仅约 **11.5 MB**，空闲内存约 **150~170 MB**（含 WebKit 全部子进程）。
 
 ---
 
@@ -77,7 +81,7 @@
 
 ### 方式一：直接下载安装包（推荐）
 
-前往 [GitHub Releases](https://github.com/hou3301-byte/FeatherCode/releases) 下载最新 `FeatherCode_0.1.0_aarch64.dmg`：
+前往 [GitHub Releases](https://github.com/hou3301-byte/FeatherCode/releases) 下载最新 `FeatherCode_0.2.0_aarch64.dmg`：
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 当前发行包暂未经过 Apple Developer 签名公证，首次打开若出现 Gatekeeper 提示，请右键点击应用选择「打开」，或在「系统设置 → 隐私与安全性」中点击「仍要打开」（或在终端执行 `xattr -dr com.apple.quarantine /Applications/FeatherCode.app`）。
@@ -134,6 +138,8 @@ bash scripts/package-macos.sh
 - 性能实测报告：[docs/performance-report.md](./docs/performance-report.md)
 - 验收测试记录：[docs/ACCEPTANCE.md](./docs/ACCEPTANCE.md)
 - 官方 Codex 升级维护指南：[docs/codex-upgrade-guide.md](./docs/codex-upgrade-guide.md)
+- Tauri 2 iOS 构建与 TestFlight 发布指南：[docs/ios-testflight-guide.md](./docs/ios-testflight-guide.md)
+- 开源 E2EE 零知识中继源码：[relay/cloudflare-worker/](./relay/cloudflare-worker/)
 - 第三方开源许可证声明：[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
 
 ---

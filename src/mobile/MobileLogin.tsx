@@ -1,21 +1,24 @@
 import React, { useState } from "react";
-import { ClipboardPaste, KeyRound, Loader2, ShieldCheck, Trash2 } from "lucide-react";
+import { ClipboardPaste, KeyRound, Loader2, QrCode, ShieldCheck, Trash2 } from "lucide-react";
 import {
   isStandaloneMobileApp,
   normalizeGatewayUrl,
   parsePairingInput,
+  type ParsedPairingPayload,
   type SavedGateway,
 } from "./api";
 
 interface MobileLoginProps {
   savedGateways: SavedGateway[];
   initialToken?: string;
-  initialUrl?: string;
   error: string | null;
   connecting: boolean;
   onLogin: (params: {
+    mode: "direct" | "relay";
     baseUrl: string;
-    token: string;
+    token?: string;
+    roomId?: string;
+    e2eeKey?: string;
     name: string;
     cfAccessClientId?: string;
     cfAccessClientSecret?: string;
@@ -27,7 +30,6 @@ interface MobileLoginProps {
 export const MobileLogin: React.FC<MobileLoginProps> = ({
   savedGateways,
   initialToken = "",
-  initialUrl = "",
   error,
   connecting,
   onLogin,
@@ -35,43 +37,84 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
   onDeleteSaved,
 }) => {
   const standalone = isStandaloneMobileApp();
-  const [baseUrl, setBaseUrl] = useState(initialUrl);
+  const [pairInput, setPairInput] = useState(initialToken);
+  const [showDirectManual, setShowDirectManual] = useState(false);
+  const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState(initialToken);
   const [name, setName] = useState("");
-  const [showCf, setShowCf] = useState(false);
   const [cfId, setCfId] = useState("");
   const [cfSecret, setCfSecret] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+
+  const connectFromParsed = async (parsed: ParsedPairingPayload) => {
+    await onLogin({
+      mode: parsed.mode,
+      baseUrl: parsed.baseUrl,
+      token: parsed.token,
+      roomId: parsed.roomId,
+      e2eeKey: parsed.e2eeKey,
+      name: name.trim() || parsed.name,
+      cfAccessClientId: cfId.trim() || undefined,
+      cfAccessClientSecret: cfSecret.trim() || undefined,
+    });
+  };
 
   const handlePasteLink = async () => {
     try {
       const text = await navigator.clipboard.readText();
       if (!text.trim()) {
-        setNotice("剪贴板为空，请先在 Mac 端复制「一键登录链接」");
+        setNotice("剪贴板为空，请先在 Mac 端复制配对链接");
         return;
       }
       const parsed = parsePairingInput(text);
       if (parsed) {
-        if (standalone) setBaseUrl(parsed.baseUrl);
-        setToken(parsed.token);
-        if (!name) setName(parsed.name);
-        setNotice("已自动填入配对信息，点击下方即可连接");
+        setPairInput(text.trim());
+        setNotice(
+          parsed.mode === "relay"
+            ? "已识别 E2EE 加密扫码链接，正在建立端到端连接…"
+            : "已识别直连配对链接，正在连接…"
+        );
+        await connectFromParsed(parsed);
       } else {
+        setPairInput(text.trim());
         setToken(text.trim());
         setNotice("已粘贴访问密钥");
       }
     } catch {
-      setNotice("无法读取剪贴板，请直接长按输入框粘贴");
+      setNotice("无法自动读取剪贴板，请直接粘贴到下方输入框");
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleQuickSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = pairInput.trim();
+    if (!raw) return;
+    const parsed = parsePairingInput(raw);
+    if (parsed) {
+      await connectFromParsed(parsed);
+      return;
+    }
+    // 非 URL 文本：如果是同源直连模式，按访问密钥登录
+    if (!standalone) {
+      await onLogin({
+        mode: "direct",
+        baseUrl: "",
+        token: raw,
+        name: window.location.hostname,
+      });
+      return;
+    }
+    setNotice("请粘贴完整的 Mac 配对链接（https://.../#room=...&key=...），或展开下方手动填写直连信息。");
+  };
+
+  const handleManualDirectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedToken = token.trim();
     if (!cleanedToken) return;
     const finalUrl = standalone ? normalizeGatewayUrl(baseUrl) : "";
     if (standalone && !finalUrl) return;
     await onLogin({
+      mode: "direct",
       baseUrl: finalUrl,
       token: cleanedToken,
       name: name.trim() || (finalUrl ? new URL(finalUrl).hostname : window.location.hostname),
@@ -98,21 +141,20 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
           <div>
             <h1 className="text-xl font-bold tracking-tight text-foreground">FeatherCode</h1>
             <p className="text-xs text-muted">
-              {standalone
-                ? "连接你的 Mac 伴侣网关 · Codex & AGY 移动工作台"
-                : "输入 Mac 端设置页中的配对密钥即可安全接入"}
+              扫码或粘贴 Mac 配对链接，端到端加密控制你的 Codex 与 AGY
             </p>
           </div>
         </div>
 
+        {/* 主入口：E2EE 扫码/配对链接一键接入 */}
         <form
-          onSubmit={(e) => void handleSubmit(e)}
+          onSubmit={(e) => void handleQuickSubmit(e)}
           className="space-y-4 rounded-2xl border border-border bg-surface p-5 shadow-xs"
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <KeyRound className="h-3.5 w-3.5 text-accent" />
-              配对认证
+              <QrCode className="h-3.5 w-3.5 text-accent" />
+              配对连接（推荐）
             </span>
             <button
               type="button"
@@ -120,79 +162,26 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
               className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-elevated/60 px-2.5 py-1 text-[11px] font-medium text-muted hover:text-foreground"
             >
               <ClipboardPaste className="h-3 w-3" />
-              粘贴登录链接
+              一键粘贴配对
             </button>
           </div>
 
-          {standalone && (
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-muted">伴侣网关地址</span>
-              <input
-                type="url"
-                required
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://fc.example.com"
-                className="w-full rounded-xl border border-border-strong bg-background px-3.5 py-2.5 font-mono text-sm text-foreground outline-none focus:border-accent"
-              />
-            </label>
-          )}
-
           <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-muted">配对访问密钥</span>
+            <span className="text-xs font-medium text-muted">
+              {standalone
+                ? "Mac 端「复制配对链接」（支持 E2EE 扫码链接与直连链接）"
+                : "粘贴 Mac 配对链接，或直接输入访问密钥"}
+            </span>
             <input
               type="password"
               required
               autoComplete="off"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="fc_..."
+              value={pairInput}
+              onChange={(e) => setPairInput(e.target.value)}
+              placeholder={standalone ? "https://relay.335210.xyz/#room=...&key=..." : "配对链接或 fc_... 密钥"}
               className="w-full rounded-xl border border-border-strong bg-background px-3.5 py-2.5 font-mono text-sm text-foreground outline-none focus:border-accent"
             />
           </label>
-
-          {standalone && (
-            <>
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-muted">工作台名称（可选）</span>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="例如：主力 MacBook"
-                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-sm text-foreground outline-none focus:border-accent"
-                />
-              </label>
-
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowCf((v) => !v)}
-                  className="text-xs text-muted underline-offset-2 hover:text-foreground hover:underline"
-                >
-                  {showCf ? "收起 Cloudflare Access 高级配置" : "高级：配置 Cloudflare Access Service Token（可选）"}
-                </button>
-                {showCf && (
-                  <div className="mt-2.5 space-y-2 rounded-xl border border-border bg-background p-3">
-                    <input
-                      type="text"
-                      value={cfId}
-                      onChange={(e) => setCfId(e.target.value)}
-                      placeholder="CF-Access-Client-Id"
-                      className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground outline-none"
-                    />
-                    <input
-                      type="password"
-                      value={cfSecret}
-                      onChange={(e) => setCfSecret(e.target.value)}
-                      placeholder="CF-Access-Client-Secret"
-                      className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-foreground outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-            </>
-          )}
 
           {notice && <p className="text-xs text-success">{notice}</p>}
           {error && (
@@ -203,17 +192,22 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
 
           <button
             type="submit"
-            disabled={connecting || !token.trim() || (standalone && !baseUrl.trim())}
+            disabled={connecting || !pairInput.trim()}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent py-3 text-sm font-semibold text-accent-fg transition-opacity active:opacity-85 disabled:opacity-50"
           >
             {connecting && <Loader2 className="h-4 w-4 animate-spin" />}
-            {connecting ? "正在验证连接..." : "连接工作台"}
+            {connecting ? "正在建立加密连接…" : "连接 Mac 工作台"}
           </button>
+
+          <p className="text-[11px] leading-relaxed text-subtle">
+            提示：在 Mac 版 FeatherCode → 设置 →「远程伴侣 (手机)」开启扫码远控后，直接用 iPhone 原生相机扫描二维码即可一步打开并自动加密配对。
+          </p>
         </form>
 
-        {standalone && savedGateways.length > 0 && (
+        {/* 已保存的工作台列表 */}
+        {savedGateways.length > 0 && (
           <div className="space-y-2">
-            <div className="px-1 text-xs font-medium text-muted">已保存的工作台</div>
+            <div className="px-1 text-xs font-medium text-muted">已绑定的 Mac 工作台</div>
             {savedGateways.map((gw) => (
               <div
                 key={gw.id}
@@ -224,8 +218,15 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
                   onClick={() => void onSelectSaved(gw)}
                   className="min-w-0 flex-1 text-left"
                 >
-                  <div className="truncate text-sm font-semibold text-foreground">{gw.name}</div>
-                  <div className="truncate font-mono text-[11px] text-subtle">{gw.baseUrl}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-sm font-semibold text-foreground">{gw.name}</span>
+                    <span className="rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] font-medium text-accent">
+                      {gw.mode === "relay" ? "E2EE 中继" : "直连"}
+                    </span>
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-subtle">
+                    {gw.baseUrl || "同源直连"}
+                  </div>
                 </button>
                 <button
                   type="button"
@@ -240,10 +241,79 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
           </div>
         )}
 
+        {/* 高级手动直连（针对自有 VPS / Cloudflare Access 用户） */}
+        {standalone && (
+          <div className="rounded-2xl border border-border bg-surface/60 p-4">
+            <button
+              type="button"
+              onClick={() => setShowDirectManual((v) => !v)}
+              className="flex w-full items-center justify-between text-xs font-medium text-muted hover:text-foreground"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <KeyRound className="h-3.5 w-3.5" />
+                高级：手动填写自有域名 / Cloudflare Access 直连
+              </span>
+              <span>{showDirectManual ? "收起" : "展开"}</span>
+            </button>
+
+            {showDirectManual && (
+              <form
+                onSubmit={(e) => void handleManualDirectSubmit(e)}
+                className="mt-3 space-y-2.5"
+              >
+                <input
+                  type="url"
+                  required
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://fc.example.com"
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-xs text-foreground outline-none"
+                />
+                <input
+                  type="password"
+                  required
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder="访问密钥 fc_..."
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-xs text-foreground outline-none"
+                />
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="工作台备注名（可选）"
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground outline-none"
+                />
+                <input
+                  type="text"
+                  value={cfId}
+                  onChange={(e) => setCfId(e.target.value)}
+                  placeholder="CF-Access-Client-Id（可选）"
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-xs text-foreground outline-none"
+                />
+                <input
+                  type="password"
+                  value={cfSecret}
+                  onChange={(e) => setCfSecret(e.target.value)}
+                  placeholder="CF-Access-Client-Secret（可选）"
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-xs text-foreground outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={connecting}
+                  className="w-full rounded-xl bg-foreground py-2.5 text-xs font-semibold text-background"
+                >
+                  使用直连模式连接
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+
         <div className="flex items-start gap-2 px-1 text-[11.5px] leading-relaxed text-subtle">
           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
           <span>
-            零遥测、零云端中继，直连你自己的 Mac 伴侣网关。在 Safari 中点击「分享 → 添加到主屏幕」即可获得原生全屏体验。
+            AES-256-GCM 端到端加密，密钥仅保存在你自己的 Mac 与手机本地；中继服务器零知识转发密文，零遥测。
           </span>
         </div>
       </div>

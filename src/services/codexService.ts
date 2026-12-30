@@ -197,4 +197,5 @@ export const codexService = {
     invoke<CompanionStatus>("companion_update_config", { patch }),
   companionRotateToken: () => invoke<CompanionStatus>("companion_rotate_token"),
   companionRevokeSessions: () => invoke<CompanionStatus>("companion_revoke_sessions"),
+  companionRotateRelay: () => invoke<CompanionStatus>("companion_rotate_relay"),
 };

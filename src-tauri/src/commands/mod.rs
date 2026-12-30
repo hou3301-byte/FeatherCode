@@ -1160,3 +1160,8 @@ pub async fn companion_revoke_sessions(
 ) -> Result<CompanionStatus, String> {
     Ok(state.companion.revoke_all_sessions().await)
 }
+
+#[tauri::command]
+pub async fn companion_rotate_relay(state: State<'_, AppState>) -> Result<CompanionStatus, String> {
+    state.companion.rotate_relay_pairing().await
+}

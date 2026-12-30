@@ -890,9 +890,9 @@
           </a>
           <a
             class="btn-primary"
-            href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.1.0/FeatherCode_0.1.0_aarch64.dmg"
+            href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.2.0/FeatherCode_0.2.0_aarch64.dmg"
           >
-            下载 v0.1.0
+            下载 v0.2.0
           </a>
         </div>
       </div>
@@ -905,23 +905,23 @@
           <div class="hero-head">
             <div class="eyebrow">
               <span class="eyebrow-dot"></span>
-              <span>v0.1.0 开源发布 · macOS 13+ Apple Silicon · MIT License</span>
+              <span>v0.2.0 发布 · 支持手机扫码 E2EE 远程控制 · macOS 13+ · MIT License</span>
             </div>
             <h1>
               轻如羽翼的 macOS<br />
               <span class="accent-word">Codex &amp; AGY</span> 桌面工作台
             </h1>
             <p class="hero-sub">
-              基于 Tauri 2 + Rust + React 构建，原生简体中文界面。直接对接官方
-              <code>codex app-server</code> 与 <code>agy acp</code> 协议，实现本机 macOS 与多台
-              SSH 远程 Linux 主机的并行隔离，零遥测、零凭证接触、低内存常驻。
+              基于 Tauri 2 + Rust + React 构建，原生简体中文界面。直连官方
+              <code>codex app-server</code> 与 <code>agy acp</code> 协议，支持本机与多 SSH 远程并行隔离，并内置
+              <strong>AES-256-GCM 端到端加密手机扫码远控</strong>，零遥测、零凭证接触。
             </p>
             <div class="hero-cta">
               <a
                 class="btn-primary btn-lg"
-                href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.1.0/FeatherCode_0.1.0_aarch64.dmg"
+                href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.2.0/FeatherCode_0.2.0_aarch64.dmg"
               >
-                下载 macOS 安装包 (.dmg · 5.3 MB)
+                下载 macOS v0.2.0 (.dmg · 7.5 MB)
               </a>
               <a
                 class="btn-secondary btn-lg"
@@ -1001,16 +1001,16 @@
         <div class="container">
           <div class="metrics-grid">
             <div class="metric-item">
-              <div class="metric-val">8.0<span class="unit">MB</span></div>
-              <div class="metric-label">完整 macOS .app 体积（.dmg 仅 5.3 MB）</div>
+              <div class="metric-val">~11.5<span class="unit">MB</span></div>
+              <div class="metric-label">完整 macOS .app 体积（含内嵌移动端与字体）</div>
             </div>
             <div class="metric-item">
-              <div class="metric-val">~160<span class="unit">MB</span></div>
-              <div class="metric-label">空闲内存占用（含 WebKit 全部子进程）</div>
+              <div class="metric-val">E2EE</div>
+              <div class="metric-label">手机扫码即连 · AES-256-GCM 零知识端到端加密</div>
             </div>
             <div class="metric-item">
               <div class="metric-val">0<span class="unit">条</span></div>
-              <div class="metric-label">第三方遥测请求、云端中继与额外模型消耗</div>
+              <div class="metric-label">第三方遥测请求与额外模型额度消耗</div>
             </div>
             <div class="metric-item">
               <div class="metric-val">Codex + AGY</div>
@@ -1077,11 +1077,11 @@
             </article>
 
             <article class="card">
-              <span class="card-badge green">可控与持久化</span>
-              <h3>动态模型、额度与会话配置记忆</h3>
+              <span class="card-badge green">手机扫码远控</span>
+              <h3>零配置扫码即连 · E2EE 端到端加密</h3>
               <p>
-                所有模型、推理强度、Fast 档位、5 小时 / 每周额度与 MCP 工具均实时读取官方协议；支持
-                <code>thread/fork</code> 化解写锁冲突，每会话与跨会话默认偏好本地 SQLite 持久化。
+                在 Mac 设置页开启远控即离线生成配对二维码，iPhone 扫码永久绑定，无需 VPS 与域名。采用
+                <code>AES-256-GCM</code> 端到端加密，支持完整 Markdown、步骤卡、权限审批、Diff 与文件预览。
               </p>
             </article>
           </div>
@@ -1144,9 +1144,9 @@
                 <li>
                   下载
                   <a
-                    href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.1.0/FeatherCode_0.1.0_aarch64.dmg"
+                    href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.2.0/FeatherCode_0.2.0_aarch64.dmg"
                     style="color: var(--accent); text-decoration: underline"
-                    ><strong>FeatherCode_0.1.0_aarch64.dmg</strong></a
+                    ><strong>FeatherCode_0.2.0_aarch64.dmg</strong></a
                   >，双击并将 <strong>FeatherCode.app</strong> 拖入 <strong>Applications</strong>。
                 </li>
                 <li>
@@ -1163,7 +1163,7 @@
                 <pre><code>xattr -dr com.apple.quarantine /Applications/FeatherCode.app</code></pre>
               </div>
               <div class="sha-line">
-                SHA-256：<code>6d26304bf6461b580ce4ffcab18982a2507124af614959462484976495bf2e6e</code>
+                SHA-256：<code>0b8a7273ec34a7be976c55c22843d9536ce7b8bb6fc15d66608a21872fef38c5</code>
               </div>
             </div>
 
@@ -1234,12 +1234,12 @@ bash scripts/package-macos.sh</code></pre>
             </a>
             <a
               class="doc-link"
-              href="https://github.com/hou3301-byte/FeatherCode/blob/main/docs/codex-upgrade-guide.md"
+              href="https://github.com/hou3301-byte/FeatherCode/blob/main/docs/ios-testflight-guide.md"
               target="_blank"
               rel="noopener noreferrer"
             >
-              <strong>Codex 升级维护指南</strong>
-              <span>上游协议同步与兼容性检查流程</span>
+              <strong>iOS &amp; TestFlight 指南</strong>
+              <span>Tauri 2 iOS 移动壳构建与分发说明</span>
             </a>
           </div>
         </div>

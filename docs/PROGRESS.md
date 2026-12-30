@@ -31,14 +31,22 @@
   - **多 Agent 引擎接入（Codex + AGY ACP）**：基于官方 `agy acp --stdio --disable-telemetry` 接入本机与远程 Linux AGY，与 Codex 进程/会话/缓存彻底按 `envId` 隔离，切换环境不中断后台运行任务；修复远程 Go CLI `agy acp --help` 输出到 `stderr` 的探测问题，实测自动拉取 AGY 历史会话、动态模型与实时额度。
   - **统一可折叠项目树 + 项目下直建会话**：合并侧栏「项目目录」与「会话列表」，支持按项目展开/折叠（`localStorage` 记忆）、同名目录自动区分父路径（如 `linux` / `mac` / `Users`），并在每个项目行右侧直接提供 `+` 一键在对应目录下创建会话。
   - **对话富排版 + iTerm 级真实交互 PTY 终端**：区分 `commentary` 过程解说与 `final_answer` 最终答复，新增 GFM Callout（`> [!NOTE/TIP/IMPORTANT/WARNING/CAUTION]`）、分层标题与文件路径芯片；使用 Rust `portable-pty` + 前端 `@xterm/xterm` & `@xterm/addon-fit` 替换原单行伪终端，支持本机 `$SHELL -l` 与远程 `ssh -tt` 真交互彩色 Shell、多标签页、自适应 Resize 与一键拉起外部 iTerm2 / Terminal.app。
+- [x] **v0.2.0 移动伴侣、E2EE 零知识中继与官网上线**：
+  - **零知识端到端加密中继 (`relay/cloudflare-worker`)**：基于 Cloudflare Worker + Durable Object (WebSocket Hibernation) 构建纯密文盲转发中继，采用 AES-256-GCM 端到端加密（AAD 绑定房间号，32 字节密钥仅通过二维码 URL `#` Fragment 在 Mac 与手机间本地传递），支持 250ms 事件批合流与离线二维码本地生成（`qrcode`）。
+  - **统一移动前端 (`src/mobile/`) 与 Tauri 2 iOS 壳 (`src-tauri-mobile/`)**：一套 React 移动前端同时服务公网扫码 Web/PWA、局域网伴侣与 Tauri 2 iOS 应用，完整复用桌面端 Markdown 渲染、单层思考摘要、工具聚合步骤卡、Diff 审查、文件预览抽屉（支持代码/图片/PDF/Office 与目录逐层浏览）及 E2EE 安全解密下载。
+  - **品牌视觉与 GitHub Pages 官网 (`website/`)**：完成原创暖炭羽毛 Logo、全套 macOS `.icns` 图标、脱敏明暗双色截图，以及 `https://hou3301-byte.github.io/FeatherCode/` 自动部署产品官网。
+  - **v0.2.0 打包与验证**：全量健康检查通过（零遥测 PASS、TS/ESLint 0 错误、前端 17 测试 + Rust 20 测试 + `src-tauri-mobile` check 全绿），产出 `FeatherCode_0.2.0_aarch64.dmg`（`7.5 MB`）。
 
 ## 已知限制与待续项
-1. **账号额度限制**：验收期间远程测试账号返回 `usageLimitExceeded`，未能完成需消耗额度的在线 Codex 模型改文件 E2E 测试（Codex 协议握手与错误事件已实测贯通，协议回放测试覆盖全流程；远程 AGY 环境实测连通可用）。
-2. **代码签名与公证**：未配置 Apple Developer 签名证书，DMG/App 为未签名本地构建（首次打开需右键「打开」放行）。
+1. **iOS 真机 TestFlight 打包**：`src-tauri-mobile/` 已就绪且已安装 `cocoapods`，待本机 Mac App Store 完成完整版 Xcode 安装并配置 `rustup` iOS target 后即可执行 `pnpm tauri:ios:init` / `pnpm tauri:ios:build` 归档上传 TestFlight。
+2. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.1.0_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.2.0_aarch64.dmg`
+- 开源零知识中继：`relay/cloudflare-worker/`
+- 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
+- 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`
 - 一键健康检查：`scripts/health-check.sh`
 - 一键 macOS 打包：`scripts/package-macos.sh`
 - Codex 协议同步：`scripts/sync-codex-protocol.sh`

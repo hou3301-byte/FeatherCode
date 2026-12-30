@@ -124,6 +124,7 @@ pub fn run() {
             commands::companion_update_config,
             commands::companion_rotate_token,
             commands::companion_revoke_sessions,
+            commands::companion_rotate_relay,
         ])
         .run(tauri::generate_context!())
         .expect("启动 FeatherCode 应用失败");

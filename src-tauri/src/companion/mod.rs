@@ -1,7 +1,11 @@
+pub mod e2ee;
+pub mod relay_client;
 pub mod tunnel;
 
 use crate::codex::{EnvConnectionSnapshot, EnvironmentManager};
 use crate::commands::{detect_file_preview_kind, read_workspace_preview_inner};
+use crate::companion::e2ee::{generate_e2ee_key, generate_room_id};
+use crate::companion::relay_client::{RelayClientHandle, RelayRuntimeStatus};
 use crate::diagnostics::DiagnosticsStore;
 use crate::git::inspect_git_workspace;
 use crate::security::{validate_safe_path, validate_ssh_host};
@@ -35,6 +39,12 @@ const SESSION_TTL_SECS: i64 = 30 * 24 * 3600; // 30 天，可随时一键吊销
 
 static MOBILE_DIST_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../dist-mobile");
 
+const DEFAULT_RELAY_URL: &str = "https://relay.335210.xyz";
+
+fn default_relay_url() -> String {
+    DEFAULT_RELAY_URL.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionConfig {
@@ -46,6 +56,14 @@ pub struct CompanionConfig {
     pub tunnel_ssh_host: Option<String>,
     pub tunnel_remote_port: u16,
     pub prevent_sleep: bool,
+    #[serde(default)]
+    pub relay_enabled: bool,
+    #[serde(default = "default_relay_url")]
+    pub relay_url: String,
+    #[serde(default = "generate_room_id")]
+    pub relay_room_id: String,
+    #[serde(default = "generate_e2ee_key")]
+    pub relay_e2ee_key: String,
 }
 
 impl CompanionConfig {
@@ -59,6 +77,10 @@ impl CompanionConfig {
             tunnel_ssh_host: None,
             tunnel_remote_port: 4789,
             prevent_sleep: true,
+            relay_enabled: true,
+            relay_url: DEFAULT_RELAY_URL.to_string(),
+            relay_room_id: generate_room_id(),
+            relay_e2ee_key: generate_e2ee_key(),
         }
     }
 }
@@ -73,6 +95,8 @@ pub struct CompanionConfigPatch {
     pub tunnel_ssh_host: Option<String>,
     pub tunnel_remote_port: Option<u16>,
     pub prevent_sleep: Option<bool>,
+    pub relay_enabled: Option<bool>,
+    pub relay_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +108,8 @@ pub struct CompanionStatus {
     pub active_ws_clients: usize,
     pub tunnel_state: String,
     pub tunnel_detail: Option<String>,
+    pub relay_state: String,
+    pub relay_detail: Option<String>,
     pub prevent_sleep_active: bool,
     pub last_error: Option<String>,
     pub config: CompanionConfig,
@@ -229,6 +255,7 @@ struct RunningServer {
     shutdown_tx: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     tunnel: Option<ReverseTunnelHandle>,
+    relay: Option<RelayClientHandle>,
     sleep_inhibitor: Option<SleepInhibitor>,
 }
 
@@ -239,6 +266,7 @@ pub struct CompanionGateway {
     config: RwLock<CompanionConfig>,
     running: Mutex<Option<RunningServer>>,
     tunnel_status: Arc<RwLock<TunnelRuntimeStatus>>,
+    relay_status: Arc<RwLock<RelayRuntimeStatus>>,
     last_error: RwLock<Option<String>>,
 }
 
@@ -267,6 +295,7 @@ impl CompanionGateway {
             config: RwLock::new(loaded),
             running: Mutex::new(None),
             tunnel_status: Arc::new(RwLock::new(TunnelRuntimeStatus::default())),
+            relay_status: Arc::new(RwLock::new(RelayRuntimeStatus::default())),
             last_error: RwLock::new(None),
         })
     }
@@ -308,6 +337,7 @@ impl CompanionGateway {
             .filter(|s| s.expires_at > now)
             .count();
         let t_st = self.tunnel_status.read().await.clone();
+        let r_st = self.relay_status.read().await.clone();
         let err = self.last_error.read().await.clone();
 
         CompanionStatus {
@@ -317,6 +347,8 @@ impl CompanionGateway {
             active_ws_clients: self.shared.ws_clients.load(Ordering::Relaxed),
             tunnel_state: t_st.state,
             tunnel_detail: t_st.detail,
+            relay_state: r_st.state,
+            relay_detail: r_st.detail,
             prevent_sleep_active,
             last_error: err,
             config: cfg,
@@ -368,10 +400,42 @@ impl CompanionGateway {
         if let Some(ps) = patch.prevent_sleep {
             next.prevent_sleep = ps;
         }
+        if let Some(re) = patch.relay_enabled {
+            next.relay_enabled = re;
+        }
+        if let Some(ru) = patch.relay_url {
+            let trimmed = ru.trim().trim_end_matches('/').to_string();
+            if trimmed.is_empty() {
+                next.relay_url = DEFAULT_RELAY_URL.to_string();
+            } else if trimmed.starts_with("https://")
+                || trimmed.starts_with("http://")
+                || trimmed.starts_with("wss://")
+                || trimmed.starts_with("ws://")
+            {
+                next.relay_url = trimmed;
+            } else {
+                return Err("中继地址必须以 https:// 或 wss:// 开头".to_string());
+            }
+        }
 
         save_config_to_store(&self.store, &next)?;
         *self.config.write().await = next.clone();
         self.apply_runtime(&next).await?;
+        Ok(self.get_status().await)
+    }
+
+    pub async fn rotate_relay_pairing(self: &Arc<Self>) -> Result<CompanionStatus, String> {
+        let mut next = self.config.read().await.clone();
+        next.relay_room_id = generate_room_id();
+        next.relay_e2ee_key = generate_e2ee_key();
+        save_config_to_store(&self.store, &next)?;
+        *self.config.write().await = next.clone();
+        self.apply_runtime(&next).await?;
+        self.diagnostics.info(
+            "companion",
+            None,
+            "已重置 E2EE 配对二维码与房间密钥，旧配对设备已自动失效",
+        );
         Ok(self.get_status().await)
     }
 
@@ -402,6 +466,9 @@ impl CompanionGateway {
             if let Some(t) = srv.tunnel.take() {
                 t.stop().await;
             }
+            if let Some(r) = srv.relay.take() {
+                r.stop().await;
+            }
             if let Some(mut s) = srv.sleep_inhibitor.take() {
                 s.release().await;
             }
@@ -431,6 +498,7 @@ impl CompanionGateway {
         };
 
         let app = build_router(self.shared.clone());
+        let relay_router = app.clone();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let diag = self.diagnostics.clone();
 
@@ -479,6 +547,31 @@ impl CompanionGateway {
             None
         };
 
+        let relay = if cfg.relay_enabled {
+            let bearer = self.shared.access_token.read().await.clone();
+            match RelayClientHandle::spawn(
+                cfg.relay_url.clone(),
+                cfg.relay_room_id.clone(),
+                cfg.relay_e2ee_key.clone(),
+                bearer,
+                relay_router,
+                self.shared.manager.clone(),
+                self.relay_status.clone(),
+                self.diagnostics.clone(),
+            ) {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    *self.last_error.write().await = Some(e);
+                    None
+                }
+            }
+        } else {
+            let mut st = self.relay_status.write().await;
+            st.state = "stopped".to_string();
+            st.detail = None;
+            None
+        };
+
         let sleep_inhibitor = if cfg.prevent_sleep {
             SleepInhibitor::acquire()
         } else {
@@ -490,6 +583,7 @@ impl CompanionGateway {
             shutdown_tx,
             task,
             tunnel,
+            relay,
             sleep_inhibitor,
         });
 
@@ -513,6 +607,15 @@ fn load_config_from_store(store: &LocalStore) -> CompanionConfig {
             }
             if cfg.tunnel_remote_port < 1024 {
                 cfg.tunnel_remote_port = 4789;
+            }
+            if cfg.relay_url.trim().is_empty() {
+                cfg.relay_url = DEFAULT_RELAY_URL.to_string();
+            }
+            if cfg.relay_room_id.trim().len() < 32 {
+                cfg.relay_room_id = generate_room_id();
+            }
+            if cfg.relay_e2ee_key.trim().len() < 32 {
+                cfg.relay_e2ee_key = generate_e2ee_key();
             }
             return cfg;
         }

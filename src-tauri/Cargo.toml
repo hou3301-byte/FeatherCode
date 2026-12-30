@@ -1,6 +1,6 @@
 [package]
 name = "feathercode"
-version = "0.1.0"
+version = "0.2.0"
 description = "FeatherCode - 轻量级个人专属 Codex macOS 桌面客户端"
 authors = ["FeatherCode"]
 edition = "2021"
@@ -32,6 +32,9 @@ portable-pty = "0.8"
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 include_dir = "0.7"
+aes-gcm = "0.10"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 panic = "abort"

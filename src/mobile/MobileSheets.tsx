@@ -292,6 +292,7 @@ interface MobileFilePreviewSheetProps {
   error: string | null;
   file: MobileFilePreviewData | null;
   rawUrl: string | null;
+  onDownloadRaw?: () => Promise<void>;
   onClose: () => void;
   onOpenPath: (path: string) => void;
 }
@@ -308,11 +309,13 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
   error,
   file,
   rawUrl,
+  onDownloadRaw,
   onClose,
   onOpenPath,
 }) => {
   const [copied, setCopied] = useState(false);
   const [mdRawMode, setMdRawMode] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   if (!open) return null;
 
@@ -468,7 +471,7 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
               <p className="max-w-xs text-xs leading-relaxed text-subtle">
                 点击下方按钮将使用手机浏览器原生视图打开或下载查看完整文档。
               </p>
-              {rawUrl && (
+              {rawUrl ? (
                 <a
                   href={rawUrl}
                   target="_blank"
@@ -482,6 +485,35 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
                   )}
                   {file.fileKind === "pdf" ? "在浏览器中预览 PDF" : "下载 / 用系统应用查看"}
                 </a>
+              ) : (
+                onDownloadRaw && (
+                  <button
+                    type="button"
+                    disabled={downloading}
+                    onClick={async () => {
+                      setDownloading(true);
+                      try {
+                        await onDownloadRaw();
+                      } finally {
+                        setDownloading(false);
+                      }
+                    }}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg disabled:opacity-50"
+                  >
+                    {downloading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : file.fileKind === "pdf" ? (
+                      <ExternalLink className="h-4 w-4" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    {downloading
+                      ? "正在端到端解密拉取…"
+                      : file.fileKind === "pdf"
+                        ? "解密并在浏览器预览 PDF"
+                        : "端到端解密下载查看"}
+                  </button>
+                )
               )}
             </div>
           ) : isMarkdown && !mdRawMode ? (
