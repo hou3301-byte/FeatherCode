@@ -31,8 +31,11 @@ FeatherCode 移动端采用 **Tauri 2 iOS + 统一 React 移动前端（`src/mob
 ## 二、初始化、真机调试与打包 TestFlight
 
 ```bash
-# 1. 初始化 Tauri 2 iOS Xcode 工程（生成 src-tauri-mobile/gen/apple/）
+# 1. 初始化 Tauri 2 iOS Xcode 工程（自动补充相机扫码权限、出口合规声明与 Xcode GUI PATH 兼容）
 pnpm tauri:ios:init
+
+# 若需指定你自己的 Bundle ID 与 10 位 Apple Team ID（仅修改本地生成的 Xcode 工程，不会提交到 Git）：
+bash scripts/prepare-ios-xcode.sh <你的BundleID> <你的TeamID>
 
 # 2. 在 iOS 模拟器或已连接的 iPhone 上实时开发预览
 pnpm tauri:ios:dev
@@ -42,7 +45,7 @@ pnpm tauri:ios:build
 ```
 
 打包完成后，可通过以下任一方式上传到 **TestFlight**：
-- **方式 A（推荐，最稳）**：在 Xcode 中打开 `src-tauri-mobile/gen/apple/feathercode-mobile.xcodeproj` → 菜单 `Product → Archive` → `Distribute App → App Store Connect → Upload`；
+- **方式 A（推荐，最稳）**：在 Xcode 中打开 `src-tauri-mobile/gen/apple/feathercode-mobile.xcodeproj` → 在 `Signing & Capabilities` 选择你的开发者团队并勾选 `Automatically manage signing` → 顶部设备选 `Any iOS Device (arm64)` → 菜单 `Product → Archive` → `Distribute App → App Store Connect → Upload`；
 - **方式 B（命令行上传）**：
   ```bash
   xcrun altool --upload-app -f src-tauri-mobile/gen/apple/build/arm64/FeatherCode.ipa -t ios --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>

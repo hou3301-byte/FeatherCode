@@ -19,7 +19,8 @@ src-tauri/target
 src-tauri/gen/schemas
 src-tauri-mobile/target
 src-tauri-mobile/gen/schemas
-src-tauri-mobile/gen/apple/build
+src-tauri-mobile/gen/apple
+src-tauri-mobile/tauri.ios.local.conf.json
 
 # IDE & OS
 .DS_Store

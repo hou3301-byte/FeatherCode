@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile-scanner",
+  "description": "FeatherCode iOS/Android 原生二维码扫描权限（仅用于扫描 Mac 伴侣配对二维码）",
+  "platforms": ["iOS", "android"],
+  "windows": ["main"],
+  "permissions": [
+    "barcode-scanner:default"
+  ]
+}

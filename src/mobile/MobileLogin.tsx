@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ClipboardPaste, KeyRound, Loader2, QrCode, ShieldCheck, Trash2 } from "lucide-react";
+import { Camera, ClipboardPaste, KeyRound, Loader2, QrCode, ShieldCheck, Trash2 } from "lucide-react";
 import {
   isStandaloneMobileApp,
   normalizeGatewayUrl,
@@ -45,6 +45,8 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
   const [cfId, setCfId] = useState("");
   const [cfSecret, setCfSecret] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [cameraDenied, setCameraDenied] = useState(false);
 
   const connectFromParsed = async (parsed: ParsedPairingPayload) => {
     await onLogin({
@@ -57,6 +59,58 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
       cfAccessClientId: cfId.trim() || undefined,
       cfAccessClientSecret: cfSecret.trim() || undefined,
     });
+  };
+
+  const handleNativeScan = async () => {
+    setNotice(null);
+    setCameraDenied(false);
+    setScanning(true);
+    try {
+      const scanner = await import("@tauri-apps/plugin-barcode-scanner");
+      let perm = await scanner.checkPermissions();
+      if (perm !== "granted") {
+        perm = await scanner.requestPermissions();
+      }
+      if (perm !== "granted") {
+        setCameraDenied(true);
+        setNotice("需要相机权限才能扫描 Mac 二维码，可在系统设置中开启或改用「一键粘贴配对」。");
+        return;
+      }
+      const result = await scanner.scan({
+        windowed: false,
+        formats: [scanner.Format.QRCode],
+        cameraDirection: "back",
+      });
+      const content = result?.content?.trim() ?? "";
+      if (!content) {
+        setNotice("未识别到二维码内容，请重试");
+        return;
+      }
+      const parsed = parsePairingInput(content);
+      if (!parsed) {
+        setNotice("该二维码不是有效的 FeatherCode 配对码，请扫描 Mac 端「远程伴侣」页面中的二维码。");
+        return;
+      }
+      setPairInput(content);
+      setNotice("已扫描配对二维码，正在建立端到端加密连接…");
+      await connectFromParsed(parsed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/cancel/i.test(msg)) {
+        setNotice(`扫码失败：${msg}`);
+      }
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleOpenSettings = async () => {
+    try {
+      const scanner = await import("@tauri-apps/plugin-barcode-scanner");
+      await scanner.openAppSettings();
+    } catch {
+      // ignore
+    }
   };
 
   const handlePasteLink = async () => {
@@ -151,10 +205,22 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
           onSubmit={(e) => void handleQuickSubmit(e)}
           className="space-y-4 rounded-2xl border border-border bg-surface p-5 shadow-xs"
         >
+          {standalone && (
+            <button
+              type="button"
+              disabled={connecting || scanning}
+              onClick={() => void handleNativeScan()}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent py-3.5 text-sm font-semibold text-accent-fg shadow-xs transition-opacity active:opacity-85 disabled:opacity-50"
+            >
+              {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
+              {scanning ? "正在打开相机扫码…" : "扫描 Mac 二维码连接"}
+            </button>
+          )}
+
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
               <QrCode className="h-3.5 w-3.5 text-accent" />
-              配对连接（推荐）
+              {standalone ? "或通过配对链接连接" : "配对连接（推荐）"}
             </span>
             <button
               type="button"
@@ -183,7 +249,20 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
             />
           </label>
 
-          {notice && <p className="text-xs text-success">{notice}</p>}
+          {notice && (
+            <div className="space-y-1.5">
+              <p className="text-xs text-success">{notice}</p>
+              {cameraDenied && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenSettings()}
+                  className="text-xs font-medium text-accent underline"
+                >
+                  前往 iOS 系统设置开启相机权限
+                </button>
+              )}
+            </div>
+          )}
           {error && (
             <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
               {error}
@@ -193,14 +272,20 @@ export const MobileLogin: React.FC<MobileLoginProps> = ({
           <button
             type="submit"
             disabled={connecting || !pairInput.trim()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent py-3 text-sm font-semibold text-accent-fg transition-opacity active:opacity-85 disabled:opacity-50"
+            className={`flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-semibold transition-opacity active:opacity-85 disabled:opacity-50 ${
+              standalone
+                ? "border border-border-strong bg-surface-elevated text-foreground"
+                : "bg-accent text-accent-fg"
+            }`}
           >
             {connecting && <Loader2 className="h-4 w-4 animate-spin" />}
             {connecting ? "正在建立加密连接…" : "连接 Mac 工作台"}
           </button>
 
           <p className="text-[11px] leading-relaxed text-subtle">
-            提示：在 Mac 版 FeatherCode → 设置 →「远程伴侣 (手机)」开启扫码远控后，直接用 iPhone 原生相机扫描二维码即可一步打开并自动加密配对。
+            {standalone
+              ? "打开 Mac 版 FeatherCode → 设置 →「远程伴侣 (手机)」，点击上方「扫描 Mac 二维码连接」即可一键完成加密配对。"
+              : "提示：在 Mac 版 FeatherCode → 设置 →「远程伴侣 (手机)」开启扫码远控后，直接用 iPhone 原生相机扫描二维码即可一步打开并自动加密配对。"}
           </p>
         </form>
 
