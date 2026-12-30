@@ -1,3 +1,4 @@
+import { AgentIcon } from "@/components/AgentIcon";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -6,14 +7,13 @@ import {
   Loader2,
   MessageSquarePlus,
   Quote,
-  Sparkles,
   Square,
-  Terminal,
   X,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { ThoughtBlock, ToolActivityBlock } from "@/features/tools/ToolActivityBlock";
-import { buildTurnTimelineSegments } from "@/features/tools/toolAggregator";
+import { TurnProcessBlock } from "@/features/tools/TurnProcessBlock";
+import { buildDisplayTimeline } from "@/features/tools/toolAggregator";
 import type { EnvProfile, TurnRecord } from "@/types/codex";
 
 export interface SideChatQuote {
@@ -115,11 +115,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
       <div className="shrink-0 space-y-2 border-b border-border bg-surface/60 px-3 py-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
-            {isCodex ? (
-              <Terminal className="h-3.5 w-3.5 shrink-0 text-codex" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-            )}
+            <AgentIcon kind={isCodex ? "codex" : "agy"} className={`size-4 shrink-0 ${isCodex ? "text-codex" : "text-accent"}`} />
             <span className="truncate">
               {profile ? `${isCodex ? "Codex" : "AGY"} 侧边提问` : "侧边提问"}
             </span>
@@ -203,11 +199,11 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
           </div>
         ) : (
           turns.map((turn, tIdx) => {
-            const segs = buildTurnTimelineSegments(turn.id, turn.items ?? []);
+            const segs = buildDisplayTimeline(turn, profile?.agentKind);
             const turnRunning = turn.status === "inProgress";
             const isLast = tIdx === turns.length - 1;
             return (
-              <div key={turn.id} className="min-w-0 max-w-full space-y-2">
+              <div key={`${sideThreadId}:${turn.id}`} className="min-w-0 max-w-full space-y-2">
                 {segs.map((seg, sIdx) => {
                   if (seg.kind === "userMessage") {
                     const txt = (seg.item.content ?? [])
@@ -223,6 +219,9 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
                         </div>
                       </div>
                     );
+                  }
+                  if (seg.kind === "process") {
+                    return <TurnProcessBlock key={seg.id} process={seg} onOpenFile={onOpenFile} />;
                   }
                   if (seg.kind === "thought") {
                     return (

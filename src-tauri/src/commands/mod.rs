@@ -361,14 +361,14 @@ pub async fn resume_thread(
         .await
 }
 
-/// 当原会话被其他客户端占用写锁时，通过官方 `thread/fork` 完整继承历史上下文并派生新可写会话
+/// 指定轮次创建新聊天，未指定时保留完整会话分支（侧边追问、写锁恢复）。
 #[tauri::command]
 pub async fn fork_thread(
     state: State<'_, AppState>,
     input: ResumeThreadInput,
+    last_turn_id: Option<String>,
 ) -> Result<Value, String> {
     let mut params = serde_json::Map::new();
-    params.insert("threadId".to_string(), json!(input.thread_id));
     if let Some(cwd) = input.cwd.filter(|s| !s.trim().is_empty()) {
         let safe = validate_safe_path(&cwd).map_err(|e| e.to_string())?;
         params.insert("cwd".to_string(), json!(safe));
@@ -387,7 +387,7 @@ pub async fn fork_thread(
     }
     state
         .manager
-        .rpc_call(&input.env_id, "thread/fork", Some(Value::Object(params)), 25)
+        .fork_thread_unified(&input.env_id, &input.thread_id, last_turn_id.as_deref(), params)
         .await
 }
 

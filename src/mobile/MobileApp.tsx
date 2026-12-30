@@ -1,3 +1,6 @@
+import { useThreadDraft } from "@/hooks/useThreadDraft";
+import { NewChatGreeting, ProjectLabel } from "@/features/chat/NewChatGreeting";
+import { AgentIcon } from "@/components/AgentIcon";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -99,12 +102,32 @@ function findSelectionTurnId(node: Node | null): string | undefined {
 }
 
 export const MobileApp: React.FC = () => {
+  // iOS 软键盘只收缩可视区域，100dvh 可能仍包含键盘遮挡的部分。
+  const viewportRef = useRef<HTMLDivElement>(null);
   const [authed, setAuthed] = useState(false);
   const [booting, setBooting] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [savedGateways, setSavedGateways] = useState<SavedGateway[]>(() => loadSavedGateways());
   const [initialPairToken, setInitialPairToken] = useState("");
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    const viewport = window.visualViewport;
+    if (!el || !viewport) return;
+    const fitViewport = () => {
+      if (viewport.scale !== 1) return;
+      el.style.height = `${viewport.height}px`;
+      el.style.top = `${viewport.offsetTop}px`;
+    };
+    fitViewport();
+    viewport.addEventListener("resize", fitViewport);
+    viewport.addEventListener("scroll", fitViewport);
+    return () => {
+      viewport.removeEventListener("resize", fitViewport);
+      viewport.removeEventListener("scroll", fitViewport);
+    };
+  }, [authed, booting]);
 
   // 主题状态
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -116,6 +139,8 @@ export const MobileApp: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
+    const bg = getComputedStyle(document.documentElement).getPropertyValue("--fc-bg").trim();
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.setAttribute("content", bg));
     localStorage.setItem("fc_mobile_theme", isDark ? "dark" : "light");
   }, [isDark]);
 
@@ -164,7 +189,8 @@ export const MobileApp: React.FC = () => {
   const [fileSheetError, setFileSheetError] = useState<string | null>(null);
   const [fileSheetData, setFileSheetData] = useState<MobileFilePreviewData | null>(null);
   const [fileSheetRawUrl, setFileSheetRawUrl] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const draftKey = JSON.stringify([activeEnvId, activeThreadId]);
+  const [draft, setDraft, resetDrafts] = useThreadDraft<string>(draftKey, "");
   const [sending, setSending] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -174,7 +200,7 @@ export const MobileApp: React.FC = () => {
     source?: string;
     turnId?: string;
   } | null>(null);
-  const [mainQuotes, setMainQuotes] = useState<MobileQuoteItem[]>([]);
+  const [mainQuotes, setMainQuotes, resetQuotes] = useThreadDraft<MobileQuoteItem[]>(draftKey, []);
   const [sideSheetOpen, setSideSheetOpen] = useState(false);
   const [sideQuotes, setSideQuotes] = useState<MobileQuoteItem[]>([]);
   const [sideInheritContext, setSideInheritContext] = useState<boolean>(() =>
@@ -305,7 +331,12 @@ export const MobileApp: React.FC = () => {
     async (
       envId: string,
       threadId: string,
-      opts?: { tail?: number; silent?: boolean; forceRefresh?: boolean }
+      opts?: {
+        tail?: number;
+        silent?: boolean;
+        forceRefresh?: boolean;
+        initialPage?: { thread: ThreadSummary; pagination: MobileThreadPagination };
+      }
     ) => {
       const seq = ++openThreadSeqRef.current;
       const cacheKey = `${envId}:${threadId}`;
@@ -359,7 +390,7 @@ export const MobileApp: React.FC = () => {
       }
 
       try {
-        const { thread, pagination } = await companionApi.readThread(envId, threadId, {
+        const { thread, pagination } = opts?.initialPage ?? await companionApi.readThread(envId, threadId, {
           tail: targetTail,
           compact: true,
         });
@@ -397,12 +428,12 @@ export const MobileApp: React.FC = () => {
             if (oldestKey) threadCacheRef.current.delete(oldestKey);
           }
         }
-        if (openThreadSeqRef.current !== seq) return;
+        if (openThreadSeqRef.current !== seq || activeEnvIdRef.current !== envId) return;
         setActiveThread(mergedThread);
         setThreadPagination(pagination);
         setThreadTailLimit(targetTail);
       } catch (err) {
-        if (openThreadSeqRef.current !== seq) return;
+        if (openThreadSeqRef.current !== seq || activeEnvIdRef.current !== envId) return;
         if (!cached) {
           setToast(err instanceof Error ? err.message : "读取会话失败");
         }
@@ -833,22 +864,70 @@ export const MobileApp: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [draftKey, draft]);
+
   const handleNewThread = async (cwd?: string | null) => {
     if (!activeEnvId) return;
     const effectiveCwd =
       cwd ?? projectsByEnv[activeEnvId]?.[0]?.path ?? activeProfile?.defaultCwd ?? null;
     try {
       const created = await companionApi.startThread(activeEnvId, effectiveCwd);
-      await loadThreads(activeEnvId);
-      if (created?.id) {
-        setActiveThreadId(created.id);
-        setActiveThread(created);
-        setStreamingDelta("");
+      if (created?.id && activeEnvIdRef.current === activeEnvId) {
+        clearNativeSelection();
+        await openThread(activeEnvId, created.id, {
+          initialPage: {
+            thread: created,
+            pagination: { totalTurns: 0, returnedTurns: 0, hasMore: false },
+          },
+        });
+        void loadThreads(activeEnvId);
       }
     } catch (err) {
       setToast(err instanceof Error ? err.message : "新建会话失败");
     }
   };
+
+  const handleForkTurn = useCallback(async (turnId: string) => {
+    if (!activeEnvId || !activeThreadId || !activeProfile || !isConnected) return;
+    const isAgy = activeProfile.agentKind === "agy";
+    const target = activeThread?.turns?.find((turn) => turn.id === turnId);
+    if (target?.status !== "completed" || target.error ||
+        (isAgy && (target !== activeThread?.turns?.at(-1) || streamingDelta))) return;
+    try {
+      const fork = await companionApi.forkThread(
+        activeEnvId, activeThreadId, activeThread?.cwd || activeProfile.defaultCwd,
+        isAgy ? undefined : turnId
+      );
+      if (!fork?.id || fork.id === activeThreadId) throw new Error("未返回独立的新会话");
+      if (!isAgy && fork.turns?.at(-1)?.id !== turnId) {
+        throw new Error("无法确认分支截止轮次，请更新 Mac 端后重试");
+      }
+      if (activeEnvIdRef.current !== activeEnvId) return;
+      const branch = {
+        ...fork,
+        forkedFromId: activeThreadId,
+        preview: fork.preview || activeThread?.preview || activeThread?.name || "会话分支",
+      };
+      setThreadsByEnv((prev) => ({
+        ...prev,
+        [activeEnvId]: [branch, ...(prev[activeEnvId] ?? []).filter((t) => t.id !== branch.id)],
+      }));
+      if (activeThreadIdRef.current !== activeThreadId) return;
+      clearNativeSelection();
+      await openThread(activeEnvId, branch.id, {
+        forceRefresh: true,
+        initialPage: fork.mobilePagination ? { thread: branch, pagination: fork.mobilePagination } : undefined,
+      });
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "分支到新聊天失败");
+    }
+  }, [activeEnvId, activeThreadId, activeThread, activeProfile, isConnected, streamingDelta,
+    clearNativeSelection, openThread]);
 
   const handleSend = async () => {
     const trimmedDraft = draft.trim();
@@ -856,25 +935,24 @@ export const MobileApp: React.FC = () => {
     const text = formatQuotesForPrompt(mainQuotes, trimmedDraft);
     const snapshotQuotes = mainQuotes;
     let targetThreadId = activeThreadId;
+    let targetCwd = activeThread?.cwd ?? activeProfile?.defaultCwd ?? null;
+    setSending(true);
     if (!targetThreadId) {
       // 若尚未选会话，自动创建新会话直接发
       try {
-        const created = await companionApi.startThread(
-          activeEnvId,
-          projectsByEnv[activeEnvId]?.[0]?.path ?? activeProfile?.defaultCwd ?? null
-        );
-        if (!created?.id) return;
+        targetCwd = projectsByEnv[activeEnvId]?.[0]?.path ?? targetCwd;
+        const created = await companionApi.startThread(activeEnvId, targetCwd);
+        if (!created?.id) throw new Error("未返回新会话 ID");
         targetThreadId = created.id;
-        setActiveThreadId(created.id);
-        setActiveThread(created);
+        targetCwd = created.cwd || targetCwd;
         void loadThreads(activeEnvId);
       } catch (err) {
+        setSending(false);
         setToast(err instanceof Error ? err.message : "创建会话失败");
         return;
       }
     }
 
-    setSending(true);
     setDraft("");
     setMainQuotes([]);
     if (textareaRef.current) {
@@ -901,10 +979,12 @@ export const MobileApp: React.FC = () => {
       });
       await companionApi.sendTurn(activeEnvId, targetThreadId, {
         text,
-        cwd: activeThread?.cwd ?? activeProfile?.defaultCwd ?? null,
+        cwd: targetCwd,
         activeTurnId,
       });
-      await openThread(activeEnvId, targetThreadId, { silent: true, forceRefresh: true });
+      if (activeEnvIdRef.current === activeEnvId && activeThreadIdRef.current === activeThreadId) {
+        await openThread(activeEnvId, targetThreadId, { silent: true, forceRefresh: true });
+      }
     } catch (err) {
       setDraft(trimmedDraft);
       setMainQuotes(snapshotQuotes);
@@ -932,7 +1012,7 @@ export const MobileApp: React.FC = () => {
     );
     clearNativeSelection();
     textareaRef.current?.focus();
-  }, [clearNativeSelection, pendingSelection]);
+  }, [clearNativeSelection, pendingSelection, setMainQuotes]);
 
   const handleAskSelectionInSideChat = useCallback(() => {
     if (!pendingSelection) return;
@@ -972,7 +1052,7 @@ export const MobileApp: React.FC = () => {
           ]
     );
     textareaRef.current?.focus();
-  }, []);
+  }, [setMainQuotes]);
 
   const handleSideAskTurn = useCallback((turnId: string, answerText: string) => {
     const cleaned = answerText.replace(/\r\n/g, "\n").trim();
@@ -1188,9 +1268,13 @@ export const MobileApp: React.FC = () => {
     saveActiveGatewayId(null);
     setAuthed(false);
     setDrawerOpen(false);
+    openThreadSeqRef.current++;
+    setActiveEnvId(null);
     setActiveThread(null);
     setActiveThreadId(null);
     threadCacheRef.current.clear();
+    resetDrafts();
+    resetQuotes();
   };
 
   if (booting) {
@@ -1241,8 +1325,12 @@ export const MobileApp: React.FC = () => {
   const activeThreadSummary = activeThreadId && activeEnvId
     ? (threadsByEnv[activeEnvId] ?? []).find((t) => t.id === activeThreadId) ?? null
     : null;
+  const isNewChat = !activeThreadId ||
+    (!loadingThread && currentTurns.length === 0 && !streamingDelta && !threadPagination?.hasMore);
+  const projectPath = activeThread?.cwd ?? activeThreadSummary?.cwd ??
+    (activeEnvId ? projectsByEnv[activeEnvId]?.[0]?.path : null) ?? activeProfile?.defaultCwd;
   const headerThreadTitle = (() => {
-    if (!activeThreadId) return "FeatherCode";
+    if (isNewChat) return "新会话";
     let firstUserText = "";
     for (const turn of activeThread?.turns ?? []) {
       for (const it of turn.items ?? []) {
@@ -1276,7 +1364,7 @@ export const MobileApp: React.FC = () => {
   })();
 
   return (
-    <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-background text-foreground">
+    <div ref={viewportRef} className={`relative flex h-[100dvh] w-full max-w-[100vw] flex-col bg-background text-foreground ${isNewChat ? "overflow-y-auto" : "overflow-hidden"}`}>
       {/* 极简原生感顶栏 */}
       <header
         className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 px-3 py-2 backdrop-blur-md"
@@ -1302,14 +1390,15 @@ export const MobileApp: React.FC = () => {
           className="flex min-w-0 flex-1 flex-col items-center text-center"
         >
           <span className="max-w-full truncate text-[13.5px] font-semibold text-foreground">
-            {headerThreadTitle}
+            {(activeThread?.forkedFromId || activeThreadSummary?.forkedFromId) && "分支 · "}{headerThreadTitle}
           </span>
           <span className="flex items-center gap-1.5 text-[11px] text-subtle">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                activeProfile?.agentKind === "agy" ? "bg-accent" : "bg-codex"
-              }`}
-            />
+            {activeProfile && (
+              <AgentIcon
+                kind={activeProfile.agentKind}
+                className={`size-3.5 shrink-0 ${activeProfile.agentKind === "agy" ? "text-accent" : "text-codex"}`}
+              />
+            )}
             <span className="truncate">
               {activeProfile
                 ? `${activeProfile.agentKind === "agy" ? "AGY" : "Codex"} · ${activeProfile.name}`
@@ -1370,34 +1459,39 @@ export const MobileApp: React.FC = () => {
       )}
 
       {/* 核心富排版对话阅读流 */}
-      <MobileChatStream
-        turns={currentTurns}
-        streamingDelta={streamingDelta}
-        agentKind={activeProfile?.agentKind ?? "codex"}
-        threadId={activeThreadId}
-        loadingThread={loadingThread}
-        loadingMoreTurns={loadingMoreTurns}
-        hasMoreTurns={Boolean(threadPagination?.hasMore)}
-        hiddenTurnCount={
-          threadPagination
-            ? Math.max(0, threadPagination.totalTurns - threadPagination.returnedTurns)
-            : 0
-        }
-        onLoadMoreTurns={handleLoadMoreTurns}
-        onOpenDiffSheet={(raw) => void handleOpenDiffSheet(raw)}
-        onOpenFile={(p) => void handleOpenFile(p)}
-        onQuoteTurn={handleQuoteTurn}
-        onSideAskTurn={handleSideAskTurn}
-        onOpenDrawer={() => setDrawerOpen(true)}
-        onNewThread={() => void handleNewThread(null)}
-        isConnected={isConnected}
-      />
+      {!isNewChat && (
+        <MobileChatStream
+          turns={currentTurns}
+          streamingDelta={streamingDelta}
+          agentKind={activeProfile?.agentKind ?? "codex"}
+          threadId={activeThreadId}
+          loadingThread={loadingThread}
+          loadingMoreTurns={loadingMoreTurns}
+          hasMoreTurns={Boolean(threadPagination?.hasMore)}
+          hiddenTurnCount={
+            threadPagination
+              ? Math.max(0, threadPagination.totalTurns - threadPagination.returnedTurns)
+              : 0
+          }
+          onLoadMoreTurns={handleLoadMoreTurns}
+          onOpenDiffSheet={(raw) => void handleOpenDiffSheet(raw)}
+          onOpenFile={(p) => void handleOpenFile(p)}
+          onQuoteTurn={handleQuoteTurn}
+          onSideAskTurn={handleSideAskTurn}
+          onForkTurn={
+            isConnected && !sending && activeSnap?.capabilities?.supportsThreadFork
+              ? handleForkTurn
+              : undefined
+          }
+        />
+      )}
 
-      {/* 底部划词停靠动作条 + 悬浮胶囊输入框（严格适配 iOS Safe Area + IME 防误发） */}
+      {/* 同一个输入框从欢迎页过渡到会话底部，保留输入法状态 */}
       <div
-        className="shrink-0 bg-background px-3 pt-1.5"
+        className={`shrink-0 bg-background pt-1.5 ${isNewChat ? "my-auto px-4" : "px-3"}`}
         style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 10px)" }}
       >
+        {isNewChat && <NewChatGreeting />}
         {/* 划词停靠操作条：固定于主输入框正上方，避免与 iOS 系统原生选区菜单遮挡重叠 */}
         {pendingSelection && (
           <div className="mx-auto mb-2 max-w-2xl rounded-2xl border border-border-strong bg-surface px-3 py-2 shadow-sm">
@@ -1439,7 +1533,7 @@ export const MobileApp: React.FC = () => {
           </div>
         )}
 
-        <div className="mx-auto max-w-2xl rounded-2xl border border-border-strong bg-surface p-2 shadow-sm">
+        <div className="fc-composer-card mx-auto max-w-2xl rounded-[18px] border border-border-strong/75 bg-surface p-2">
           {/* 主输入框多条引用芯片 */}
           {mainQuotes.length > 0 && (
             <div className="mb-1.5 space-y-1.5 px-1 pt-0.5">
@@ -1497,12 +1591,7 @@ export const MobileApp: React.FC = () => {
             onCompositionEnd={() => {
               isComposingRef.current = false;
             }}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              const el = e.target;
-              el.style.height = "auto";
-              el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
-            }}
+            onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !isComposingRef.current && e.keyCode !== 229) {
                 // 桌面测试或外接键盘 Enter 发送；移动端虚拟键盘同样可用
@@ -1517,18 +1606,18 @@ export const MobileApp: React.FC = () => {
                   ? "针对上述引用继续提问…"
                   : activeTurnId
                     ? "任务执行中，输入内容可直接追加指令…"
-                    : "给 Agent 下达任务…"
+                    : isNewChat ? "有什么可以帮你？" : "给 Agent 下达任务…"
             }
-            className="w-full resize-none bg-transparent px-2 py-1 text-[15px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-50"
+            className={`w-full resize-none bg-transparent px-2 py-1 text-[16px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-50 ${isNewChat ? "min-h-12" : ""}`}
           />
 
           <div className="mt-1 flex items-center justify-between px-1">
             <button
               type="button"
               onClick={() => setStatusSheetOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-surface-elevated/80 px-2.5 py-1 text-[11px] font-medium text-muted active:bg-surface-hover"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-muted active:bg-surface-hover"
             >
-              <Gauge className="h-3 w-3 text-accent" />
+              <Gauge className="size-4 text-muted" />
               <span>{activeProfile?.agentKind === "agy" ? "AGY" : "Codex"}</span>
               {remainingPct !== null && (
                 <span className="font-mono text-foreground">5h 剩 {remainingPct}%</span>
@@ -1558,6 +1647,11 @@ export const MobileApp: React.FC = () => {
             </div>
           </div>
         </div>
+        {isNewChat && (
+          <div className="mx-auto mt-2 flex max-w-2xl items-center px-2 pb-8 text-[13px] text-muted">
+            {!isConnected ? "从左上角菜单连接工作环境" : projectPath && <ProjectLabel cwd={projectPath} />}
+          </div>
+        )}
       </div>
 
       {/* 左侧滑出抽屉：项目与环境会话管理 */}
@@ -1581,6 +1675,9 @@ export const MobileApp: React.FC = () => {
         wsConnected={wsConnected}
         onToggleTheme={() => setIsDark((v) => !v)}
         onSelectEnv={(envId) => {
+          openThreadSeqRef.current++;
+          setLoadingThread(false);
+          setLoadingMoreTurns(false);
           setActiveEnvId(envId);
           setActiveThreadId(null);
           setActiveThread(null);

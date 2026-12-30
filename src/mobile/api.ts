@@ -581,16 +581,17 @@ export class CompanionApiClient {
   async forkThread(
     envId: string,
     threadId: string,
-    cwd?: string | null
-  ): Promise<ThreadSummary | null> {
-    const res = await this.request<{ thread?: ThreadSummary }>(
+    cwd?: string | null,
+    lastTurnId?: string
+  ): Promise<(ThreadSummary & { mobilePagination?: MobileThreadPagination }) | null> {
+    const res = await this.request<{ thread?: ThreadSummary; mobilePagination?: MobileThreadPagination }>(
       `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/fork`,
       {
         method: "POST",
-        bodyObj: { cwd: cwd || undefined },
+        bodyObj: { cwd: cwd || undefined, lastTurnId },
       }
     );
-    return res.thread ?? null;
+    return res.thread ? { ...res.thread, mobilePagination: res.mobilePagination } : null;
   }
 
   async sendTurn(

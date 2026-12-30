@@ -223,6 +223,7 @@ interface AppStoreState {
   clearToast: () => void;
   clearWriterLockConflict: () => void;
   forkLockedThreadAndSend: () => Promise<void>;
+  forkFromTurn: (envId: string, threadId: string, turnId: string) => Promise<void>;
 
   // 环境管理
   refreshEnvProfiles: () => Promise<void>;
@@ -562,6 +563,72 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     showToast: (type, text) => set({ toastMessage: { type, text } }),
     clearToast: () => set({ toastMessage: null }),
     clearWriterLockConflict: () => set({ writerLockConflict: null }),
+
+    forkFromTurn: async (envId, threadId, turnId) => {
+      const env = get().envStates[envId];
+      const profile = get().envProfiles.find((p) => p.id === envId);
+      if (!profile || env?.connectionState !== "connected" || env.activeThreadId !== threadId ||
+          get().activeEnvId !== envId) return;
+      const turns = env.turnsByThread[threadId] ?? [];
+      const target = turns.find((t) => t.id === turnId);
+      const isAgy = profile.agentKind === "agy";
+      if (!target || target.status !== "completed" || target.error ||
+          (isAgy && (target !== turns.at(-1) || !env.capabilities?.supportsThreadFork))) return;
+      const source = env.threads.find((t) => t.id === threadId);
+      const settings = get().getThreadSettings(envId, threadId);
+      try {
+        const { thread } = await codexService.forkThread({
+          envId,
+          threadId,
+          lastTurnId: isAgy ? undefined : turnId,
+          cwd: source?.cwd || profile.defaultCwd,
+          model: settings.model,
+          serviceTier: settings.serviceTier,
+        });
+        if (!thread?.id || thread.id === threadId) throw new Error("未返回独立的新会话");
+        if (!isAgy && thread.turns?.at(-1)?.id !== turnId) throw new Error("分支截止轮次不匹配");
+
+        const branch = {
+          ...thread,
+          forkedFromId: threadId,
+          preview: thread.preview || source?.preview || source?.name || "会话分支",
+        };
+        // 新会话只沿用模型选择，权限与沙箱保持新会话默认值。
+        const nextSettings = {
+          ...get().threadSettingsByKey,
+          [`${envId}:${thread.id}`]: {
+            ...settings, approvalPolicy: "default" as const, sandboxMode: "default" as const,
+          },
+        };
+        const cur = get().envStates[envId];
+        if (!cur) return;
+        set((s) => ({
+          threadSettingsByKey: nextSettings,
+          envStates: {
+            ...s.envStates,
+            [envId]: {
+              ...cur,
+              threads: [branch, ...cur.threads.filter((t) => t.id !== thread.id)],
+              turnsByThread: thread.turns
+                ? { ...cur.turnsByThread, [thread.id]: thread.turns }
+                : cur.turnsByThread,
+            },
+          },
+        }));
+        if (isTauriRuntime()) {
+          void codexService.setPreference("thread_settings_v1", JSON.stringify(nextSettings));
+        }
+        // 分支请求期间用户可能已经切到另一个项目或环境。
+        if (get().activeEnvId !== envId || cur.activeThreadId !== threadId) return;
+        await get().selectThread(envId, thread.id);
+        const current = get().envStates[envId];
+        if (get().activeEnvId === envId && current?.activeThreadId === thread.id && current.turnsByThread[thread.id]) {
+          get().showToast("success", "已分支到新聊天");
+        }
+      } catch (err) {
+        get().showToast("error", `创建分支失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
 
     forkLockedThreadAndSend: async () => {
       const conflict = get().writerLockConflict;

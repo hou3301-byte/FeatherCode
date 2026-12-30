@@ -1,3 +1,5 @@
+import { useThreadDraft } from "@/hooks/useThreadDraft";
+import { AgentIcon } from "@/components/AgentIcon";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -10,8 +12,6 @@ import {
   PanelLeft,
   PanelRight,
   RefreshCw,
-  Sparkles,
-  Terminal,
   X,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
@@ -129,6 +129,7 @@ export const App: React.FC = () => {
     [activeEnvState?.turnsByThread, activeThreadId]
   );
 
+  const isNewChat = activeEnvState?.connectionState === "connected" && activeTurns.length === 0;
   const effectiveCwd =
     activeThreadSummary?.cwd ??
     (activeEnvId ? selectedProjectPathByEnv[activeEnvId] : null) ??
@@ -141,9 +142,10 @@ export const App: React.FC = () => {
       : null;
 
   const [reviewDiffOverride, setReviewDiffOverride] = useState<string | null>(null);
-  const [mainQuotedSnippets, setMainQuotedSnippets] = useState<
+  const draftKey = JSON.stringify([activeEnvId, activeThreadId]);
+  const [mainQuotedSnippets, setMainQuotedSnippets] = useThreadDraft<
     Array<{ id: number; text: string; source?: string; turnId?: string }>
-  >([]);
+  >(draftKey, []);
   const contentWidth: ContentWidthMode = preferences.contentWidth ?? "comfortable";
 
   useEffect(() => {
@@ -271,7 +273,7 @@ export const App: React.FC = () => {
     dragState.current = {
       side,
       startX: e.clientX,
-      startW: side === "left" ? preferences.leftSidebarWidth : preferences.rightSidebarWidth,
+      startW: e.currentTarget.parentElement!.getBoundingClientRect().width,
     };
     const onMove = (ev: MouseEvent) => {
       if (!dragState.current) return;
@@ -293,14 +295,15 @@ export const App: React.FC = () => {
     window.addEventListener("mouseup", onUp);
   };
 
+  const [newChatDraft, setNewChatDraft] = useThreadDraft<string>(draftKey, "");
   const currentDraft =
     activeEnvId && activeThreadId
       ? (threadMetaByEnv[activeEnvId]?.[activeThreadId]?.draft ?? "")
-      : "";
+      : newChatDraft;
 
   const threadTitle = activeThreadSummary
-    ? deriveThreadTitle(activeThreadSummary.name, activeThreadSummary.preview)
-    : "FeatherCode";
+    ? (activeThreadSummary.forkedFromId ? "分支 · " : "") + deriveThreadTitle(activeThreadSummary.name, activeThreadSummary.preview)
+    : "新会话";
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
@@ -319,7 +322,7 @@ export const App: React.FC = () => {
       {preferences.leftSidebarOpen && (
         <div
           style={{ width: `min(${preferences.leftSidebarWidth}px, 30vw)` }}
-          className="relative h-full shrink-0"
+          className="relative h-full min-w-[210px]"
         >
           <LeftSidebar
             profiles={envProfiles}
@@ -373,11 +376,11 @@ export const App: React.FC = () => {
       )}
 
       {/* 中间主工作区 */}
-      <main className="flex min-w-0 flex-1 flex-col bg-background">
-        {/* 顶部轻盈融合标题栏（无硬边框隔断，自然融于暖纸画布） */}
+      <main className={`flex min-w-[352px] flex-1 flex-col bg-background ${isNewChat ? "overflow-y-auto" : ""}`}>
+        {/* 顶部标题栏 */}
         <header
           data-tauri-drag-region
-          className={`flex h-12 shrink-0 items-center justify-between gap-2 bg-background/90 pr-4 ${
+          className={`@container flex h-12 shrink-0 items-center justify-between gap-2 bg-background/90 pr-4 ${
             preferences.leftSidebarOpen ? "pl-3.5" : "pl-6"
           }`}
         >
@@ -393,8 +396,8 @@ export const App: React.FC = () => {
               <PanelLeft className="h-4 w-4" />
             </button>
 
-            {/* 当前 Agent 身份胶囊（收起左侧栏时也能一眼确认引擎与所在主机） */}
-            {activeProfile && (
+            {/* 项目栏收起时在标题栏保留当前环境入口 */}
+            {!preferences.leftSidebarOpen && activeProfile && (
               <button
                 type="button"
                 onClick={() => store.setSettingsOpen(true)}
@@ -405,11 +408,7 @@ export const App: React.FC = () => {
                     : "bg-codex-subtle text-codex"
                 }`}
               >
-                {activeProfile.agentKind === "agy" ? (
-                  <Sparkles className="h-3 w-3 shrink-0" />
-                ) : (
-                  <Terminal className="h-3 w-3 shrink-0" />
-                )}
+                <AgentIcon kind={activeProfile.agentKind} className="size-4 shrink-0" />
                 <span>{activeProfile.agentKind === "agy" ? "AGY" : "Codex"}</span>
                 <span className="opacity-55">·</span>
                 <span className="max-w-[110px] truncate font-mono text-[10.5px] font-medium">
@@ -420,10 +419,10 @@ export const App: React.FC = () => {
               </button>
             )}
 
-            <h1 className="truncate text-[13px] font-medium text-foreground">{threadTitle}</h1>
-            {effectiveCwd && (
+            <h1 className="truncate text-[14px] font-semibold text-foreground" title={threadTitle}>{threadTitle}</h1>
+            {!isNewChat && effectiveCwd && (
               <span
-                className="hidden max-w-[220px] truncate rounded-full bg-surface-elevated px-2.5 py-0.5 font-mono text-[11px] text-muted md:inline"
+                className="hidden max-w-[160px] truncate border-l border-border-strong pl-3 text-[12px] text-muted @[720px]:inline"
                 title={effectiveCwd}
               >
                 {effectiveCwd.split("/").filter(Boolean).pop()}
@@ -433,19 +432,19 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => store.setRightPanelTab("git", true)}
-                className="hidden items-center gap-1 rounded-full bg-surface-elevated/80 px-2.5 py-0.5 font-mono text-[11px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground sm:inline-flex"
+                className="hidden min-w-0 max-w-40 items-center gap-1 rounded-lg px-1.5 py-1 text-[12px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground @[620px]:inline-flex"
               >
                 <GitBranch className="h-3 w-3" />
-                <span>{gitSnapshot.branch}</span>
+                <span className="truncate" title={gitSnapshot.branch}>{gitSnapshot.branch}</span>
               </button>
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-0.5 @[580px]:gap-1.5">
             <button
               type="button"
               onClick={cycleContentWidth}
-              className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-surface-elevated/70 px-2.5 py-1 text-[11px] font-medium text-muted transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
               title={`当前阅读宽度：${contentWidthLabel}（点击切换 舒适 / 宽屏 / 全宽）`}
             >
               {contentWidth === "full" ? (
@@ -453,7 +452,7 @@ export const App: React.FC = () => {
               ) : (
                 <Maximize2 className="h-3 w-3" />
               )}
-              <span>{contentWidthLabel}</span>
+              <span className="hidden @[580px]:inline">{contentWidthLabel}</span>
             </button>
             <UsagePopover
               account={activeEnvState?.account ?? null}
@@ -548,7 +547,12 @@ export const App: React.FC = () => {
               : `${effectiveCwd.replace(/\/$/, "")}/${target}`;
             void store.openFilePreview(activeEnvId, effectiveCwd, full);
           }}
-          onQuickPrompt={(prompt) => void store.sendUserMessage({ text: prompt })}
+          onForkTurn={
+            activeEnvId && activeThreadId && activeEnvState?.connectionState === "connected" &&
+            (activeProfile?.agentKind !== "agy" || activeEnvState.capabilities?.supportsThreadFork)
+              ? (turnId) => store.forkFromTurn(activeEnvId, activeThreadId, turnId)
+              : undefined
+          }
           onSyncThread={
             activeEnvId && activeThreadId
               ? () => void store.syncThreadState(activeEnvId, activeThreadId)
@@ -593,8 +597,9 @@ export const App: React.FC = () => {
             </div>
           )}
 
-        {/* 底部消息输入框 */}
         <ChatComposer
+          centered={isNewChat}
+          draftKey={draftKey}
           envId={activeEnvId}
           profile={activeProfile}
           cwd={effectiveCwd}
@@ -616,6 +621,8 @@ export const App: React.FC = () => {
           onDraftChange={(val) => {
             if (activeEnvId && activeThreadId) {
               void store.saveThreadDraft(activeEnvId, activeThreadId, val);
+            } else {
+              setNewChatDraft(val);
             }
           }}
           onSettingsChange={(patch) => {
@@ -641,7 +648,7 @@ export const App: React.FC = () => {
       {preferences.rightSidebarOpen && (
         <div
           style={{ width: `min(${preferences.rightSidebarWidth}px, 42vw)` }}
-          className="relative h-full shrink-0"
+          className="relative h-full min-w-[320px]"
         >
           <div
             onMouseDown={(e) => startResize("right", e)}

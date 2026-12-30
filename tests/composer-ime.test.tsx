@@ -36,6 +36,21 @@ describe("消息输入框中文 IME 防误发与斜杠命令测试", () => {
     onSlashAction: vi.fn(),
   };
 
+  it("新会话展示欢迎语和项目，进入对话时保留输入框及焦点", () => {
+    const view = render(<ChatComposer {...baseProps} centered />);
+    expect(screen.getByText("今天想做点什么？")).toBeVisible();
+    expect(screen.getByTitle(baseProps.cwd)).toHaveTextContent("demo");
+    expect(screen.queryByText(/概览当前项目|检查当前 Git|帮我分析一个报错/)).toBeNull();
+    const input = screen.getByPlaceholderText("有什么可以帮你？");
+    input.focus();
+    fireEvent.change(input, { target: { value: "草稿" } });
+    view.rerender(<ChatComposer {...baseProps} centered={false} />);
+    expect(screen.queryByText("今天想做点什么？")).toBeNull();
+    expect(screen.getByPlaceholderText(/下达任务/)).toBe(input);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("草稿");
+  });
+
   it("中文输入法组合态（compositionStart）按 Enter 严禁触发发送", () => {
     const onSend = vi.fn().mockResolvedValue(undefined);
     render(<ChatComposer {...baseProps} onSend={onSend} />);

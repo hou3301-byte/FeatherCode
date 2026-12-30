@@ -42,6 +42,8 @@ pub struct ServerCapabilities {
     pub supports_rate_limits: bool,
     pub supports_models: bool,
     pub supports_threads: bool,
+    #[serde(default)]
+    pub supports_thread_fork: bool,
     pub supports_mcp: bool,
     pub supports_skills: bool,
     pub supports_fs: bool,
@@ -61,6 +63,7 @@ impl Default for ServerCapabilities {
             supports_rate_limits: true,
             supports_models: true,
             supports_threads: true,
+            supports_thread_fork: true,
             supports_mcp: true,
             supports_skills: true,
             supports_fs: true,

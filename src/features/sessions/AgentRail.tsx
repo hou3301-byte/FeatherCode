@@ -1,5 +1,6 @@
+import { AgentIcon } from "@/components/AgentIcon";
 import React from "react";
-import { Command, Plus, Settings, Sparkles, Terminal } from "lucide-react";
+import { Command, Plus, Settings } from "lucide-react";
 import type { EnvRuntimeState } from "@/stores/eventReducer";
 import type { EnvProfile, ThreadLocalMeta } from "@/types/codex";
 
@@ -80,24 +81,16 @@ export const AgentRail: React.FC<AgentRailProps> = ({
 
           return (
             <div key={p.id} className="relative flex w-full items-center justify-center">
-              {/* 选中左侧 3px 引擎色指示条 */}
-              {isActive && (
-                <span
-                  className={`absolute top-2 bottom-2 left-0 w-[3px] rounded-r-full ${
-                    isAgy ? "bg-accent" : "bg-codex"
-                  }`}
-                />
-              )}
-
               <button
                 type="button"
+                aria-pressed={isActive}
                 onClick={() => onSwitchEnv(p.id)}
                 title={`${engineLabel} · ${p.name}（${statusDesc}）${shortcutHint}`}
                 className={`group relative flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl transition-all ${
                   isActive
                     ? isAgy
-                      ? "bg-surface text-accent shadow-xs ring-1 ring-accent/40"
-                      : "bg-surface text-codex shadow-xs ring-1 ring-codex/40"
+                      ? "bg-accent-subtle text-accent"
+                      : "bg-codex-subtle text-codex"
                     : "text-muted hover:bg-surface/75 hover:text-foreground"
                 } ${isRunning ? "ring-1 ring-accent/60" : ""}`}
               >
@@ -110,22 +103,13 @@ export const AgentRail: React.FC<AgentRailProps> = ({
                   />
                 )}
 
-                {isAgy ? (
-                  <Sparkles
-                    className={`h-[17px] w-[17px] shrink-0 ${
-                      isActive ? "text-accent" : "text-accent/75 group-hover:text-accent"
-                    }`}
-                  />
-                ) : (
-                  <Terminal
-                    className={`h-[17px] w-[17px] shrink-0 ${
-                      isActive ? "text-codex" : "text-codex/75 group-hover:text-codex"
-                    }`}
-                  />
-                )}
+                <AgentIcon
+                  kind={p.agentKind}
+                  className={`size-[21px] shrink-0 ${isAgy ? "text-accent" : "text-codex"}`}
+                />
 
                 <span
-                  className={`max-w-[38px] truncate font-mono text-[9px] leading-none font-medium tracking-tight ${
+                  className={`max-w-[38px] truncate text-[10.5px] leading-none font-medium tracking-tight ${
                     isActive ? "text-foreground" : "text-subtle group-hover:text-muted"
                   }`}
                 >
@@ -167,7 +151,7 @@ export const AgentRail: React.FC<AgentRailProps> = ({
           type="button"
           onClick={onOpenSettings}
           title="添加或管理 Agent 与 SSH 环境"
-          className="mt-1 flex h-9 w-9 items-center justify-center rounded-xl border border-dashed border-border-strong/80 text-subtle transition-colors hover:border-accent/60 hover:bg-surface hover:text-foreground"
+          className="mt-1 flex h-9 w-9 items-center justify-center rounded-lg text-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
         >
           <Plus className="h-4 w-4" />
         </button>

@@ -384,6 +384,9 @@ impl EnvironmentManager {
                     supports_rate_limits: true,
                     supports_models: true,
                     supports_threads: true,
+                    supports_thread_fork: init_res
+                        .pointer("/agentCapabilities/sessionCapabilities/fork")
+                        .is_some_and(Value::is_object),
                     supports_mcp: true,
                     supports_skills: false,
                     supports_fs: true,
@@ -869,6 +872,74 @@ impl EnvironmentManager {
             25,
         )
         .await
+    }
+
+    /// 桌面和伴侣共用。Codex 可从已完成的指定轮次分支，AGY 只支持当前完整会话。
+    pub async fn fork_thread_unified(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+        last_turn_id: Option<&str>,
+        mut params: serde_json::Map<String, Value>,
+    ) -> Result<Value, String> {
+        if thread_id.trim().is_empty() || last_turn_id.is_some_and(|id| id.trim().is_empty()) {
+            return Err("分支缺少有效的会话或轮次 ID".into());
+        }
+        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+            if last_turn_id.is_some() {
+                return Err("AGY 仅支持从最新会话状态分支".into());
+            }
+            let rt = self.get_runtime(env_id).await?;
+            let (session, cwd) = {
+                let guard = rt.lock().await;
+                if !guard.capabilities.supports_thread_fork {
+                    return Err("当前 AGY 版本不支持会话分支".into());
+                }
+                if guard.agy_active_turns.contains_key(thread_id) {
+                    return Err("请等待 AGY 当前任务结束后再分支".into());
+                }
+                let cwd = params.get("cwd").and_then(Value::as_str).map(str::to_owned)
+                    .or_else(|| guard.agy_session_cwds.get(thread_id).cloned())
+                    .or_else(|| guard.profile.default_cwd.clone())
+                    .unwrap_or_else(|| "/".into());
+                (guard.session.clone(), cwd)
+            };
+            let res = session
+                .request(
+                    "session/fork",
+                    Some(json!({ "sessionId": thread_id, "cwd": cwd, "mcpServers": [] })),
+                    25,
+                )
+                .await
+                .map_err(|e| format!("AGY 分支失败：{}", e.message))?;
+            let id = res.get("sessionId").and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && *id != thread_id)
+                .ok_or("AGY 未返回独立的分支会话 ID")?;
+            rt.lock().await.agy_session_cwds.insert(id.to_owned(), cwd.clone());
+            // 通过正常的 session/load 读取新会话，避免把原会话缓存当作分支历史。
+            let now = chrono::Utc::now().timestamp();
+            return Ok(json!({ "thread": {
+                "id": id, "forkedFromId": thread_id, "cwd": cwd, "name": null, "preview": "",
+                "model": null, "reasoningEffort": null, "createdAt": now, "updatedAt": now,
+                "status": { "type": "idle" }
+            }}));
+        }
+
+        params.insert("threadId".into(), json!(thread_id));
+        if let Some(id) = last_turn_id {
+            params.insert("lastTurnId".into(), json!(id));
+        }
+        let mut result = self.rpc_call(env_id, "thread/fork", Some(Value::Object(params)), 25).await?;
+        if let Some(expected) = last_turn_id {
+            let id = result.pointer("/thread/id").and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && *id != thread_id)
+                .ok_or("Codex 未返回独立的分支会话 ID")?;
+            if result.pointer("/thread/turns").and_then(Value::as_array).is_none_or(Vec::is_empty) {
+                result = self.read_thread_unified(env_id, id, true).await?;
+            }
+            verify_fork_boundary(&result, expected)?;
+        }
+        Ok(result)
     }
 
     pub async fn start_thread_unified(
@@ -1463,9 +1534,30 @@ pub fn sanitize_account_payload(mut val: Value) -> Value {
     val
 }
 
+// 旧版服务端可能忽略 lastTurnId，不能把整段历史误当作指定轮次的分支。
+fn verify_fork_boundary(result: &Value, expected: &str) -> Result<(), String> {
+    let last_id = result.pointer("/thread/turns")
+        .and_then(Value::as_array)
+        .and_then(|turns| turns.last())
+        .and_then(|turn| turn.get("id"))
+        .and_then(Value::as_str);
+    if last_id != Some(expected) {
+        return Err("无法确认分支截止轮次，已保留原会话。请检查当前环境的 Codex 版本".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fork_requires_the_selected_turn_at_the_end() {
+        let response = json!({"thread":{"turns":[{"id":"first"},{"id":"last"}]}});
+        assert!(verify_fork_boundary(&response, "last").is_ok());
+        assert!(verify_fork_boundary(&response, "first").is_err());
+        assert!(verify_fork_boundary(&json!({"thread":{"turns":[]}}), "first").is_err());
+    }
 
     #[test]
     fn test_sanitize_account_payload_masks_email_and_strips_tokens() {

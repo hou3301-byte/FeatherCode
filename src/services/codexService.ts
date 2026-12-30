@@ -12,6 +12,7 @@ import type {
   GitWorkspaceSnapshot,
   SshHostEntry,
   ThreadLocalMeta,
+  ThreadSummary,
   WorkspaceProject,
 } from "@/types/codex";
 
@@ -84,7 +85,8 @@ export const codexService = {
     sandbox?: string | null;
   }) => invoke<{ thread?: unknown }>("resume_thread", { input }),
 
-  forkThread: (input: {
+  forkThread: ({ lastTurnId, ...input }: {
+    lastTurnId?: string;
     envId: string;
     threadId: string;
     cwd?: string | null;
@@ -92,7 +94,7 @@ export const codexService = {
     serviceTier?: string | null;
     approvalPolicy?: unknown;
     sandbox?: string | null;
-  }) => invoke<{ thread?: unknown }>("fork_thread", { input }),
+  }) => invoke<{ thread?: ThreadSummary }>("fork_thread", { input, lastTurnId: lastTurnId ?? null }),
 
   renameThread: (envId: string, threadId: string, name: string) =>
     invoke<unknown>("rename_thread", { envId, threadId, name }),

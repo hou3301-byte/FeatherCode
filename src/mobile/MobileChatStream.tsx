@@ -1,3 +1,5 @@
+import { ForkChatButton } from "@/features/chat/ForkChatButton";
+import { AgentIcon } from "@/components/AgentIcon";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -11,13 +13,12 @@ import {
   Loader2,
   MessageSquarePlus,
   Quote,
-  Sparkles,
-  Terminal,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { extractTurnPromptAnchors, PromptJumpRail } from "@/components/PromptJumpRail";
 import { ThoughtBlock, ToolActivityBlock } from "@/features/tools/ToolActivityBlock";
-import { buildTurnTimelineSegments } from "@/features/tools/toolAggregator";
+import { TurnProcessBlock } from "@/features/tools/TurnProcessBlock";
+import { buildDisplayTimeline } from "@/features/tools/toolAggregator";
 import type { AgentKind, ThreadItem, TurnPlanStep, TurnRecord } from "@/types/codex";
 
 interface MobileChatStreamProps {
@@ -33,10 +34,8 @@ interface MobileChatStreamProps {
   onOpenDiffSheet: (turnDiff?: string) => void;
   onOpenFile: (path: string) => void;
   onQuoteTurn?: (turnId: string, answerText: string) => void;
+  onForkTurn?: (turnId: string) => Promise<void>;
   onSideAskTurn?: (turnId: string, answerText: string) => void;
-  onOpenDrawer: () => void;
-  onNewThread: () => void;
-  isConnected: boolean;
 }
 
 function summarizeTurnDiff(turn: TurnRecord): { files: number; add: number; del: number; raw: string } {
@@ -87,7 +86,7 @@ const MobileStepsCard: React.FC<{ steps: TurnPlanStep[] }> = ({ steps }) => {
             <Loader2 className="h-4 w-4 animate-spin text-accent" />
           )}
           <span>
-            {doneCount}/{steps.length} steps
+            已完成 {doneCount}/{steps.length} 步
           </span>
         </span>
         {expanded ? (
@@ -142,7 +141,7 @@ const MobileUserBubble: React.FC<{ item: ThreadItem }> = ({ item }) => {
 
   return (
     <div className="flex justify-end">
-      <div className="max-w-[88%] rounded-2xl rounded-br-md border border-border/70 bg-user-bubble px-3.5 py-2.5 text-[14.5px] leading-relaxed text-foreground">
+      <div className="max-w-[88%] rounded-2xl bg-user-bubble px-3.5 py-2.5 text-[14.5px] leading-relaxed text-foreground">
         <div className="whitespace-pre-wrap break-words">{shown}</div>
         {(isLong || text.length > 30) && (
           <div className="mt-1.5 flex items-center justify-end gap-3 text-[11px] text-subtle">
@@ -180,22 +179,21 @@ const MobileTurnBlock: React.FC<{
   onOpenDiffSheet: (turnDiff?: string) => void;
   onOpenFile: (path: string) => void;
   onQuoteTurn?: (turnId: string, answerText: string) => void;
+  onForkTurn?: (turnId: string) => Promise<void>;
   onSideAskTurn?: (turnId: string, answerText: string) => void;
-}> = React.memo(({ turn, agentKind, onOpenDiffSheet, onOpenFile, onQuoteTurn, onSideAskTurn }) => {
+}> = React.memo(({ turn, agentKind, onOpenDiffSheet, onOpenFile, onQuoteTurn, onSideAskTurn, onForkTurn }) => {
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const isRunning = turn.status === "inProgress";
   const segments = useMemo(
-    () => buildTurnTimelineSegments(turn.id, turn.items ?? []),
-    [turn.id, turn.items]
+    () => buildDisplayTimeline(turn, agentKind),
+    [turn, agentKind]
   );
   const diffMeta = useMemo(() => summarizeTurnDiff(turn), [turn]);
 
-  const finalAnswerText = useMemo(() => {
-    const agentMsgs = (turn.items ?? []).filter(
-      (it) => it.type === "agentMessage" && typeof it.text === "string" && it.text.trim()
-    );
-    return agentMsgs.map((m) => m.text ?? "").join("\n\n");
-  }, [turn.items]);
+  const finalAnswerText = segments
+    .flatMap((seg) => seg.kind === "agentMessage" && seg.item.text?.trim() && seg.item.phase !== "commentary"
+      ? [seg.item.text] : [])
+    .join("\n\n");
 
   const durationSec =
     typeof turn.durationMs === "number" && turn.durationMs > 0
@@ -204,13 +202,16 @@ const MobileTurnBlock: React.FC<{
 
   return (
     <div className="min-w-0 max-w-full space-y-2.5 overflow-x-hidden">
-      {turn.plan && turn.plan.steps.length > 0 && <MobileStepsCard steps={turn.plan.steps} />}
+      {turn.plan && turn.plan.steps.length > 0 && <MobileStepsCard key={turn.status} steps={turn.plan.steps} />}
 
       {segments.map((seg, idx) => {
         if (seg.kind === "userMessage") {
           return <MobileUserBubble key={seg.item.id || idx} item={seg.item} />;
         }
 
+        if (seg.kind === "process") {
+          return <TurnProcessBlock key={seg.id} process={seg} onOpenFile={onOpenFile} />;
+        }
         if (seg.kind === "thought") {
           return (
             <ThoughtBlock
@@ -252,15 +253,7 @@ const MobileTurnBlock: React.FC<{
 
           return (
             <div key={seg.item.id || idx} className="space-y-1.5 pt-1">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-subtle">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    agentKind === "agy" ? "bg-accent" : "bg-codex"
-                  }`}
-                />
-                <span>{agentKind === "agy" ? "AGY 答复" : "Codex 答复"}</span>
-              </div>
-              <div className="min-w-0 overflow-x-hidden text-[15px] leading-[1.72] text-foreground">
+              <div className="fc-mobile-answer min-w-0 overflow-x-hidden text-[15px] leading-[1.72] text-foreground">
                 <MarkdownRenderer
                   content={seg.item.text}
                   isStreaming={isRunning}
@@ -278,7 +271,7 @@ const MobileTurnBlock: React.FC<{
       {!isRunning && (finalAnswerText || diffMeta.files > 0) && (
         <div className="space-y-2 pt-1">
           {finalAnswerText && (
-            <div className="flex items-center gap-3 text-[11.5px] text-subtle">
+            <div className="flex flex-wrap items-center gap-x-1 text-[12px] text-muted">
               <button
                 type="button"
                 onClick={() => {
@@ -286,20 +279,20 @@ const MobileTurnBlock: React.FC<{
                   setCopiedAnswer(true);
                   setTimeout(() => setCopiedAnswer(false), 1600);
                 }}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-hover hover:text-foreground"
+                className="inline-flex min-h-9 items-center gap-1 rounded-md px-1.5 hover:bg-surface-hover hover:text-foreground"
               >
                 {copiedAnswer ? (
                   <Check className="h-3.5 w-3.5 text-success" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
-                {copiedAnswer ? "已复制" : "复制回复"}
+                {copiedAnswer ? "已复制" : "复制"}
               </button>
               {onQuoteTurn && (
                 <button
                   type="button"
                   onClick={() => onQuoteTurn(turn.id, finalAnswerText)}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-hover hover:text-foreground active:bg-surface-hover"
+                  className="inline-flex min-h-9 items-center gap-1 rounded-md px-1.5 hover:bg-surface-hover hover:text-foreground active:bg-surface-hover"
                 >
                   <Quote className="h-3.5 w-3.5" />
                   引用
@@ -309,13 +302,16 @@ const MobileTurnBlock: React.FC<{
                 <button
                   type="button"
                   onClick={() => onSideAskTurn(turn.id, finalAnswerText)}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-hover hover:text-foreground active:bg-surface-hover"
+                  className="inline-flex min-h-9 items-center gap-1 rounded-md px-1.5 hover:bg-surface-hover hover:text-foreground active:bg-surface-hover"
                 >
                   <MessageSquarePlus className="h-3.5 w-3.5" />
                   侧边追问
                 </button>
               )}
-              {durationSec && <span>耗时 {durationSec}</span>}
+              {onForkTurn && turn.status === "completed" && !turn.error && (
+                <ForkChatButton mobile onFork={() => onForkTurn(turn.id)} />
+              )}
+              {durationSec && <span className="ml-auto tabular-nums">{durationSec}</span>}
             </div>
           )}
 
@@ -357,9 +353,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   onOpenFile,
   onQuoteTurn,
   onSideAskTurn,
-  onOpenDrawer,
-  onNewThread,
-  isConnected,
+  onForkTurn,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
@@ -411,42 +405,6 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
 
-  if (!threadId) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-7 text-center">
-        <img
-          src="./assets/logo.png"
-          alt="FeatherCode"
-          className="mb-4 h-14 w-14 rounded-2xl shadow-sm ring-1 ring-border"
-        />
-        <h2 className="text-lg font-semibold tracking-tight text-foreground">
-          随时随地继续你的工程任务
-        </h2>
-        <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-muted">
-          点击左上角打开项目与会话列表，或直接开启一个新任务。支持实时流式阅读、步骤进度与权限审批。
-        </p>
-        <div className="mt-5 flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onOpenDrawer}
-            className="rounded-xl border border-border-strong bg-surface px-4 py-2 text-xs font-semibold text-foreground"
-          >
-            查看历史会话
-          </button>
-          {isConnected && (
-            <button
-              type="button"
-              onClick={onNewThread}
-              className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-fg"
-            >
-              + 新建会话
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="relative flex-1 min-h-0 min-w-0 max-w-full overflow-hidden">
       <div
@@ -486,15 +444,9 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
             </div>
           )}
 
-          {!loadingThread && turns.length === 0 && !streamingDelta && (
-            <div className="py-16 text-center text-xs text-subtle">
-              在下方输入任务指令开始对话…
-            </div>
-          )}
-
           {turns.map((turn) => (
             <div
-              key={turn.id}
+              key={`${threadId}:${turn.id}`}
               data-prompt-anchor={turn.id}
               data-turn-id={turn.id}
               className="min-w-0 max-w-full"
@@ -506,6 +458,11 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
                 onOpenFile={onOpenFile}
                 onQuoteTurn={onQuoteTurn}
                 onSideAskTurn={onSideAskTurn}
+                onForkTurn={
+                  agentKind === "agy" && (turn !== turns.at(-1) || hasRunningTurn)
+                    ? undefined
+                    : onForkTurn
+                }
               />
             </div>
           ))}
@@ -513,14 +470,10 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
           {streamingDelta && (
             <div className="space-y-1.5">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-subtle">
-                {agentKind === "agy" ? (
-                  <Sparkles className="h-3 w-3 text-accent" />
-                ) : (
-                  <Terminal className="h-3 w-3 text-codex" />
-                )}
+                <AgentIcon kind={agentKind} className={`size-4 shrink-0 ${agentKind === "agy" ? "text-accent" : "text-codex"}`} />
                 <span>{agentKind === "agy" ? "AGY 输出中…" : "Codex 输出中…"}</span>
               </div>
-              <div className="min-w-0 overflow-x-hidden text-[15px] leading-[1.72] text-foreground">
+              <div className="fc-mobile-answer min-w-0 overflow-x-hidden text-[15px] leading-[1.72] text-foreground">
                 <MarkdownRenderer
                   content={streamingDelta}
                   isStreaming

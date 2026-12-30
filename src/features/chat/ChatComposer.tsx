@@ -1,3 +1,4 @@
+import { useThreadDraft } from "@/hooks/useThreadDraft";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -13,6 +14,7 @@ import {
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { codexService, isTauriRuntime } from "@/services/codexService";
 import { zhCN } from "@/i18n/zhCN";
+import { NewChatGreeting, ProjectLabel } from "./NewChatGreeting";
 import { ModelConfigBar } from "@/features/models/ModelConfigBar";
 import type { QueuedMessage, ThreadRuntimeSettings } from "@/stores/useAppStore";
 import type { CodexModel, ContentWidthMode, EnvProfile, ThreadTokenUsage } from "@/types/codex";
@@ -38,6 +40,8 @@ interface ChatComposerProps {
   disabled: boolean;
   isRunning: boolean;
   draft: string;
+  draftKey?: string;
+  centered?: boolean;
   contentWidth?: ContentWidthMode;
   models: CodexModel[];
   settings: ThreadRuntimeSettings;
@@ -65,6 +69,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   disabled,
   isRunning,
   draft,
+  draftKey = "default",
+  centered = false,
   contentWidth = "comfortable",
   models,
   settings,
@@ -81,8 +87,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onSlashAction,
 }) => {
   const [text, setText] = useState(draft);
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const [history, setHistory] = useState<string[]>([]);
+  const [attachments, setAttachments] = useThreadDraft<ComposerAttachment[]>(draftKey, []);
+  const [history, setHistory] = useThreadDraft<string[]>(draftKey, []);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [isComposing, setIsComposing] = useState(false);
 
@@ -96,7 +102,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   useEffect(() => {
     setText(draft);
-  }, [draft]);
+  }, [draft, draftKey]);
+
+  useEffect(() => {
+    setHistoryIdx(-1);
+    setMentionQuery(null);
+    setMentionResults([]);
+    setSlashOpen(false);
+  }, [draftKey]);
 
   // 每次新增划词引用时自动聚焦输入框
   const latestQuoteId = quotedSnippets[quotedSnippets.length - 1]?.id ?? null;
@@ -338,6 +351,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100))
       : null;
 
+  const configBar = <ModelConfigBar models={models} settings={settings} onChange={onSettingsChange} />;
   const widthClass =
     contentWidth === "full"
       ? "max-w-none"
@@ -347,10 +361,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   return (
     <div
-      className={`mx-auto w-full ${widthClass} px-4 pb-5 pt-1`}
+      className={`mx-auto w-[calc(100%-3.5rem)] ${centered
+        ? "my-auto max-w-3xl shrink-0 pt-4 pb-12"
+        : `${widthClass} pb-6 pt-1`}`}
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
+      {centered && <NewChatGreeting />}
       {/* 排队消息列表 */}
       {queuedMessages.length > 0 && (
         <div className="mb-2.5 space-y-1.5 rounded-2xl border border-border/80 bg-surface-elevated/70 p-3">
@@ -424,7 +441,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       )}
 
       {/* 悬浮软影大圆角输入卡片 */}
-      <div className="fc-composer-card rounded-2xl border border-border bg-surface transition-all focus-within:border-border-strong">
+      <div className="fc-composer-card rounded-[18px] border border-border-strong/75 bg-surface transition-colors focus-within:border-subtle/60">
         {/* 多条划词引用片段卡片（「添加到对话」） */}
         {quotedSnippets.length > 0 && (
           <div className="mx-3 mt-2.5 space-y-1.5">
@@ -506,6 +523,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           onKeyDown={handleKeyDown}
           onCompositionStart={() => setIsComposing(true)}
           onCompositionEnd={() => setIsComposing(false)}
+          title="Enter 发送，Shift + Enter 换行"
           placeholder={(() => {
             const engine = profile?.agentKind === "agy" ? "AGY" : "Codex";
             const host =
@@ -514,8 +532,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 : profile?.sshHost || profile?.name || "";
             const targetLabel = host ? `${engine} (${host})` : engine;
             if (disabled) return `请先连接 ${targetLabel} 环境...`;
-            if (isRunning) return `${targetLabel} 执行中：按 Enter 追加指令，或点击右侧排队发送...`;
-            return `向 ${targetLabel} 下达任务（Enter 发送，Shift+Enter 换行，@ 引用文件，/ 快捷命令）`;
+            if (isRunning) return `${targetLabel} 执行中，按 Enter 追加指令…`;
+            if (centered) return "有什么可以帮你？";
+            return `向 ${targetLabel} 下达任务，@ 引用文件，/ 查看命令`;
           })()}
           className="block max-h-[220px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[var(--fc-font-size)] text-foreground placeholder:text-subtle outline-none disabled:opacity-50"
         />
@@ -544,7 +563,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             >
               <AtSign className="h-3.5 w-3.5" />
             </button>
-            <ModelConfigBar models={models} settings={settings} onChange={onSettingsChange} />
+            {!centered && configBar}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -585,7 +604,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               type="button"
               disabled={disabled || (!text.trim() && attachments.length === 0)}
               onClick={() => void executeSend("auto")}
-              className="inline-flex items-center gap-1 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg transition-all hover:bg-accent-hover active:scale-[0.98] disabled:bg-surface-elevated disabled:text-subtle"
+              aria-label={isRunning ? "追加" : "发送"}
+              className={`inline-flex h-8 items-center justify-center gap-1 rounded-full bg-accent text-xs font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:bg-surface-elevated disabled:text-subtle ${isRunning ? "px-3" : "w-8"}`}
               title={isRunning ? "向当前任务追加指令 (turn/steer)" : "发送消息 (Enter)"}
             >
               {isRunning ? (
@@ -594,15 +614,18 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   <span>追加</span>
                 </>
               ) : (
-                <>
-                  <ArrowUp className="h-3.5 w-3.5" />
-                  <span>发送</span>
-                </>
+                <ArrowUp className="size-[17px]" strokeWidth={2.2} />
               )}
             </button>
           </div>
         </div>
       </div>
+      {centered && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-2">
+          {cwd && <ProjectLabel cwd={cwd} />}
+          <div className="ml-auto min-w-0">{configBar}</div>
+        </div>
+      )}
     </div>
   );
 };

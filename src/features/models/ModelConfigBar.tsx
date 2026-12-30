@@ -69,7 +69,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
         <Popover.Trigger asChild>
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-foreground transition-colors hover:bg-surface-hover"
             title="选择当前会话模型（从官方 Codex 动态读取）"
           >
             <span className="max-w-[160px] truncate">
@@ -164,7 +164,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
               <button
                 type="button"
                 aria-label="思考强度"
-                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
                 title="切换思考强度（仅显示当前模型真实支持档位）"
               >
                 <Brain className="h-3 w-3 text-subtle" />
@@ -226,7 +226,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
           type="button"
           onClick={() => onChange({ serviceTier: isFastEnabled ? null : fastTier.id })}
           title={fastTier.description || "切换快速模式"}
-          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition-colors ${
+          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] transition-colors ${
             isFastEnabled
               ? "bg-accent-subtle font-medium text-accent"
               : "text-muted hover:bg-surface-hover hover:text-foreground"
@@ -242,7 +242,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
         <Popover.Trigger asChild>
           <button
             type="button"
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] transition-colors ${
               hasCustomPermissions
                 ? "bg-warning/15 font-medium text-warning"
                 : "text-muted hover:bg-surface-hover hover:text-foreground"

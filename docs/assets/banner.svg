@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 264" width="1120" height="264">
   <defs>
     <linearGradient id="cardBg" x1="0" y1="0" x2="1120" y2="264" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#22201D"/>
-      <stop offset="55%" stop-color="#1A1917"/>
-      <stop offset="100%" stop-color="#141311"/>
+      <stop offset="0%" stop-color="#333333"/>
+      <stop offset="55%" stop-color="#292929"/>
+      <stop offset="100%" stop-color="#232323"/>
     </linearGradient>
     <radialGradient id="warmGlow" cx="16%" cy="50%" r="40%">
       <stop offset="0%" stop-color="#D97757" stop-opacity="0.22"/>
       <stop offset="65%" stop-color="#D97757" stop-opacity="0.03"/>
-      <stop offset="100%" stop-color="#1A1917" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#292929" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="tealGlow" cx="88%" cy="24%" r="34%">
       <stop offset="0%" stop-color="#64B0C4" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#1A1917" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#292929" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="iconBg" x1="0" y1="0" x2="148" y2="148" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#2B2924"/>
@@ -35,7 +35,7 @@
   <rect x="4.75" y="4.75" width="1110.5" height="254.5" rx="23.25" fill="none" stroke="#36332E" stroke-width="1.5"/>
 
   <!-- Subtle architectural dot matrix on right -->
-  <g fill="#ECEAE4" fill-opacity="0.06">
+  <g fill="#F1F1F0" fill-opacity="0.06">
     <circle cx="924" cy="48" r="1.8"/><circle cx="952" cy="48" r="1.8"/><circle cx="980" cy="48" r="1.8"/><circle cx="1008" cy="48" r="1.8"/><circle cx="1036" cy="48" r="1.8"/><circle cx="1064" cy="48" r="1.8"/>
     <circle cx="924" cy="76" r="1.8"/><circle cx="952" cy="76" r="1.8"/><circle cx="980" cy="76" r="1.8"/><circle cx="1008" cy="76" r="1.8"/><circle cx="1036" cy="76" r="1.8"/><circle cx="1064" cy="76" r="1.8"/>
     <circle cx="952" cy="104" r="1.8"/><circle cx="980" cy="104" r="1.8"/><circle cx="1008" cy="104" r="1.8"/><circle cx="1036" cy="104" r="1.8"/><circle cx="1064" cy="104" r="1.8"/>
@@ -51,32 +51,32 @@
       <path d="M 744 268 L 354 658 C 340 672, 326 664, 328 644 C 338 544, 378 446, 448 376 C 526 298, 632 262, 744 268 Z" fill="url(#ivory)"/>
       <path d="M 750 296 C 750 388, 718 474, 654 540 L 614 540 C 656 486, 682 422, 690 356 L 750 296 Z" fill="url(#terra)"/>
       <path d="M 616 580 C 550 644, 466 682, 372 692 L 418 646 C 478 638, 530 616, 574 580 Z" fill="url(#terra)" fill-opacity="0.94"/>
-      <path d="M 278 746 L 672 352" stroke="#FAF9F5" stroke-width="28" stroke-linecap="round"/>
+      <path d="M 278 746 L 672 352" stroke="#FDFDFC" stroke-width="28" stroke-linecap="round"/>
       <path d="M 516 544 L 606 544" stroke="#64B0C4" stroke-width="26" stroke-linecap="round"/>
-      <path d="M 456 604 L 542 604" stroke="#FAF9F5" stroke-opacity="0.90" stroke-width="22" stroke-linecap="round"/>
+      <path d="M 456 604 L 542 604" stroke="#FDFDFC" stroke-opacity="0.90" stroke-width="22" stroke-linecap="round"/>
     </g>
   </g>
 
   <!-- Brand Typography -->
-  <text x="252" y="112" fill="#FAF9F5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif" font-size="48" font-weight="700" letter-spacing="-1">FeatherCode</text>
-  <text x="254" y="150" fill="#B5AFA6" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'SF Pro Text', sans-serif" font-size="18" font-weight="400">面向 macOS 的轻量级 Codex &amp; AGY 桌面工作台 · 本地与多 SSH 远程并行隔离</text>
+  <text x="252" y="112" fill="#FDFDFC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif" font-size="48" font-weight="700" letter-spacing="-1">FeatherCode</text>
+  <text x="254" y="150" fill="#C4C4C2" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'SF Pro Text', sans-serif" font-size="18" font-weight="400">面向 macOS 的轻量级 Codex &amp; AGY 桌面工作台 · 本地与多 SSH 远程并行隔离</text>
 
   <!-- Feature Pills -->
   <g transform="translate(254, 176)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="13" font-weight="500">
-    <rect x="0" y="0" width="132" height="30" rx="15" fill="#2A2824" stroke="#423E37" stroke-width="1"/>
+    <rect x="0" y="0" width="132" height="30" rx="15" fill="#383838" stroke="#565656" stroke-width="1"/>
     <circle cx="17" cy="15" r="3.8" fill="#E08262"/>
-    <text x="30" y="19.5" fill="#ECEAE4">Tauri 2 + Rust</text>
+    <text x="30" y="19.5" fill="#F1F1F0">Tauri 2 + Rust</text>
 
-    <rect x="142" y="0" width="132" height="30" rx="15" fill="#2A2824" stroke="#423E37" stroke-width="1"/>
+    <rect x="142" y="0" width="132" height="30" rx="15" fill="#383838" stroke="#565656" stroke-width="1"/>
     <circle cx="159" cy="15" r="3.8" fill="#64B0C4"/>
-    <text x="172" y="19.5" fill="#ECEAE4">Codex + AGY</text>
+    <text x="172" y="19.5" fill="#F1F1F0">Codex + AGY</text>
 
-    <rect x="284" y="0" width="138" height="30" rx="15" fill="#2A2824" stroke="#423E37" stroke-width="1"/>
+    <rect x="284" y="0" width="138" height="30" rx="15" fill="#383838" stroke="#565656" stroke-width="1"/>
     <circle cx="301" cy="15" r="3.8" fill="#5CC181"/>
-    <text x="314" y="19.5" fill="#ECEAE4">Zero Telemetry</text>
+    <text x="314" y="19.5" fill="#F1F1F0">Zero Telemetry</text>
 
-    <rect x="432" y="0" width="150" height="30" rx="15" fill="#2A2824" stroke="#423E37" stroke-width="1"/>
+    <rect x="432" y="0" width="150" height="30" rx="15" fill="#383838" stroke="#565656" stroke-width="1"/>
     <circle cx="449" cy="15" r="3.8" fill="#E5A94C"/>
-    <text x="462" y="19.5" fill="#ECEAE4">E2EE Mobile · v0.2</text>
+    <text x="473" y="19.5" fill="#F1F1F0">iOS · v0.3.0</text>
   </g>
 </svg>

@@ -243,21 +243,24 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   return (
     <aside className="flex h-full flex-col border-l border-border/75 bg-sidebar">
       {/* 顶部标签栏 */}
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/70 px-2.5">
-        <div className="flex items-center gap-0.5 overflow-x-auto">
+      <div className="@container flex h-12 shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2.5">
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto py-1">
           {tabs.map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => onTabChange(tab.id)}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs transition-colors ${
+              aria-pressed={activeTab === tab.id}
+              title={tab.label}
+              aria-label={tab.label}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] transition-colors ${
                 activeTab === tab.id
-                  ? "bg-surface font-medium text-foreground shadow-2xs ring-1 ring-border/70"
+                  ? "bg-surface-hover font-medium text-foreground"
                   : "text-muted hover:bg-surface-hover hover:text-foreground"
               }`}
             >
               {tab.icon}
-              <span>{tab.label}</span>
+              <span className={activeTab === tab.id ? "" : "hidden @[490px]:inline"}>{tab.label}</span>
             </button>
           ))}
         </div>

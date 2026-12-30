@@ -45,6 +45,7 @@ export interface ServerCapabilities {
   supportsRateLimits: boolean;
   supportsModels: boolean;
   supportsThreads: boolean;
+  supportsThreadFork?: boolean;
   supportsMcp: boolean;
   supportsSkills: boolean;
   supportsFs: boolean;
@@ -252,6 +253,7 @@ export interface TurnRecord {
 
 export interface ThreadSummary {
   id: string;
+  forkedFromId?: string | null;
   preview: string;
   name: string | null;
   cwd: string;

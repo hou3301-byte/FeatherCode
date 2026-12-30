@@ -1,3 +1,4 @@
+import { AgentIcon } from "@/components/AgentIcon";
 import React, { useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
@@ -140,7 +141,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         group: "切换环境",
         label: `切换到：${p.name}`,
         hint: p.kind === "ssh" ? p.sshHost ?? "SSH" : "本地",
-        icon: <Terminal className="h-3.5 w-3.5" />,
+        icon: <AgentIcon kind={p.agentKind} className="size-4" />,
         run: () => onSwitchEnv(p.id),
       });
     }

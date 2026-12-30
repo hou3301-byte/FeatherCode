@@ -238,10 +238,9 @@ const CodeBlock: React.FC<{ language?: string; code: string }> = ({ language, co
   };
 
   return (
-    <div className="my-3.5 max-w-full overflow-hidden rounded-2xl border border-border bg-surface-elevated/85 shadow-2xs">
+    <div className="my-3.5 max-w-full overflow-hidden rounded-xl border border-border bg-surface-elevated/75">
       <div className="flex items-center justify-between border-b border-border/75 bg-surface-elevated px-3.5 py-1.5 text-[11px] text-muted">
         <div className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-accent/70" />
           <span className="font-mono font-medium uppercase tracking-wider">
             {language || "code"}
           </span>
@@ -405,7 +404,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
                 );
               }
               return (
-                <code className="mx-0.5 break-all rounded-md border border-border/80 bg-surface-elevated px-1.5 py-0.5 font-mono text-[0.87em] font-medium text-[#9e4425] dark:text-[#f0a386]">
+                <code className="mx-0.5 break-all rounded-md bg-surface-elevated px-1.5 py-0.5 font-mono text-[0.89em] text-foreground">
                   {children}
                 </code>
               );

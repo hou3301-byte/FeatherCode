@@ -1231,6 +1231,7 @@ async fn api_start_thread(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ForkThreadBody {
+    last_turn_id: Option<String>,
     cwd: Option<String>,
     model: Option<String>,
 }
@@ -1244,18 +1245,6 @@ async fn api_fork_thread(
     if !state.verify_auth(&headers, None).await {
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
-    if state
-        .manager
-        .get_agent_kind(&env_id)
-        .await
-        .map(|k| k == crate::storage::AgentKind::Agy)
-        .unwrap_or(false)
-    {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "当前引擎不支持原生会话分叉，请使用轮次背景上下文模式",
-        );
-    }
     let cwd = match body.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(p) => match validate_safe_path(p) {
             Ok(s) => Some(s),
@@ -1264,7 +1253,6 @@ async fn api_fork_thread(
         None => None,
     };
     let mut params = serde_json::Map::new();
-    params.insert("threadId".to_string(), json!(thread_id));
     if let Some(c) = cwd {
         params.insert("cwd".to_string(), json!(c));
     }
@@ -1273,9 +1261,12 @@ async fn api_fork_thread(
     }
     match state
         .manager
-        .rpc_call(&env_id, "thread/fork", Some(Value::Object(params)), 25)
+        .fork_thread_unified(&env_id, &thread_id, body.last_turn_id.as_deref(), params)
         .await
     {
+        Ok(val) if body.last_turn_id.is_some() => {
+            json_ok(compact_thread_response_for_mobile(val, Some(12), true))
+        }
         Ok(val) => json_ok(val),
         Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
     }

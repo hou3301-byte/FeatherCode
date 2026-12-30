@@ -1,4 +1,4 @@
-import type { ThreadItem } from "@/types/codex";
+import type { AgentKind, ThreadItem, TurnRecord } from "@/types/codex";
 
 export type ToolCategory =
   | "read"
@@ -248,6 +248,58 @@ export function buildTurnTimelineSegments(turnId: string, items: ThreadItem[]): 
   flushThoughts();
   flushTools();
   return segments;
+}
+
+type ProcessPart = Extract<TimelineSegment, { kind: "thought" | "activityRun" | "agentMessage" }>;
+
+export interface TurnProcess {
+  kind: "process";
+  id: string;
+  parts: ProcessPart[];
+}
+
+export type DisplaySegment = TimelineSegment | TurnProcess;
+
+// 仅在展示层收起已答复的过程。保留原始 items，供回放、导出和 Diff 审查使用。
+export function buildDisplayTimeline(turn: TurnRecord, agentKind?: AgentKind): DisplaySegment[] {
+  const segments = buildTurnTimelineSegments(turn.id, turn.items ?? []);
+  if (turn.status !== "completed" || turn.error) return segments;
+
+  // AGY 回放会给每段消息都标 final_answer，实时流与旧会话也可能没有 phase。
+  // Codex 明确标出的多段最终答复则全部保留。
+  const lastAnswer = segments.filter(
+    (s) => s.kind === "agentMessage" && s.item.phase !== "commentary" && s.item.text?.trim()
+  ).at(-1);
+  if (!lastAnswer) return segments;
+
+  const result: DisplaySegment[] = [];
+  let process: TurnProcess | undefined;
+  for (const segment of segments) {
+    if (segment.kind === "userMessage" || segment.kind === "plan" || segment.kind === "compaction") {
+      process = undefined;
+      result.push(segment);
+      continue;
+    }
+    if (segment.kind === "agentMessage") {
+      if (!segment.item.text?.trim()) continue;
+      if (segment === lastAnswer || (agentKind !== "agy" && segment.item.phase === "final_answer")) {
+        result.push(segment);
+        continue;
+      }
+    }
+    if (
+      segment.kind === "thought" &&
+      !segment.items.some((it) => it.summary?.some((s) => typeof s === "string" && s.trim()))
+    ) {
+      continue;
+    }
+    if (!process) {
+      process = { kind: "process", id: `${turn.id}-process-${result.length}`, parts: [] };
+      result.push(process);
+    }
+    process.parts.push(segment);
+  }
+  return result;
 }
 
 function basename(path: string): string {

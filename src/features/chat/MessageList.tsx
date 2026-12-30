@@ -1,3 +1,4 @@
+import { ForkChatButton } from "./ForkChatButton";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -16,8 +17,6 @@ import {
   Minimize2,
   RefreshCw,
   Settings,
-  Sparkles,
-  Terminal,
   XCircle,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
@@ -27,7 +26,8 @@ import {
   type PromptAnchorItem,
 } from "@/components/PromptJumpRail";
 import { ThoughtBlock, ToolActivityBlock } from "@/features/tools/ToolActivityBlock";
-import { buildTurnTimelineSegments, type TimelineSegment } from "@/features/tools/toolAggregator";
+import { TurnProcessBlock } from "@/features/tools/TurnProcessBlock";
+import { buildDisplayTimeline, type DisplaySegment } from "@/features/tools/toolAggregator";
 import { parseUnifiedDiff } from "@/features/diff/diffParser";
 import type {
   ConnectionState,
@@ -54,8 +54,8 @@ interface MessageListProps {
   onOpenSettings: () => void;
   onOpenDiff: (diffText?: string) => void;
   onOpenFile: (path: string) => void;
-  onQuickPrompt?: (text: string) => void;
   onSyncThread?: () => void;
+  onForkTurn?: (turnId: string) => Promise<void>;
 }
 
 interface TurnFileSummaryEntry {
@@ -79,11 +79,10 @@ type FlatRow =
       turnId: string;
       turnStatus: string;
       turnDurationMs?: number | null;
-      turnError?: string | null;
-      segment: TimelineSegment;
+      canFork: boolean;
+      segment: DisplaySegment;
       isLastTurn: boolean;
       isCommentary: boolean;
-      showAnswerDivider: boolean;
     }
   | {
       kind: "turnSteps";
@@ -184,17 +183,18 @@ const TurnStepsCard: React.FC<{
   plan: { explanation: string | null; steps: TurnPlanStep[] };
   isRunning: boolean;
 }> = ({ plan, isRunning }) => {
-  const [expanded, setExpanded] = useState(true);
   const doneCount = plan.steps.filter((s) => s.status === "completed").length;
   const totalCount = plan.steps.length;
   const allDone = totalCount > 0 && doneCount === totalCount;
+  const [expanded, setExpanded] = useState(isRunning || !allDone);
 
   return (
     <div className="my-2.5">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-elevated/80 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:border-border-strong hover:bg-surface-hover"
+        aria-expanded={expanded}
+        className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] text-muted transition-colors hover:bg-surface-hover"
       >
         {isRunning && !allDone ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
@@ -203,8 +203,8 @@ const TurnStepsCard: React.FC<{
         ) : (
           <Circle className="h-3.5 w-3.5 text-muted" />
         )}
-        <span className="font-mono">
-          {doneCount}/{totalCount} steps
+        <span className="tabular-nums">
+          已完成 {doneCount}/{totalCount} 步
         </span>
         {expanded ? (
           <ChevronDown className="h-3 w-3 text-subtle" />
@@ -361,8 +361,8 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
   };
 
   return (
-    <div className="group flex justify-end py-2.5">
-      <div className="relative max-w-[82%] rounded-2xl rounded-tr-sm bg-user-bubble px-4 py-3 text-foreground">
+    <div className="group flex justify-end pt-5 pb-4">
+      <div className="relative max-w-[82%] rounded-2xl bg-user-bubble px-4 py-2.5 text-foreground">
         {chips.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5">
             {chips.map((c, idx) => (
@@ -378,7 +378,7 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
         <div className="whitespace-pre-wrap break-words text-[var(--fc-font-size)] leading-relaxed">
           {display}
         </div>
-        <div className="mt-1.5 flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-2">
           {text.length > LONG_MSG_THRESHOLD && (
             <button
               type="button"
@@ -399,10 +399,11 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-foreground group-hover:opacity-100"
+            title={copied ? "已复制" : "复制问题"}
+            aria-label={copied ? "已复制" : "复制问题"}
+            className="absolute top-1/2 right-full mr-1 -translate-y-1/2 rounded-lg p-1.5 text-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
           >
-            {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-            <span>{copied ? "已复制" : "复制"}</span>
+            {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="size-3.5" />}
           </button>
         </div>
       </div>
@@ -412,16 +413,14 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
 
 const AgentMessageRow: React.FC<{
   item: ThreadItem;
-  agentKind?: "codex" | "agy";
   isStreaming: boolean;
   isCommentary: boolean;
-  showAnswerDivider: boolean;
   durationMs?: number | null;
+  onFork?: () => Promise<void>;
   onOpenFile: (path: string) => void;
-}> = ({ item, agentKind = "codex", isStreaming, isCommentary, showAnswerDivider, durationMs, onOpenFile }) => {
+}> = ({ item, isStreaming, isCommentary, durationMs, onFork, onOpenFile }) => {
   const [copied, setCopied] = useState(false);
   const text = item.text ?? "";
-  const isAgy = agentKind === "agy";
 
   const handleCopy = async () => {
     try {
@@ -443,31 +442,24 @@ const AgentMessageRow: React.FC<{
   }
 
   return (
-    <div className="group py-2.5">
-      {showAnswerDivider && (
-        <div className="mb-2.5 flex items-center gap-2 text-[11px] font-medium text-subtle">
-          <span className={`h-1.5 w-1.5 rounded-full ${isAgy ? "bg-accent" : "bg-codex"}`} />
-          <span className={isAgy ? "text-accent" : "text-codex"}>
-            {isAgy ? "AGY 答复" : "Codex 答复"}
-          </span>
-          <span className="h-px flex-1 bg-border/70" />
-        </div>
-      )}
+    <div className="py-2.5">
       <div className="text-foreground">
         <MarkdownRenderer content={text} isStreaming={isStreaming} onFileClick={onOpenFile} />
       </div>
       {!isStreaming && text.trim() && (
-        <div className="mt-2 flex items-center gap-3 text-[11px] text-subtle">
+        <div className="mt-2 flex items-center gap-2 text-[12px] text-subtle">
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 opacity-0 transition-opacity hover:bg-surface-hover hover:text-foreground group-hover:opacity-100"
+            title={copied ? "已复制" : "复制回复"}
+            aria-label={copied ? "已复制" : "复制回复"}
+            className="-ml-1 inline-flex items-center rounded-md p-1 transition-colors hover:bg-surface-hover hover:text-foreground"
           >
-            {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-            <span>{copied ? "已复制" : "复制回复"}</span>
+            {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="size-3.5" />}
           </button>
+          {onFork && <ForkChatButton onFork={onFork} />}
           {durationMs != null && durationMs > 0 && (
-            <span className="font-mono">耗时 {(durationMs / 1000).toFixed(1)}s</span>
+            <span className="tabular-nums">用时 {(durationMs / 1000).toFixed(1)} 秒</span>
           )}
         </div>
       )}
@@ -490,8 +482,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   onOpenSettings,
   onOpenDiff,
   onOpenFile,
-  onQuickPrompt,
   onSyncThread,
+  onForkTurn,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef(0);
@@ -513,7 +505,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     const out: FlatRow[] = [];
     turns.forEach((turn, tIdx) => {
       const isLastTurn = tIdx === turns.length - 1;
-      const segs = buildTurnTimelineSegments(turn.id, turn.items ?? []);
+      const segs = buildDisplayTimeline(turn, profile?.agentKind);
       const turnPlan =
         turn.plan && turn.plan.steps.length > 0
           ? turn.plan
@@ -524,7 +516,6 @@ export const MessageList: React.FC<MessageListProps> = ({
 
       // 找到本轮最后一条 agentMessage，用于区分过程解说与最终答复
       let lastAgentIdx = -1;
-      let hadActivityBefore = false;
       let insertedPlan = false;
       segs.forEach((s, i) => {
         if (s.kind === "agentMessage") lastAgentIdx = i;
@@ -541,33 +532,21 @@ export const MessageList: React.FC<MessageListProps> = ({
           });
           insertedPlan = true;
         }
-        if (segment.kind === "activityRun" || segment.kind === "thought") {
-          hadActivityBefore = true;
-        }
         const isCommentary =
           segment.kind === "agentMessage" &&
           (segment.item.phase === "commentary" ||
             (sIdx !== lastAgentIdx && segment.item.phase !== "final_answer"));
-        const showAnswerDivider =
-          segment.kind === "agentMessage" &&
-          !isCommentary &&
-          sIdx === lastAgentIdx &&
-          (hadActivityBefore || Boolean(turnPlan));
         out.push({
           kind: "segment",
-          key: `${turn.id}-${sIdx}-${
-            segment.kind === "activityRun" || segment.kind === "thought"
-              ? segment.id
-              : segment.item.id
-          }`,
+          key: `${turn.id}-${sIdx}-${"id" in segment ? segment.id : segment.item.id}`,
           turnId: turn.id,
           turnStatus: turn.status,
           turnDurationMs: turn.durationMs,
-          turnError: turn.error?.message ?? null,
+          canFork: sIdx === lastAgentIdx && turn.status === "completed" && !turn.error &&
+            (profile?.agentKind !== "agy" || isLastTurn),
           segment,
           isLastTurn,
           isCommentary,
-          showAnswerDivider,
         });
       });
 
@@ -591,7 +570,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       }
     });
     return out;
-  }, [turns, activePlan]);
+  }, [turns, activePlan, profile?.agentKind]);
 
   const hiddenCount = Math.max(0, flatRows.length - visibleLimit);
   const visibleRows = useMemo(
@@ -729,9 +708,10 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   // 连接错误态或空白首页
   if (turns.length === 0) {
+    if (connectionState === "connected") return null;
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-        <div className="w-full max-w-xl space-y-5">
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 text-center">
+        <div className="my-auto w-full max-w-xl space-y-5">
           {connectionState === "error" || (connectionState === "disconnected" && lastExitEvent) ? (
             <div className="fc-composer-card rounded-2xl border border-danger/35 bg-surface p-5 text-left">
               <div className="flex items-start gap-3">
@@ -778,60 +758,14 @@ export const MessageList: React.FC<MessageListProps> = ({
               <div className="text-xs text-subtle">正在探测 Codex CLI 版本并完成官方协议握手</div>
             </div>
           ) : (
-            <div className="space-y-5 py-8">
-              <div
-                className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl ${
-                  profile?.agentKind === "agy"
-                    ? "bg-accent-subtle text-accent"
-                    : "bg-codex-subtle text-codex"
-                }`}
-              >
-                {profile?.agentKind === "agy" ? (
-                  <Sparkles className="h-6 w-6" strokeWidth={1.8} />
-                ) : profile ? (
-                  <Terminal className="h-6 w-6" strokeWidth={1.8} />
-                ) : (
-                  <Feather className="h-6 w-6" strokeWidth={1.8} />
-                )}
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
-                      profile?.agentKind === "agy"
-                        ? "bg-accent-subtle text-accent"
-                        : "bg-codex-subtle text-codex"
-                    }`}
-                  >
-                    {profile?.agentKind === "agy" ? "AGY" : "Codex"}
-                  </span>
-                </div>
-                <h2 className="font-editorial text-2xl font-medium tracking-tight text-foreground">
-                  今天想一起构建什么？
-                </h2>
-                <p className="text-xs text-muted">
-                  {profile?.name ?? "未选择环境"}
-                  {cwd ? ` · ${cwd}` : ""}
-                </p>
-              </div>
-              {onQuickPrompt && connectionState === "connected" && (
-                <div className="flex flex-wrap justify-center gap-2 pt-1">
-                  {[
-                    "概览当前项目的目录结构与核心模块",
-                    "检查当前 Git 工作区状态与近期改动",
-                    "帮我分析一个报错或代码设计问题",
-                  ].map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      onClick={() => onQuickPrompt(prompt)}
-                      className="rounded-full border border-border/90 bg-surface px-4 py-2 text-xs text-muted shadow-2xs transition-all hover:border-border-strong hover:bg-surface-hover hover:text-foreground"
-                    >
-                      {prompt}
-                    </button>
-                  ))}
-                </div>
-              )}
+            <div className="space-y-2.5 py-8">
+              <Feather className="mx-auto mb-4 size-9 text-accent" strokeWidth={1.5} />
+              <h2 className="text-[24px] font-semibold tracking-tight text-foreground">
+                今天想一起构建什么？
+              </h2>
+              <p className="truncate text-[13px] text-muted" title={cwd ?? undefined}>
+                {profile?.name ?? "未选择环境"}{cwd && ` · ${cwd}`}
+              </p>
             </div>
           )}
         </div>
@@ -845,7 +779,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         ref={scrollRef}
         onScroll={handleScroll}
         data-selection-quote-zone="对话内容"
-        className="h-full overflow-y-auto px-4 py-3"
+        className="h-full overflow-y-auto px-7 py-3"
       >
         <div className={`mx-auto w-full ${widthClass}`}>
           {hiddenCount > 0 && (
@@ -874,7 +808,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                 className="w-full"
               >
                   {row.kind === "turnSteps" && (
-                    <TurnStepsCard plan={row.plan} isRunning={row.isRunning} />
+                    <TurnStepsCard key={String(row.isRunning)} plan={row.plan} isRunning={row.isRunning} />
                   )}
                   {row.kind === "turnFileSummary" && (
                     <TurnFileChangesBar
@@ -891,12 +825,18 @@ export const MessageList: React.FC<MessageListProps> = ({
                       {row.segment.kind === "agentMessage" && (
                         <AgentMessageRow
                           item={row.segment.item}
-                          agentKind={profile?.agentKind}
                           isStreaming={row.turnStatus === "inProgress" && row.isLastTurn}
                           isCommentary={row.isCommentary}
-                          showAnswerDivider={row.showAnswerDivider}
                           durationMs={row.turnDurationMs}
+                          onFork={row.canFork && onForkTurn ? () => onForkTurn(row.turnId) : undefined}
                           onOpenFile={onOpenFile}
+                        />
+                      )}
+                      {row.segment.kind === "process" && (
+                        <TurnProcessBlock
+                          process={row.segment}
+                          onOpenFile={onOpenFile}
+                          onOpenDiff={() => onOpenDiff()}
                         />
                       )}
                       {row.segment.kind === "thought" && (

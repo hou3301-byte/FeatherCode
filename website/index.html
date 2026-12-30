@@ -11,27 +11,28 @@
     <meta property="og:title" content="FeatherCode — 轻量级 macOS Codex &amp; AGY 桌面工作台" />
     <meta
       property="og:description"
-      content="直连官方 codex app-server 与 agy acp 协议，本机与多 SSH 远程并行隔离，完整 .app 仅 8.0 MB，零遥测。"
+      content="在 Mac 上使用 Codex 和 AGY，随时从回答分支到新聊天，也能用 iPhone 接着处理任务。"
     />
+    <meta property="og:image" content="https://hou3301-byte.github.io/FeatherCode/assets/screenshot-new-chat.png" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://hou3301-byte.github.io/FeatherCode/" />
     <link rel="icon" type="image/svg+xml" href="./assets/logo.svg" />
     <style>
       :root {
-        --bg: #faf9f5;
-        --bg-subtle: #f3f1ec;
+        --bg: #fdfdfc;
+        --bg-subtle: #f6f6f5;
         --surface: #ffffff;
-        --surface-elevated: #f1efe9;
-        --surface-hover: #eae7df;
-        --border: #e6e3db;
-        --border-strong: #d5d0c5;
-        --fg: #1f1e1b;
-        --muted: #5c5851;
-        --subtle: #8b857b;
-        --accent: #d97757;
-        --accent-hover: #c96646;
+        --surface-elevated: #f3f3f2;
+        --surface-hover: #ececeb;
+        --border: #e6e6e4;
+        --border-strong: #d3d3d1;
+        --fg: #262625;
+        --muted: #60605f;
+        --subtle: #737371;
+        --accent: #b55339;
+        --accent-hover: #a54630;
         --accent-fg: #ffffff;
-        --accent-subtle: rgba(217, 119, 87, 0.11);
+        --accent-subtle: rgba(181, 83, 57, 0.09);
         --codex: #2b6b7c;
         --codex-subtle: rgba(43, 107, 124, 0.11);
         --success: #2f7d4c;
@@ -40,37 +41,37 @@
         --danger-subtle: rgba(200, 64, 50, 0.09);
         --shadow-window: 0 24px 60px rgba(31, 30, 27, 0.10), 0 4px 16px rgba(31, 30, 27, 0.05);
         --shadow-card: 0 2px 10px rgba(31, 30, 27, 0.035);
-        --nav-bg: rgba(250, 249, 245, 0.84);
+        --nav-bg: rgba(253, 253, 252, 0.84);
         --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
         --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", sans-serif;
-        --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", serif;
+        --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", "PingFang SC", serif;
         --font-mono: "SF Mono", Menlo, Monaco, ui-monospace, monospace;
       }
 
       :root.dark {
-        --bg: #1d1c1a;
-        --bg-subtle: #161513;
-        --surface: #252421;
-        --surface-elevated: #2c2a27;
-        --surface-hover: #34322e;
-        --border: #33312c;
-        --border-strong: #45423b;
-        --fg: #eceae4;
-        --muted: #aba59c;
-        --subtle: #89837a;
-        --accent: #e08262;
-        --accent-hover: #ea9173;
-        --accent-fg: #1b1512;
-        --accent-subtle: rgba(224, 130, 98, 0.16);
+        --bg: #292929;
+        --bg-subtle: #232323;
+        --surface: #323232;
+        --surface-elevated: #383838;
+        --surface-hover: #424242;
+        --border: #414141;
+        --border-strong: #565656;
+        --fg: #f1f1f0;
+        --muted: #c4c4c2;
+        --subtle: #a9a9a7;
+        --accent: #ee967d;
+        --accent-hover: #f4a790;
+        --accent-fg: #271e1b;
+        --accent-subtle: rgba(238, 150, 125, 0.12);
         --codex: #64b0c4;
-        --codex-subtle: rgba(100, 176, 196, 0.15);
+        --codex-subtle: rgba(100, 176, 196, 0.16);
         --success: #5cc181;
         --success-subtle: rgba(92, 193, 129, 0.13);
         --danger: #e97567;
         --danger-subtle: rgba(233, 117, 103, 0.13);
         --shadow-window: 0 28px 72px rgba(0, 0, 0, 0.52), 0 6px 20px rgba(0, 0, 0, 0.34);
         --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.22);
-        --nav-bg: rgba(29, 28, 26, 0.84);
+        --nav-bg: rgba(41, 41, 41, 0.84);
       }
 
       * {
@@ -429,6 +430,38 @@
         color: var(--muted);
       }
 
+      .mobile-showcase {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+        align-items: center;
+        gap: clamp(20px, 6vw, 80px);
+        padding: clamp(24px, 5vw, 64px);
+        border-radius: 24px;
+        background: var(--bg-subtle);
+      }
+      .mobile-showcase h2 {
+        margin: 12px 0;
+        font-size: clamp(24px, 3vw, 36px);
+        line-height: 1.25;
+        letter-spacing: -0.025em;
+      }
+      .mobile-showcase p { color: var(--muted); line-height: 1.85; }
+      .mobile-showcase a { color: var(--accent); font-weight: 500; }
+      .phone-images {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: clamp(12px, 2vw, 28px);
+        align-items: center;
+      }
+      .phone-images img {
+        display: block;
+        width: 100%;
+        height: auto;
+        border: 1px solid var(--border-strong);
+        border-radius: 7% / 3.25%;
+        box-shadow: var(--shadow-card);
+      }
+
       /* Metrics Strip */
       .metrics {
         padding: 28px 0 16px;
@@ -638,6 +671,8 @@
       }
 
       .install-card {
+        min-width: 0;
+        overflow-wrap: anywhere;
         padding: 26px 28px;
         border-radius: 14px;
         border: 1px solid var(--border);
@@ -808,7 +843,8 @@
       }
 
       /* Responsive */
-      @media (max-width: 960px) {
+      @media (max-width: 980px) {
+        .nav-links { display: none; }
         .metrics-grid {
           grid-template-columns: repeat(2, 1fr);
         }
@@ -832,9 +868,15 @@
       }
 
       @media (max-width: 640px) {
-        .nav-links {
-          display: none;
-        }
+        .container { padding-inline: 16px; }
+        .mobile-showcase { grid-template-columns: minmax(0, 1fr); padding: 20px; }
+        .install-card { padding: 18px; }
+        .footer-links { flex-wrap: wrap; gap: 10px; }
+        .topbar-inner, .brand, .nav-actions { gap: 6px; }
+        .topbar .btn-primary { padding-inline: 10px; }
+        .btn-primary.btn-lg { padding-inline: 14px; font-size: 14px; }
+        .nav-actions a.icon-btn, .stage-hint, #themeLabel { display: none; }
+        .seg-btn { padding: 6px 9px; }
         .feature-grid,
         .docs-grid,
         .metrics-grid {
@@ -890,9 +932,9 @@
           </a>
           <a
             class="btn-primary"
-            href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.2.1/FeatherCode_0.2.1_aarch64.dmg"
+            href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.0/FeatherCode_0.3.0_aarch64.dmg"
           >
-            下载 v0.2.1
+            下载 v0.3.0
           </a>
         </div>
       </div>
@@ -905,23 +947,21 @@
           <div class="hero-head">
             <div class="eyebrow">
               <span class="eyebrow-dot"></span>
-              <span>v0.2.1 发布 · 划词追问/侧边分支聊天 · 手机扫码 E2EE 远控 · macOS 13+</span>
+              <span>v0.3.0 · macOS 13+ · iOS 与移动网页</span>
             </div>
             <h1>
-              轻如羽翼的 macOS<br />
-              <span class="accent-word">Codex &amp; AGY</span> 桌面工作台
+              在 Mac 上使用<br />
+              <span class="accent-word">Codex 与 AGY</span>
             </h1>
             <p class="hero-sub">
-              基于 Tauri 2 + Rust + React 构建，原生简体中文界面。直连官方
-              <code>codex app-server</code> 与 <code>agy acp</code> 协议，支持本机与多 SSH 远程并行隔离，并内置
-              <strong>AES-256-GCM 端到端加密手机扫码远控</strong>，零遥测、零凭证接触。
+              在同一个工作台管理本机与 SSH 项目。回答完成后自动收起执行过程，想换个思路，点一下「分支」就能从这条回答继续。离开电脑后，用手机接着聊。
             </p>
             <div class="hero-cta">
               <a
                 class="btn-primary btn-lg"
-                href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.2.1/FeatherCode_0.2.1_aarch64.dmg"
+                href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.0/FeatherCode_0.3.0_aarch64.dmg"
               >
-                下载 macOS v0.2.1 (.dmg · 8.5 MB)
+                下载 macOS v0.3.0 (.dmg · 7.8 MiB)
               </a>
               <a
                 class="btn-secondary btn-lg"
@@ -933,14 +973,14 @@
               </a>
             </div>
             <div class="hero-meta">
-              无需 Electron · 无需常驻 Node 后端 · 无需云端中继 · 直接复用你已登录的官方 CLI
+              Apple Silicon · 复用已登录的官方 CLI · 零遥测
             </div>
           </div>
 
           <!-- Interactive Product Showcase -->
           <div class="stage-wrap">
             <div class="stage-controls">
-              <div class="segmented" role="tablist" aria-label="界面主题预览切换">
+              <div class="segmented" role="tablist" aria-label="桌面界面预览">
                 <button
                   id="tabLight"
                   class="seg-btn active"
@@ -948,7 +988,7 @@
                   role="tab"
                   aria-selected="true"
                 >
-                  浅色暖纸 · Codex 与代码 Diff 审查
+                  新会话
                 </button>
                 <button
                   id="tabDark"
@@ -957,10 +997,13 @@
                   role="tab"
                   aria-selected="false"
                 >
-                  深色暖炭 · AGY 步骤卡与实时额度
+                  对话与分支
+                </button>
+                <button id="tabProcess" class="seg-btn" type="button" role="tab" aria-selected="false">
+                  展开过程
                 </button>
               </div>
-              <span class="stage-hint">点击预览图可放大查看高清细节</span>
+              <span class="stage-hint">演示数据 · 点击图片放大</span>
             </div>
 
             <div class="mac-window">
@@ -971,7 +1014,7 @@
                   <span class="tl green"></span>
                 </div>
                 <div id="windowTitle" class="mac-title-label">
-                  FeatherCode — Codex · 本机 macOS（浅色暖纸主题）
+                  FeatherCode · 新会话
                 </div>
                 <div style="width: 44px"></div>
               </div>
@@ -984,13 +1027,13 @@
                 <img
                   id="stageImg"
                   class="stage-img"
-                  src="./assets/screenshot-light-diff.png"
-                  alt="FeatherCode 浅色暖纸三栏工作台与代码 Diff 审查界面"
+                  src="./assets/screenshot-new-chat.png"
+                  alt="FeatherCode 浅色新会话与居中输入框"
                 />
               </button>
             </div>
             <p id="stageCaption" class="stage-caption">
-              最左侧极细轨道栏支持 ⌘1~⌘9 秒切多引擎环境，右侧独立 Diff 面板严格区分 Agent 本轮修改归属。
+              先确认项目与模型，再输入任务。发送第一条消息后，输入框回到对话底部。
             </p>
           </div>
         </div>
@@ -1001,7 +1044,7 @@
         <div class="container">
           <div class="metrics-grid">
             <div class="metric-item">
-              <div class="metric-val">~11.5<span class="unit">MB</span></div>
+              <div class="metric-val">≈12<span class="unit">MiB</span></div>
               <div class="metric-label">完整 macOS .app 体积（含内嵌移动端与字体）</div>
             </div>
             <div class="metric-item">
@@ -1051,10 +1094,10 @@
 
             <article class="card">
               <span class="card-badge green">长对话阅读</span>
-              <h3>原生文档流富排版与安全文件预览</h3>
+              <h3>从一条回答分支到新聊天</h3>
               <p>
-                原生文档流 + 智能分页窗口杜绝动态高度重叠；支持单层思考摘要、<code>4/4 steps</code>
-                步骤进度卡、工具聚合、GFM 表格、Callout 提示、KaTeX 公式及中文文件路径点击直达预览。
+                Codex 可从任一已完成的回答分支，支持分支的 AGY 版本可从最新的已完成回答分支。
+                原对话和草稿各自保留，创建分支时不会自动发送消息。
               </p>
             </article>
 
@@ -1084,6 +1127,26 @@
                 <code>AES-256-GCM</code> 端到端加密，支持完整 Markdown、步骤卡、权限审批、Diff 与文件预览。
               </p>
             </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="container" aria-labelledby="mobile-title">
+        <div class="mobile-showcase">
+          <div>
+            <span class="card-badge teal">iOS · 移动网页</span>
+            <h2 id="mobile-title">离开 Mac，也能继续</h2>
+            <p>在 Mac 上开启扫码远控，手机配对后就能查看进度、处理审批和审查 Diff。打开新会话时，输入框就在屏幕中央。</p>
+            <p>在手机上也能展开执行过程、引用回答或分支到新聊天。请将 Mac 同步更新到 v0.3.0。</p>
+            <a href="https://github.com/hou3301-byte/FeatherCode/blob/main/docs/ios-testflight-guide.md">查看 iOS 构建指南 →</a>
+          </div>
+          <div class="phone-images">
+            <a href="./assets/screenshot-mobile-new.png">
+              <img src="./assets/screenshot-mobile-new.png" loading="lazy" width="780" height="1688" alt="手机新会话与居中输入框" />
+            </a>
+            <a href="./assets/screenshot-mobile-chat.png">
+              <img src="./assets/screenshot-mobile-chat.png" loading="lazy" width="780" height="1688" alt="手机对话、折叠过程与分支按钮" />
+            </a>
           </div>
         </div>
       </section>
@@ -1144,23 +1207,23 @@
                 <li>
                   下载
                   <a
-                    href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.2.1/FeatherCode_0.2.1_aarch64.dmg"
+                    href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.0/FeatherCode_0.3.0_aarch64.dmg"
                     style="color: var(--accent); text-decoration: underline"
-                    ><strong>FeatherCode_0.2.1_aarch64.dmg</strong></a
+                    ><strong>FeatherCode_0.3.0_aarch64.dmg</strong></a
                   >，双击并将 <strong>FeatherCode.app</strong> 拖入 <strong>Applications</strong>。
                 </li>
                 <li>
-                  当前版本暂未经过 Apple Developer 签名公证，首次打开若遇系统安全提示，可右键选择「打开」，或在终端执行下方命令放行：
+                  此包采用本地临时签名，未经 Apple Developer ID 签名或公证。可在下载目录中运行以下命令，与<a href="https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.0" style="color: var(--accent)">发行说明</a>中的 SHA-256 核对。
                 </li>
               </ol>
               <div class="code-box">
                 <div class="code-box-head">
-                  <span>Terminal · Gatekeeper 放行</span>
-                  <button class="copy-btn" type="button" data-copy="xattr -dr com.apple.quarantine /Applications/FeatherCode.app">
+                  <span>Terminal · 校验下载文件</span>
+                  <button class="copy-btn" type="button" data-copy="shasum -a 256 FeatherCode_0.3.0_aarch64.dmg">
                     复制命令
                   </button>
                 </div>
-                <pre><code>xattr -dr com.apple.quarantine /Applications/FeatherCode.app</code></pre>
+                <pre><code>shasum -a 256 FeatherCode_0.3.0_aarch64.dmg</code></pre>
               </div>
               <div class="sha-line">
                 SHA-256：<code>bfc7c40fc9f257104e5cff24d9832c6f7e898798a471f8648b17b86d2d1e0762</code>
@@ -1272,6 +1335,7 @@ bash scripts/package-macos.sh</code></pre>
         const themeLabel = document.getElementById("themeLabel");
         const tabLight = document.getElementById("tabLight");
         const tabDark = document.getElementById("tabDark");
+        const tabProcess = document.getElementById("tabProcess");
         const stageImg = document.getElementById("stageImg");
         const windowTitle = document.getElementById("windowTitle");
         const stageCaption = document.getElementById("stageCaption");
@@ -1281,16 +1345,22 @@ bash scripts/package-macos.sh</code></pre>
 
         const scenes = {
           light: {
-            src: "./assets/screenshot-light-diff.png",
-            alt: "FeatherCode 浅色暖纸三栏工作台与代码 Diff 审查界面",
-            title: "FeatherCode — Codex · 本机 macOS（浅色暖纸主题）",
-            caption: "最左侧极细轨道栏支持 ⌘1~⌘9 秒切多引擎环境，右侧独立 Diff 面板严格区分 Agent 本轮修改归属。",
+            src: "./assets/screenshot-new-chat.png",
+            alt: "FeatherCode 浅色新会话与居中输入框",
+            title: "FeatherCode · 新会话",
+            caption: "先确认项目与模型，再输入任务。发送第一条消息后，输入框回到对话底部。",
           },
           dark: {
-            src: "./assets/screenshot-dark-agy.png",
-            alt: "FeatherCode 深色暖炭模式与 AGY 步骤进度卡和额度上下文面板",
-            title: "FeatherCode — AGY · linux-dev（深色暖炭主题）",
-            caption: "深色暖炭主题下完整呈现 4/4 steps 步骤进度卡、文件修改汇总条，以及右侧实时 5 小时 / 每周额度窗口。",
+            src: "./assets/screenshot-chat-dark.png",
+            alt: "FeatherCode 深色对话与回答下方的分支操作",
+            title: "FeatherCode · 对话与分支",
+            caption: "点击回答下方的「分支」，在新聊天里沿用之前的上下文。原对话会保留。",
+          },
+          process: {
+            src: "./assets/screenshot-process.png",
+            alt: "展开后的进度消息、思考摘要和工具调用",
+            title: "FeatherCode · 执行过程",
+            caption: "想知道 Agent 做了哪些检查？展开「思考过程」，按顺序查看进度、摘要和工具调用。",
           },
         };
 
@@ -1307,6 +1377,8 @@ bash scripts/package-macos.sh</code></pre>
           tabLight.setAttribute("aria-selected", String(mode === "light"));
           tabDark.classList.toggle("active", mode === "dark");
           tabDark.setAttribute("aria-selected", String(mode === "dark"));
+          tabProcess.classList.toggle("active", mode === "process");
+          tabProcess.setAttribute("aria-selected", String(mode === "process"));
         }
 
         function setTheme(dark, syncPreview) {
@@ -1317,7 +1389,7 @@ bash scripts/package-macos.sh</code></pre>
           }
         }
 
-        // 支持 URL 参数 ?theme=dark 或 ?theme=light，否则默认浅色暖纸
+        // 支持 URL 参数 ?theme=dark 或 ?theme=light，否则默认浅色
         const urlTheme = new URLSearchParams(window.location.search).get("theme");
         if (urlTheme === "dark") {
           setTheme(true, true);
@@ -1335,6 +1407,11 @@ bash scripts/package-macos.sh</code></pre>
 
         tabDark.addEventListener("click", function () {
           setTheme(true, true);
+        });
+
+        tabProcess.addEventListener("click", function () {
+          setTheme(false, false);
+          applyScene("process");
         });
 
         stageOpenBtn.addEventListener("click", function () {

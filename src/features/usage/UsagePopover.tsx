@@ -52,24 +52,24 @@ export const UsagePopover: React.FC<UsagePopoverProps> = ({
       <Popover.Trigger asChild>
         <button
           type="button"
-          className="inline-flex items-center gap-2 rounded-full bg-surface px-3 py-1 text-xs text-muted ring-1 ring-border/80 transition-all hover:bg-surface-hover hover:text-foreground"
+          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
           title="查看账号额度与上下文占用"
         >
           <Gauge className="h-3.5 w-3.5 text-subtle" />
           {ctxPct !== null && (
-            <span className="font-mono text-[11px]">上下文 {ctxPct}%</span>
+            <span className="hidden font-mono text-[11px] @[680px]:inline">上下文 {ctxPct}%</span>
           )}
           {remainingPrimary !== null ? (
             <span
-              className={`font-mono text-[11px] ${
+              className={`hidden font-mono text-[11px] @[530px]:inline ${
                 remainingPrimary <= 10 ? "font-medium text-danger" : ""
               }`}
             >
               5h 剩 {remainingPrimary}%
             </span>
           ) : (
-            <span className="text-[11px] text-subtle">
-              {supportsRateLimits ? "额度 --" : "额度暂不可用"}
+            <span className="hidden text-[12px] text-muted @[530px]:inline">
+              {supportsRateLimits ? "额度" : "额度暂不可用"}
             </span>
           )}
         </button>

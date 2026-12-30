@@ -20,27 +20,27 @@ interface InteractiveTerminalProps {
 }
 
 const ITERM_DARK_THEME = {
-  background: "#181715",
-  foreground: "#eceae4",
-  cursor: "#e08262",
-  cursorAccent: "#181715",
+  background: "#232323",
+  foreground: "#f1f1f0",
+  cursor: "#ee967d",
+  cursorAccent: "#232323",
   selectionBackground: "rgba(224, 130, 98, 0.28)",
-  black: "#252421",
+  black: "#292929",
   red: "#e97567",
   green: "#67c587",
   yellow: "#e5b567",
   blue: "#7aa2f7",
   magenta: "#c4a3f5",
   cyan: "#6ec6c1",
-  white: "#dcd8cf",
-  brightBlack: "#6d6860",
+  white: "#dedede",
+  brightBlack: "#858585",
   brightRed: "#f48f82",
   brightGreen: "#84d9a0",
   brightYellow: "#f0c980",
   brightBlue: "#9bb9fa",
   brightMagenta: "#d5bdf8",
   brightCyan: "#8ad9d5",
-  brightWhite: "#faf9f5",
+  brightWhite: "#fdfdfc",
 };
 
 const SingleTerminalPane: React.FC<{
@@ -181,7 +181,7 @@ const SingleTerminalPane: React.FC<{
 
   return (
     <div
-      className={`h-full w-full bg-[#181715] p-2 ${active ? "block" : "hidden"}`}
+      className={`h-full w-full bg-[#232323] p-2 ${active ? "block" : "hidden"}`}
       onClick={() => termRef.current?.focus()}
     >
       <div ref={containerRef} className="h-full w-full" />
@@ -265,9 +265,9 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
   }
 
   return (
-    <div className="flex h-full flex-col bg-[#181715]">
+    <div className="flex h-full flex-col bg-[#232323]">
       {/* 终端标签与工具栏 */}
-      <div className="flex items-center justify-between gap-2 border-b border-[#2c2a27] bg-[#1f1e1b] px-2 py-1.5 text-xs">
+      <div className="flex items-center justify-between gap-2 border-b border-[#383838] bg-[#292929] px-2 py-1.5 text-xs">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {tabs.map((t) => {
             const active = t.id === activeTabId;
@@ -276,8 +276,8 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
                 key={t.id}
                 className={`group flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] transition-colors ${
                   active
-                    ? "bg-[#2c2a27] font-medium text-[#eceae4]"
-                    : "text-[#8e887e] hover:bg-[#262421] hover:text-[#dcd8cf]"
+                    ? "bg-[#383838] font-medium text-[#f1f1f0]"
+                    : "text-[#a9a9a7] hover:bg-[#323232] hover:text-[#dedede]"
                 }`}
               >
                 <button
@@ -287,7 +287,7 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      t.error ? "bg-[#e97567]" : t.exited ? "bg-[#6d6860]" : "bg-[#67c587]"
+                      t.error ? "bg-[#e97567]" : t.exited ? "bg-[#858585]" : "bg-[#67c587]"
                     }`}
                   />
                   <span>{t.title}</span>
@@ -296,7 +296,7 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
                   <button
                     type="button"
                     onClick={() => closeTab(t.id)}
-                    className="rounded p-0.5 text-[#7e7971] opacity-60 hover:bg-[#383530] hover:text-[#eceae4] hover:opacity-100"
+                    className="rounded p-0.5 text-[#a3a3a3] opacity-60 hover:bg-[#424242] hover:text-[#f1f1f0] hover:opacity-100"
                     title="关闭标签页"
                   >
                     <X className="h-3 w-3" />
@@ -308,7 +308,7 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
           <button
             type="button"
             onClick={createTab}
-            className="rounded-lg p-1 text-[#8e887e] transition-colors hover:bg-[#2c2a27] hover:text-[#eceae4]"
+            className="rounded-lg p-1 text-[#a9a9a7] transition-colors hover:bg-[#383838] hover:text-[#f1f1f0]"
             title="新建交互式终端标签页"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -319,7 +319,7 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
           <button
             type="button"
             onClick={restartActiveTab}
-            className="rounded-lg p-1 text-[#8e887e] transition-colors hover:bg-[#2c2a27] hover:text-[#eceae4]"
+            className="rounded-lg p-1 text-[#a9a9a7] transition-colors hover:bg-[#383838] hover:text-[#f1f1f0]"
             title="重启当前终端会话"
           >
             <RotateCw className="h-3.5 w-3.5" />
@@ -332,7 +332,7 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
                 void codexService.ptyWrite(active.sessionId, "\x0c");
               }
             }}
-            className="rounded-lg p-1 text-[#8e887e] transition-colors hover:bg-[#2c2a27] hover:text-[#eceae4]"
+            className="rounded-lg p-1 text-[#a9a9a7] transition-colors hover:bg-[#383838] hover:text-[#f1f1f0]"
             title="清屏 (Ctrl+L)"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -340,10 +340,10 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
           <button
             type="button"
             onClick={() => void handleOpenExternalIterm()}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#2c2a27] px-2 py-1 text-[11px] text-[#dcd8cf] transition-colors hover:bg-[#3a3732]"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#383838] px-2 py-1 text-[11px] text-[#dedede] transition-colors hover:bg-[#424242]"
             title="在外部 iTerm2 / Terminal.app 中打开当前环境与目录"
           >
-            <ExternalLink className="h-3 w-3 text-[#e08262]" />
+            <ExternalLink className="h-3 w-3 text-[#ee967d]" />
             <span>iTerm</span>
           </button>
         </div>
@@ -352,12 +352,12 @@ export const InteractiveTerminal: React.FC<InteractiveTerminalProps> = ({ envId,
       {/* 真实 xterm.js PTY 渲染区 */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {tabs.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-[#8e887e]">
+          <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-[#a9a9a7]">
             <span>暂无活跃终端</span>
             <button
               type="button"
               onClick={createTab}
-              className="rounded-xl bg-[#e08262] px-3 py-1.5 text-xs font-medium text-[#181715]"
+              className="rounded-xl bg-[#ee967d] px-3 py-1.5 text-xs font-medium text-[#232323]"
             >
               新建交互终端
             </button>

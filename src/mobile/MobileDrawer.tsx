@@ -1,16 +1,16 @@
+import { AgentIcon } from "@/components/AgentIcon";
 import React, { useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
   Folder,
+  GitFork,
   LogOut,
   Moon,
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
   Sun,
-  Terminal,
   X,
 } from "lucide-react";
 import { deriveThreadTitle } from "@/i18n/zhCN";
@@ -211,19 +211,15 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                   key={p.id}
                   type="button"
                   onClick={() => onSelectEnv(p.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
                     selected
                       ? isAgy
-                        ? "border-accent/60 bg-accent-subtle text-foreground"
-                        : "border-codex/60 bg-codex-subtle text-foreground"
-                      : "border-border bg-surface text-muted"
+                        ? "bg-accent-subtle text-foreground"
+                        : "bg-codex-subtle text-foreground"
+                      : "bg-surface text-muted"
                   }`}
                 >
-                  {isAgy ? (
-                    <Sparkles className="h-3 w-3 text-accent" />
-                  ) : (
-                    <Terminal className="h-3 w-3 text-codex" />
-                  )}
+                  <AgentIcon kind={p.agentKind} className={`size-4 shrink-0 ${isAgy ? "text-accent" : "text-codex"}`} />
                   <span className="max-w-[110px] truncate">{p.name}</span>
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
@@ -284,7 +280,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                 const collapsed = !!collapsedGroups[g.path];
                 return (
                   <div key={g.path}>
-                    <div className="flex items-center justify-between rounded-lg px-2 py-1.5 text-xs hover:bg-surface-hover/70">
+                    <div className="flex items-center justify-between rounded-lg px-2 py-1.5 text-[13px] hover:bg-surface-hover/70">
                       <button
                         type="button"
                         onClick={() =>
@@ -331,12 +327,13 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                                 onSelectThread(t.id);
                                 onClose();
                               }}
-                              className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] transition-colors ${
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors ${
                                 active
-                                  ? "bg-surface font-medium text-foreground shadow-2xs ring-1 ring-border"
+                                  ? "bg-surface-hover font-medium text-foreground"
                                   : "text-muted hover:bg-surface-hover/70 hover:text-foreground"
                               }`}
                             >
+                              {t.forkedFromId && <GitFork className="size-4 shrink-0 text-subtle" aria-label="会话分支" />}
                               <span className="min-w-0 flex-1 truncate">
                                 {deriveThreadTitle(t.name, t.preview)}
                               </span>
