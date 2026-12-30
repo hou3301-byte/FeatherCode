@@ -495,7 +495,9 @@ export const MessageList: React.FC<MessageListProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef(0);
+  const scrollSignalRafRef = useRef(0);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [scrollSignal, setScrollSignal] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   // 超长会话默认渲染最新 120 行，用户可向上点击展开更早记录；始终使用浏览器原生文档流，杜绝任何定位重叠
   const [visibleLimit, setVisibleLimit] = useState(120);
@@ -635,6 +637,12 @@ export const MessageList: React.FC<MessageListProps> = ({
       setAutoScroll(true);
     } else if (curTop < prevTop - 4) {
       setAutoScroll(false);
+    }
+    if (!scrollSignalRafRef.current) {
+      scrollSignalRafRef.current = requestAnimationFrame(() => {
+        scrollSignalRafRef.current = 0;
+        setScrollSignal((n) => n + 1);
+      });
     }
   };
 
@@ -991,6 +999,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         anchors={promptAnchors}
         scrollContainerRef={scrollRef}
         variant="desktop"
+        scrollSignal={scrollSignal}
         onBeforeJump={handleBeforePromptJump}
       />
 

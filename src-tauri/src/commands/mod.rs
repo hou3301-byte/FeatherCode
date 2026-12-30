@@ -416,15 +416,36 @@ pub async fn archive_thread(
     thread_id: String,
     archived: bool,
 ) -> Result<Value, String> {
+    // AGY (ACP) 无原生归档 RPC，直接由前端本地按 envId 持久化归档状态
+    if state.manager.get_agent_kind(&env_id).await? == AgentKind::Agy {
+        return Ok(json!({ "localOnly": true, "archived": archived }));
+    }
     let method = if archived {
         "thread/archive"
     } else {
         "thread/unarchive"
     };
-    state
+    match state
         .manager
         .rpc_call(&env_id, method, Some(json!({ "threadId": thread_id })), 15)
         .await
+    {
+        Ok(val) => Ok(val),
+        Err(err) => {
+            // 新建尚未发消息落盘的空会话在 Codex 服务端尚未生成 rollout 文件，降级为本地归档
+            let lower = err.to_lowercase();
+            if lower.contains("rollout")
+                || lower.contains("not found")
+                || lower.contains("no such file")
+                || lower.contains("does not exist")
+                || lower.contains("not persisted")
+            {
+                Ok(json!({ "localOnly": true, "archived": archived, "reason": "unpersisted" }))
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 #[tauri::command]

@@ -325,7 +325,9 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
+  const scrollSignalRafRef = useRef(0);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [scrollSignal, setScrollSignal] = useState(0);
 
   const hasRunningTurn = turns.some((t) => t.status === "inProgress") || Boolean(streamingDelta);
   const promptAnchors = useMemo(() => extractTurnPromptAnchors(turns), [turns]);
@@ -355,6 +357,12 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
     const isNearBottom = dist < 80;
     pinnedRef.current = isNearBottom;
     setShowJumpBottom(!isNearBottom);
+    if (!scrollSignalRafRef.current) {
+      scrollSignalRafRef.current = requestAnimationFrame(() => {
+        scrollSignalRafRef.current = 0;
+        setScrollSignal((n) => n + 1);
+      });
+    }
   };
 
   const scrollToBottom = () => {
@@ -462,6 +470,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
         anchors={promptAnchors}
         scrollContainerRef={scrollRef}
         variant="mobile"
+        scrollSignal={scrollSignal}
         onBeforeJump={() => {
           pinnedRef.current = false;
           setShowJumpBottom(true);

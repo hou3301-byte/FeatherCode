@@ -49,10 +49,24 @@ export function extractTurnPromptAnchors(turns: TurnRecord[]): PromptAnchorItem[
   return result;
 }
 
+/** 一次扫描容器内全部 [data-prompt-anchor] 节点，避免 CSS.escape 在数字开头 UUIDv7 等 ID 上的选择器问题 */
+function collectAnchorNodes(container: HTMLElement): Map<string, HTMLElement> {
+  const map = new Map<string, HTMLElement>();
+  const nodes = container.querySelectorAll<HTMLElement>("[data-prompt-anchor]");
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    const id = node.getAttribute("data-prompt-anchor");
+    if (id) map.set(id, node);
+  }
+  return map;
+}
+
 interface PromptJumpRailProps {
   anchors: PromptAnchorItem[];
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   variant: "desktop" | "mobile";
+  /** 可选：父容器 onScroll 递增的信号，双保险保证滚动实时同步 */
+  scrollSignal?: number;
   /** 在跳转到目标锚点前执行（例如桌面端展开更早折叠消息、关闭自动贴底） */
   onBeforeJump?: (anchorId: string) => void;
 }
@@ -61,34 +75,42 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
   anchors,
   scrollContainerRef,
   variant,
+  scrollSignal = 0,
   onBeforeJump,
 }) => {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [desktopHoverOpen, setDesktopHoverOpen] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
+  const railContainerRef = useRef<HTMLDivElement | null>(null);
+  const dotRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const jumpLockUntilRef = useRef<number>(0);
 
   // 根据当前滚动位置计算正在阅读的问题锚点
   const syncActiveAnchor = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container || anchors.length === 0) return;
+    // 点击平滑跳转动画期间暂不覆盖用户刚选中的目标锚点
+    if (Date.now() < jumpLockUntilRef.current) return;
 
-    const containerRect = container.getBoundingClientRect();
-    // 判定基准线：视口顶部偏下约 28% 处，翻阅自然跟手
-    const probeY = containerRect.top + Math.min(180, containerRect.height * 0.28);
-    let bestId = anchors[0].anchorId;
+    const nodeMap = collectAnchorNodes(container);
+    const renderedAnchors = anchors.filter((a) => nodeMap.has(a.anchorId));
+    if (renderedAnchors.length === 0) return;
 
-    // 若已滚到底部附近，直接高亮最后一个问题
-    const distBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (distBottom < 36) {
-      setActiveId(anchors[anchors.length - 1].anchorId);
+    // 滚动到极底部（<= 16px）且确实存在可滚距离时，高亮最后一个问题
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (maxScroll > 20 && maxScroll - container.scrollTop <= 16) {
+      setActiveId(renderedAnchors[renderedAnchors.length - 1].anchorId);
       return;
     }
 
-    for (const item of anchors) {
-      const node = container.querySelector<HTMLElement>(
-        `[data-prompt-anchor="${CSS.escape(item.anchorId)}"]`
-      );
+    const containerRect = container.getBoundingClientRect();
+    // 判定基准线：视口顶部偏下约 32% 处，上下滑动切换自然跟手
+    const probeY = containerRect.top + Math.min(200, Math.max(72, containerRect.height * 0.32));
+
+    let bestId = renderedAnchors[0].anchorId;
+    for (const item of renderedAnchors) {
+      const node = nodeMap.get(item.anchorId);
       if (!node) continue;
       const top = node.getBoundingClientRect().top;
       if (top <= probeY) {
@@ -100,12 +122,13 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
     setActiveId(bestId);
   }, [anchors, scrollContainerRef]);
 
+  // 直接绑定容器 scroll 监听（含父容器 ResizeObserver）
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container || anchors.length < 2) return;
 
     let rafId = 0;
-    const onScroll = () => {
+    const scheduleSync = () => {
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
@@ -114,12 +137,33 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
     };
 
     syncActiveAnchor();
-    container.addEventListener("scroll", onScroll, { passive: true });
+    container.addEventListener("scroll", scheduleSync, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(scheduleSync);
+      ro.observe(container);
+    }
     return () => {
-      container.removeEventListener("scroll", onScroll);
+      container.removeEventListener("scroll", scheduleSync);
+      ro?.disconnect();
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [anchors, scrollContainerRef, syncActiveAnchor]);
+
+  // 响应父组件 onScroll 传入的 scrollSignal（避免 ref 挂载时序漏绑）
+  useEffect(() => {
+    if (anchors.length < 2) return;
+    syncActiveAnchor();
+  }, [scrollSignal, anchors.length, syncActiveAnchor]);
+
+  // 轨道圆点很多时，自动让当前高亮圆点保持在轨道可视范围内
+  useEffect(() => {
+    if (!activeId || variant !== "desktop") return;
+    const dot = dotRefs.current.get(activeId);
+    if (dot && typeof dot.scrollIntoView === "function") {
+      dot.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeId, variant]);
 
   useEffect(() => {
     return () => {
@@ -133,13 +177,12 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
       setActiveId(anchorId);
       setMobileSheetOpen(false);
       setDesktopHoverOpen(false);
+      jumpLockUntilRef.current = Date.now() + 450;
 
       const attemptScroll = (retries: number) => {
         const container = scrollContainerRef.current;
         if (!container) return;
-        const target = container.querySelector<HTMLElement>(
-          `[data-prompt-anchor="${CSS.escape(anchorId)}"]`
-        );
+        const target = collectAnchorNodes(container).get(anchorId);
         if (!target) {
           if (retries > 0) {
             requestAnimationFrame(() => attemptScroll(retries - 1));
@@ -158,7 +201,7 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
         }, 1200);
       };
 
-      requestAnimationFrame(() => attemptScroll(6));
+      requestAnimationFrame(() => attemptScroll(8));
     },
     [onBeforeJump, scrollContainerRef]
   );
@@ -187,7 +230,7 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
                   item.isLong ? "h-3 w-1" : "h-1.5 w-1.5"
                 } ${
                   isActive
-                    ? "scale-125 bg-foreground"
+                    ? "scale-125 bg-accent"
                     : "bg-foreground/22"
                 }`}
               />
@@ -324,6 +367,7 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
 
       {/* 右侧圆点与竖胶囊指示轨 */}
       <div
+        ref={railContainerRef}
         className="flex max-h-[64vh] flex-col items-center gap-2 overflow-y-auto rounded-full px-1.5 py-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         aria-label="会话问题跳转导航"
       >
@@ -332,6 +376,10 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
           return (
             <button
               key={item.anchorId}
+              ref={(el) => {
+                if (el) dotRefs.current.set(item.anchorId, el);
+                else dotRefs.current.delete(item.anchorId);
+              }}
               type="button"
               onClick={() => jumpToAnchor(item.anchorId)}
               title={`#${item.index} ${item.preview}`}
@@ -343,8 +391,8 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
                   item.isLong ? "h-3.5 w-1.5" : "h-2 w-2"
                 } ${
                   isActive
-                    ? "scale-110 bg-foreground/85"
-                    : "bg-foreground/20 group-hover:scale-125 group-hover:bg-foreground/55"
+                    ? "scale-125 bg-accent shadow-xs"
+                    : "bg-foreground/22 group-hover:scale-125 group-hover:bg-foreground/55"
                 }`}
               />
             </button>

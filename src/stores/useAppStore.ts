@@ -43,6 +43,34 @@ export interface QueuedMessage {
   createdAt: number;
 }
 
+const LOCAL_ARCHIVED_STORAGE_KEY = "feathercode.localArchivedByEnv.v1";
+
+function loadLocalArchivedByEnv(): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ARCHIVED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k] = v.filter((x): x is string => typeof x === "string");
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalArchivedByEnv(map: Record<string, string[]>) {
+  try {
+    window.localStorage.setItem(LOCAL_ARCHIVED_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // 忽略隐私模式或配额异常
+  }
+}
+
 const DEFAULT_PREFERENCES: AppUiPreferences = {
   theme: "system",
   fontSize: 14,
@@ -679,14 +707,22 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     refreshThreads: async (envId, opts) => {
       if (get().envStates[envId]?.connectionState !== "connected") return;
+      const wantArchived = opts?.archived ?? get().showArchived;
+      const isAgy = get().envProfiles.find((p) => p.id === envId)?.agentKind === "agy";
+      const localArchivedSet = new Set(loadLocalArchivedByEnv()[envId] ?? []);
       try {
         const res = await codexService.listThreads({
           envId,
           searchTerm: opts?.searchTerm ?? (get().searchQuery || null),
-          archived: opts?.archived ?? (get().showArchived ? true : false),
+          archived: wantArchived,
           limit: 80,
         });
-        const list = (res.data ?? []) as ThreadSummary[];
+        const rawList = (res.data ?? []) as ThreadSummary[];
+        const list = wantArchived
+          ? isAgy
+            ? rawList.filter((t) => localArchivedSet.has(t.id))
+            : rawList
+          : rawList.filter((t) => !localArchivedSet.has(t.id));
         // 自动将历史会话里的 cwd 收录到当前环境最近项目（不重复）
         const existingProjects = get().projectsByEnv[envId] ?? [];
         const existingSet = new Set(existingProjects.map((p) => p.path));
@@ -920,7 +956,38 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     archiveThread: async (envId, threadId, archived) => {
-      await codexService.archiveThread(envId, threadId, archived);
+      let localOnly = false;
+      try {
+        const res = (await codexService.archiveThread(envId, threadId, archived)) as
+          | { localOnly?: boolean }
+          | undefined;
+        localOnly = Boolean(res?.localOnly);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        // 新建未发消息的空会话或不支持归档的环境自动降级为本地归档，避免点击无效
+        const envState = get().envStates[envId];
+        const turns = envState?.turnsByThread[threadId] ?? [];
+        const isEmptyThread = turns.length === 0;
+        const isAgy = get().envProfiles.find((p) => p.id === envId)?.agentKind === "agy";
+        if (isEmptyThread || isAgy || /rollout|not found|not persisted|method not found/i.test(msg)) {
+          localOnly = true;
+        } else {
+          get().showToast("error", `${archived ? "归档" : "恢复"}会话失败：${msg}`);
+          return;
+        }
+      }
+
+      // 同步本地归档集合（保证本地归档的空会话/AGY 会话刷新列表不会复活，且可在已归档视图恢复）
+      const map = loadLocalArchivedByEnv();
+      const setIds = new Set(map[envId] ?? []);
+      if (archived) {
+        if (localOnly) setIds.add(threadId);
+      } else {
+        setIds.delete(threadId);
+      }
+      map[envId] = Array.from(setIds);
+      saveLocalArchivedByEnv(map);
+
       set((s) => {
         const cur = s.envStates[envId];
         if (!cur) return s;
@@ -935,6 +1002,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           },
         };
       });
+      get().showToast("info", archived ? "已归档会话" : "已取消归档");
     },
 
     togglePinThread: async (envId, threadId) => {
