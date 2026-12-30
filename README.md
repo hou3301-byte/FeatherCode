@@ -15,7 +15,7 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.0-B55339?style=flat-square" alt="Release v0.3.0" /></a>
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.1-B55339?style=flat-square" alt="Release v0.3.1" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Mobile%20PWA%20%C2%B7%20iOS-1D1C1A?style=flat-square" alt="macOS 13+ / Mobile" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
   <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
@@ -29,7 +29,7 @@
 
 ---
 
-## v0.3.0 界面预览
+## v0.3.1 界面预览
 
 ### 从新会话开始
 
@@ -47,12 +47,18 @@
 
 ### 在手机上继续
 
-iOS 与移动网页共享新会话布局、过程折叠和分支操作。请同步更新 Mac 端以启用分支功能。截图使用演示项目和对话。
+手机发出第一条消息后，新会话会出现在侧栏，所属项目按最近活动排序。点输入框下方的项目名可以切换目录，也可以浏览 Mac 或 SSH 主机上的目录、添加已有项目或新建文件夹。请把 Mac 端同步更新到 0.3.1。
+
+输入框内可切换模型。当前模型支持自定义思考深度时，旁边会列出该模型实际提供的选项。
+
+iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛（需机型支持）。卡片只显示任务状态、引擎、数量和计时。没有接入远程推送，iOS 暂停应用后可能延迟更新，超过两分钟未同步时会提示「等待同步」。下图为演示项目与对话。
 
 <p align="center">
-  <img src="./docs/assets/screenshot-mobile-new.png" width="34%" alt="手机新会话与居中输入框" />
+  <img src="./docs/assets/screenshot-mobile-new.png" width="30%" alt="手机新会话、模型与思考深度选择" />
   &nbsp;&nbsp;
-  <img src="./docs/assets/screenshot-mobile-chat.png" width="34%" alt="手机对话中的过程折叠、引用、侧边追问和分支" />
+  <img src="./docs/assets/screenshot-mobile-create.png" width="30%" alt="选择父目录并新建项目" />
+  &nbsp;&nbsp;
+  <img src="./docs/assets/screenshot-mobile-chat.png" width="30%" alt="手机对话中的过程折叠、引用、侧边追问和分支" />
 </p>
 
 ---
@@ -93,7 +99,7 @@ iOS 与移动网页共享新会话布局、过程折叠和分支操作。请同�
 
 ### 方式一：直接下载安装包（推荐）
 
-[下载 FeatherCode 0.3.0 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.0/FeatherCode_0.3.0_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.0) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
+[下载 FeatherCode 0.3.1 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.1/FeatherCode_0.3.1_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.1) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 此包使用本地临时签名，未经 Apple Developer ID 签名或公证。建议先对照发行说明核对 DMG 的 SHA-256。首次启动若遇系统提示，请在确认来源后前往「系统设置 → 隐私与安全性」处理。

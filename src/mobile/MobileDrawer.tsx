@@ -1,9 +1,11 @@
+import { activityTime } from "./threadList";
 import { AgentIcon } from "@/components/AgentIcon";
 import React, { useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
   Folder,
+  FolderPlus,
   GitFork,
   LogOut,
   Moon,
@@ -37,6 +39,7 @@ interface MobileDrawerProps {
   onSelectEnv: (envId: string) => void;
   onConnectEnv: (envId: string) => void;
   onSelectThread: (threadId: string) => void;
+  onChooseProject: () => void;
   onNewThread: (cwd?: string | null) => void;
   onRefresh: () => void;
   onLogout: () => void;
@@ -65,6 +68,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   onSelectEnv,
   onConnectEnv,
   onSelectThread,
+  onChooseProject,
   onNewThread,
   onRefresh,
   onLogout,
@@ -72,14 +76,17 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   const [query, setQuery] = useState("");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
+  const activePath = threads.find((t) => t.id === activeThreadId)?.cwd;
+  React.useEffect(() => {
+    setQuery("");
+    const path = activePath;
+    if (path) setCollapsedGroups((prev) => ({ ...prev, [path.replace(/\/+$/, "") || "/"]: false }));
+  }, [activeThreadId, activeEnvId, activePath]);
+
   const activeSnap = activeEnvId ? snapshots[activeEnvId] : undefined;
   const isConnected = activeSnap?.state === "connected";
 
   const grouped = useMemo(() => {
-    const toEpochSec = (ts?: number | null) => {
-      if (!ts || !Number.isFinite(ts)) return 0;
-      return ts > 1_000_000_000_000 ? Math.floor(ts / 1000) : ts;
-    };
     const normalizePath = (p: string) => {
       const trimmed = p.trim();
       return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
@@ -96,7 +103,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
         : [...threads]
     ).sort(
       (a, b) =>
-        toEpochSec(b.updatedAt || b.createdAt) - toEpochSec(a.updatedAt || a.createdAt)
+        activityTime(b.updatedAt || b.createdAt) - activityTime(a.updatedAt || a.createdAt)
     );
 
     const map = new Map<
@@ -111,7 +118,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
           map.set(norm, {
             items: [],
             latestThreadTs: 0,
-            fallbackTs: toEpochSec(p.lastOpenedAt),
+            fallbackTs: activityTime(p.lastOpenedAt),
           });
         }
       }
@@ -120,7 +127,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
       const key = t.cwd ? normalizePath(t.cwd) : "__other__";
       const entry = map.get(key) ?? { items: [], latestThreadTs: 0, fallbackTs: 0 };
       entry.items.push(t);
-      const ts = toEpochSec(t.updatedAt || t.createdAt);
+      const ts = activityTime(t.updatedAt || t.createdAt);
       if (ts > entry.latestThreadTs) entry.latestThreadTs = ts;
       map.set(key, entry);
     }
@@ -267,6 +274,16 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
             <Plus className="h-4 w-4" />
           </button>
         </div>
+
+        {isConnected && (
+          <button
+            type="button"
+            onClick={() => { onClose(); onChooseProject(); }}
+            className="mx-3 mb-1 inline-flex min-h-10 items-center gap-2 rounded-lg px-2 text-[13px] text-muted active:bg-surface-hover"
+          >
+            <FolderPlus className="size-4" />添加或新建项目
+          </button>
+        )}
 
         {/* 按项目分组的可折叠会话树 */}
         <div className="flex-1 overflow-y-auto px-2.5 pb-4">

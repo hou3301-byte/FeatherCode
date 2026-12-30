@@ -1,4 +1,5 @@
 pub mod e2ee;
+mod projects;
 pub mod relay_client;
 pub mod tunnel;
 
@@ -643,6 +644,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/bootstrap", get(api_bootstrap))
         .route("/api/envs/{env_id}/connect", post(api_connect_env))
         .route("/api/envs/{env_id}/disconnect", post(api_disconnect_env))
+        .route("/api/envs/{env_id}/projects", post(projects::save_project))
         .route("/api/envs/{env_id}/threads", get(api_list_threads).post(api_start_thread))
         .route("/api/envs/{env_id}/threads/{thread_id}", get(api_read_thread))
         .route("/api/envs/{env_id}/threads/{thread_id}/fork", post(api_fork_thread))
@@ -946,6 +948,7 @@ async fn api_bootstrap(
         "profiles": profiles,
         "snapshots": snapshots,
         "projectsByEnv": projects_by_env,
+        "supportsProjectManagement": true,
         "pendingApprovals": pending_approvals,
     }))
 }
@@ -998,7 +1001,9 @@ async fn api_list_threads(
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
     let mut params = serde_json::Map::new();
-    params.insert("limit".to_string(), json!(q.limit.unwrap_or(50)));
+    params.insert("limit".to_string(), json!(q.limit.unwrap_or(80)));
+    params.insert("sortKey".to_string(), json!("updated_at"));
+    params.insert("sortDirection".to_string(), json!("desc"));
     if let Some(cwd) = q.cwd.filter(|s| !s.trim().is_empty()) {
         params.insert("cwd".to_string(), json!(cwd));
     }

@@ -43,6 +43,7 @@ new_script = """      - script: |
             fi
             CONF_LOWER="$(echo "${CONFIGURATION:-release}" | tr '[:upper:]' '[:lower:]')"
             if [ "$CONF_LOWER" = "release" ]; then
+              export TAURI_CONFIG='{"build":{"devUrl":null}}'
               cargo build --manifest-path "$TAURI_MOBILE_DIR/Cargo.toml" --target "$TARGET_TRIPLE" --release --features tauri/custom-protocol
               LIB_SRC="$TAURI_MOBILE_DIR/target/$TARGET_TRIPLE/release/libfeathercode_mobile_lib.a"
             else
@@ -98,7 +99,9 @@ elif "CODE_SIGN_STYLE:" not in text:
 import json
 conf_path = yml_path.parents[2] / "tauri.conf.json"
 if conf_path.exists():
-    app_ver = json.loads(conf_path.read_text(encoding="utf-8")).get("version")
+    config = json.loads(conf_path.read_text(encoding="utf-8"))
+    app_ver = config.get("version")
+    build_number = build_number or config.get("bundle", {}).get("iOS", {}).get("bundleVersion")
     if app_ver:
         text = re.sub(
             r'(?m)^        CFBundleShortVersionString: .*$',
@@ -109,6 +112,62 @@ if conf_path.exists():
 # 6. 若传入 Build Number，同步替换 CFBundleVersion
 if build_number:
     text = re.sub(r'(?m)^        CFBundleVersion: .*$', f'        CFBundleVersion: "{build_number}"', text)
+
+# 7. 生成 WidgetKit 扩展，主程序与扩展共享状态类型。生成目录可随时重建。
+marker = "  # FeatherCode Live Activity"
+text = text.split(marker)[0].rstrip()
+if "NSSupportsLiveActivities:" not in text:
+    text = text.replace("        LSRequiresIPhoneOS: true", "        LSRequiresIPhoneOS: true\n        NSSupportsLiveActivities: true")
+text = re.sub(r"(?m)^      - path: \.\./\.\./ios/Task(?:Attributes|Activity)\.swift\n", "", text)
+text = text.replace("      - path: Assets.xcassets", """      - path: ../../ios/TaskAttributes.swift
+      - path: ../../ios/TaskActivity.swift
+      - path: Assets.xcassets""", 1)
+if "      - target: FeatherCodeActivity" not in text:
+    text = text.replace("    dependencies:", """    dependencies:
+      - target: FeatherCodeActivity
+        embed: true""", 1)
+if "        SWIFT_VERSION:" not in text:
+    text = text.replace("        ENABLE_BITCODE:", '        SWIFT_VERSION: "5.0"\n        ENABLE_BITCODE:', 1)
+def value(key):
+    return re.search(rf'(?m)^ +{key}: *([^\n]+)', text).group(1).strip().strip('"')
+
+text += f"""
+{marker}
+  FeatherCodeActivity:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: ../../ios/TaskAttributes.swift
+      - path: ../../ios/TaskWidget.swift
+    settings:
+      groups: [app]
+      base:
+        PRODUCT_NAME: FeatherCodeActivity
+        PRODUCT_BUNDLE_IDENTIFIER: {value("PRODUCT_BUNDLE_IDENTIFIER")}.activity
+        SWIFT_VERSION: "5.0"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: FeatherCodeActivity/Info.plist
+      properties:
+        CFBundleDisplayName: FeatherCode
+        CFBundleShortVersionString: "{value("CFBundleShortVersionString")}"
+        CFBundleVersion: "{value("CFBundleVersion")}"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+"""
+main = yml_path.parent / "Sources" / "feathercode-mobile" / "main.mm"
+source = main.read_text()
+if "fc_register_activity_handler" not in source:
+    if "ffi::start_app();" not in source:
+        raise SystemExit("未找到 Tauri iOS 入口")
+    source = """#include <stdint.h>
+extern "C" void fc_update_activity(int32_t, int32_t, int32_t, int64_t);
+extern "C" void fc_register_activity_handler(decltype(&fc_update_activity));
+
+""" + source.replace("ffi::start_app();", "fc_register_activity_handler(fc_update_activity);\n    ffi::start_app();")
+    main.write_text(source)
 
 yml_path.write_text(text, encoding="utf-8")
 print("project.yml updated successfully")

@@ -1,9 +1,15 @@
+import { useLiveActivity } from "./useLiveActivity";
+import { MobileModelPicker, resolveModelChoice, type ModelChoice } from "./MobileModelPicker";
+import { MobileProjectPicker } from "./MobileProjectPicker";
+import { reconcileThreads, upsertSummary } from "./threadList";
 import { useThreadDraft } from "@/hooks/useThreadDraft";
 import { NewChatGreeting, ProjectLabel } from "@/features/chat/NewChatGreeting";
 import { AgentIcon } from "@/components/AgentIcon";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
+  ChevronDown,
+  FolderPlus,
   FileDiff,
   Gauge,
   Menu,
@@ -178,6 +184,11 @@ export const MobileApp: React.FC = () => {
   const [loadingThreads, setLoadingThreads] = useState(false);
 
   // UI 抽屉/弹窗与输入状态
+  const [projectPicker, setProjectPicker] = useState(false);
+  const [canSaveProjects, setCanSaveProjects] = useState(false);
+  const [selectedPaths, setSelectedPaths] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, ModelChoice>>({});
+  const listRequests = useRef(new Map<string, number>());
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [diffSheetOpen, setDiffSheetOpen] = useState(false);
   const [diffSheetRaw, setDiffSheetRaw] = useState("");
@@ -214,6 +225,9 @@ export const MobileApp: React.FC = () => {
   const [sideStreamingDelta, setSideStreamingDelta] = useState("");
   const [sideSending, setSideSending] = useState(false);
 
+  const { onEvent: trackEvent, onRead: trackRead } = useLiveActivity(
+    authed, booting, wsConnected, profiles, pendingApprovals
+  );
   const isComposingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -298,12 +312,13 @@ export const MobileApp: React.FC = () => {
         compact: true,
       });
       if (activeEnvIdRef.current === envId && sideThreadIdRef.current === threadId && thread) {
+        trackRead(envId, thread);
         setSideThread(thread);
       }
     } catch {
       // ignore
     }
-  }, []);
+  }, [trackRead]);
 
   useEffect(() => {
     threadsByEnvRef.current = threadsByEnv;
@@ -316,15 +331,33 @@ export const MobileApp: React.FC = () => {
   }, [toast]);
 
   const loadThreads = useCallback(async (envId: string) => {
+    const request = (listRequests.current.get(envId) ?? 0) + 1;
+    listRequests.current.set(envId, request);
     setLoadingThreads(true);
     try {
       const list = await companionApi.listThreads(envId);
-      setThreadsByEnv((prev) => ({ ...prev, [envId]: list }));
+      if (listRequests.current.get(envId) !== request) return;
+      const now = Date.now();
+      setThreadsByEnv((prev) => ({
+        ...prev, [envId]: reconcileThreads(prev[envId] ?? [], list, now),
+      }));
     } catch {
       // ignore if disconnected
     } finally {
-      setLoadingThreads(false);
+      if (listRequests.current.get(envId) === request) setLoadingThreads(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (drawerOpen && activeEnvId && snapshots[activeEnvId]?.state === "connected") {
+      void loadThreads(activeEnvId);
+    }
+  }, [drawerOpen, activeEnvId, snapshots, loadThreads]);
+
+  const recordThread = useCallback((envId: string, thread: ThreadSummary) => {
+    setThreadsByEnv((prev) => ({
+      ...prev, [envId]: upsertSummary(prev[envId] ?? [], thread),
+    }));
   }, []);
 
   const openThread = useCallback(
@@ -429,6 +462,10 @@ export const MobileApp: React.FC = () => {
           }
         }
         if (openThreadSeqRef.current !== seq || activeEnvIdRef.current !== envId) return;
+        if (mergedThread) {
+          recordThread(envId, mergedThread);
+          if (!opts?.initialPage) trackRead(envId, mergedThread);
+        }
         setActiveThread(mergedThread);
         setThreadPagination(pagination);
         setThreadTailLimit(targetTail);
@@ -444,7 +481,7 @@ export const MobileApp: React.FC = () => {
         }
       }
     },
-    [threadTailLimit]
+    [threadTailLimit, recordThread, trackRead]
   );
 
   const handleLoadMoreTurns = useCallback(() => {
@@ -458,6 +495,7 @@ export const MobileApp: React.FC = () => {
     setProfiles(data.profiles);
     setSnapshots(data.snapshots);
     setProjectsByEnv(data.projectsByEnv);
+    setCanSaveProjects(data.supportsProjectManagement === true);
     setPendingApprovals(data.pendingApprovals);
 
     setActiveEnvId((prev) => {
@@ -479,6 +517,7 @@ export const MobileApp: React.FC = () => {
 
   const handleWsEvent = useCallback(
     (ev: AppEvent) => {
+      trackEvent(ev);
       if (ev.kind === "serverRequest") {
         const idStr = JSON.stringify(ev.requestId);
         setPendingApprovals((prev) => [
@@ -508,24 +547,32 @@ export const MobileApp: React.FC = () => {
         }
 
         const tid = typeof ev.params?.threadId === "string" ? ev.params.threadId : null;
+        if (ev.method === "thread/started") {
+          const thread = ev.params?.thread as ThreadSummary | undefined;
+          if (thread?.id) recordThread(ev.envId, { ...thread, updatedAt: Date.now() });
+        }
+        if (tid && ev.method === "thread/archived") {
+          setThreadsByEnv((prev) => ({
+            ...prev, [ev.envId]: (prev[ev.envId] ?? []).filter((t) => t.id !== tid),
+          }));
+        }
         if (tid && (ev.method === "turn/started" || ev.method === "turn/completed")) {
-          const nowSec = Math.floor(Date.now() / 1000);
+          const updatedAt = Date.now();
           setThreadsByEnv((prev) => {
-            const list = prev[ev.envId];
-            if (!list) return prev;
+            const list = prev[ev.envId] ?? [];
+            const current = list.find((t) => t.id === tid);
+            if (!current) return prev;
             return {
               ...prev,
-              [ev.envId]: list.map((t) =>
-                t.id === tid
-                  ? {
-                      ...t,
-                      updatedAt: nowSec,
-                      status: ev.method === "turn/started" ? { type: "active" } : { type: "idle" },
-                    }
-                  : t
-              ),
+              [ev.envId]: upsertSummary(list, {
+                ...current, updatedAt,
+                status: { type: ev.method === "turn/started" ? "active" : "idle" },
+              }),
             };
           });
+          if (ev.method === "turn/completed" || !threadsByEnvRef.current[ev.envId]?.some((t) => t.id === tid)) {
+            void loadThreads(ev.envId);
+          }
         }
         if (tid && (ev.envId !== activeEnvIdRef.current || tid !== activeThreadIdRef.current)) {
           if (ev.method === "turn/completed" || ev.method === "turn/started") {
@@ -580,7 +627,7 @@ export const MobileApp: React.FC = () => {
         }
       }
     },
-    [loadBootstrap, loadSideThread, openThread]
+    [loadBootstrap, loadSideThread, openThread, loadThreads, recordThread, trackEvent]
   );
 
   const connectWs = useCallback(() => {
@@ -813,6 +860,17 @@ export const MobileApp: React.FC = () => {
   );
   const activeSnap = activeEnvId ? snapshots[activeEnvId] : undefined;
   const isConnected = activeSnap?.state === "connected";
+  const activeThreadSummary = activeThreadId && activeEnvId
+    ? (threadsByEnv[activeEnvId] ?? []).find((t) => t.id === activeThreadId) ?? null
+    : null;
+  const projectPath = activeThread?.cwd || activeThreadSummary?.cwd ||
+    (activeEnvId && (selectedPaths[activeEnvId] || projectsByEnv[activeEnvId]?.[0]?.path)) ||
+    activeProfile?.defaultCwd || null;
+  const selection = resolveModelChoice(activeSnap, activeThread ?? activeThreadSummary, choices[draftKey]);
+  // 未指定时让 AGY 沿用会话当前模型，避免把列表第一项强制写回旧会话。
+  const modelId = activeProfile?.agentKind === "agy" && !choices[draftKey]?.model
+    ? undefined : selection.model?.id;
+  const effort = selection.effort;
   const currentTurns = useMemo(() => activeThread?.turns ?? [], [activeThread?.turns]);
   const activeTurnId = useMemo(
     () => currentTurns.find((t) => t.status === "inProgress")?.id ?? null,
@@ -822,11 +880,7 @@ export const MobileApp: React.FC = () => {
   const handleOpenFile = useCallback(
     async (targetPath: string) => {
       if (!activeEnvId || !targetPath.trim()) return;
-      const root =
-        activeThread?.cwd ??
-        projectsByEnv[activeEnvId]?.[0]?.path ??
-        activeProfile?.defaultCwd ??
-        "/";
+      const root = projectPath || "/";
       setFileSheetOpen(true);
       setFileSheetLoading(true);
       setFileSheetError(null);
@@ -845,13 +899,13 @@ export const MobileApp: React.FC = () => {
         setFileSheetLoading(false);
       }
     },
-    [activeEnvId, activeProfile?.defaultCwd, activeThread?.cwd, projectsByEnv]
+    [activeEnvId, projectPath]
   );
 
   const handleOpenDiffSheet = async (turnDiff?: string) => {
     setDiffSheetRaw(turnDiff ?? "");
     setDiffSheetOpen(true);
-    const cwd = activeThread?.cwd ?? activeProfile?.defaultCwd;
+    const cwd = projectPath;
     if (!activeEnvId || !cwd) return;
     setLoadingGit(true);
     try {
@@ -871,25 +925,19 @@ export const MobileApp: React.FC = () => {
     el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
   }, [draftKey, draft]);
 
-  const handleNewThread = async (cwd?: string | null) => {
+  const handleNewThread = (cwd?: string | null) => {
     if (!activeEnvId) return;
-    const effectiveCwd =
-      cwd ?? projectsByEnv[activeEnvId]?.[0]?.path ?? activeProfile?.defaultCwd ?? null;
-    try {
-      const created = await companionApi.startThread(activeEnvId, effectiveCwd);
-      if (created?.id && activeEnvIdRef.current === activeEnvId) {
-        clearNativeSelection();
-        await openThread(activeEnvId, created.id, {
-          initialPage: {
-            thread: created,
-            pagination: { totalTurns: 0, returnedTurns: 0, hasMore: false },
-          },
-        });
-        void loadThreads(activeEnvId);
-      }
-    } catch (err) {
-      setToast(err instanceof Error ? err.message : "新建会话失败");
-    }
+    const path = cwd || projectPath;
+    if (path) setSelectedPaths((prev) => ({ ...prev, [activeEnvId]: path }));
+    openThreadSeqRef.current++;
+    clearNativeSelection();
+    setActiveThreadId(null);
+    setActiveThread(null);
+    setStreamingDelta("");
+    setThreadPagination(null);
+    setLoadingThread(false);
+    setLoadingMoreTurns(false);
+    setProjectPicker(false);
   };
 
   const handleForkTurn = useCallback(async (turnId: string) => {
@@ -913,10 +961,7 @@ export const MobileApp: React.FC = () => {
         forkedFromId: activeThreadId,
         preview: fork.preview || activeThread?.preview || activeThread?.name || "会话分支",
       };
-      setThreadsByEnv((prev) => ({
-        ...prev,
-        [activeEnvId]: [branch, ...(prev[activeEnvId] ?? []).filter((t) => t.id !== branch.id)],
-      }));
+      recordThread(activeEnvId, { ...branch, updatedAt: Date.now() });
       if (activeThreadIdRef.current !== activeThreadId) return;
       clearNativeSelection();
       await openThread(activeEnvId, branch.id, {
@@ -927,63 +972,46 @@ export const MobileApp: React.FC = () => {
       setToast(err instanceof Error ? err.message : "分支到新聊天失败");
     }
   }, [activeEnvId, activeThreadId, activeThread, activeProfile, isConnected, streamingDelta,
-    clearNativeSelection, openThread]);
+    clearNativeSelection, openThread, recordThread]);
 
   const handleSend = async () => {
     const trimmedDraft = draft.trim();
-    if ((!trimmedDraft && mainQuotes.length === 0) || !activeEnvId || sending) return;
+    if ((!trimmedDraft && mainQuotes.length === 0) || !activeEnvId || !isConnected || loadingThread || sending) return;
     const text = formatQuotesForPrompt(mainQuotes, trimmedDraft);
     const snapshotQuotes = mainQuotes;
-    let targetThreadId = activeThreadId;
-    let targetCwd = activeThread?.cwd ?? activeProfile?.defaultCwd ?? null;
+    const envId = activeEnvId;
+    const seq = openThreadSeqRef.current;
+    let target = activeThread ?? activeThreadSummary;
     setSending(true);
-    if (!targetThreadId) {
-      // 若尚未选会话，自动创建新会话直接发
-      try {
-        targetCwd = projectsByEnv[activeEnvId]?.[0]?.path ?? targetCwd;
-        const created = await companionApi.startThread(activeEnvId, targetCwd);
-        if (!created?.id) throw new Error("未返回新会话 ID");
-        targetThreadId = created.id;
-        targetCwd = created.cwd || targetCwd;
-        void loadThreads(activeEnvId);
-      } catch (err) {
-        setSending(false);
-        setToast(err instanceof Error ? err.message : "创建会话失败");
-        return;
-      }
-    }
-
     setDraft("");
     setMainQuotes([]);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
     try {
-      // 发起提问立即刷新该会话的 updatedAt，使抽屉中该会话与项目立刻置顶
-      const nowSec = Math.floor(Date.now() / 1000);
-      const previewSnippet = (trimmedDraft || text).replace(/\s+/g, " ").slice(0, 120);
-      setThreadsByEnv((prev) => {
-        const list = prev[activeEnvId] ?? [];
-        return {
-          ...prev,
-          [activeEnvId]: list.map((t) =>
-            t.id === targetThreadId
-              ? {
-                  ...t,
-                  updatedAt: nowSec,
-                  preview: t.preview?.trim() ? t.preview : previewSnippet,
-                }
-              : t
-          ),
-        };
+      if (!activeThreadId) {
+        target = await companionApi.startThread(envId, projectPath, modelId);
+        if (!target?.id) throw new Error("未返回新会话 ID");
+      }
+      const threadId = activeThreadId ?? target?.id;
+      if (!threadId) throw new Error("未找到当前会话");
+      const cwd = target?.cwd || projectPath;
+      await companionApi.sendTurn(envId, threadId, {
+        text, cwd, activeTurnId,
+        ...(activeTurnId ? {} : { model: modelId, effort }),
       });
-      await companionApi.sendTurn(activeEnvId, targetThreadId, {
-        text,
-        cwd: targetCwd,
-        activeTurnId,
-      });
-      if (activeEnvIdRef.current === activeEnvId && activeThreadIdRef.current === activeThreadId) {
-        await openThread(activeEnvId, targetThreadId, { silent: true, forceRefresh: true });
+      if (target) {
+        const preview = (trimmedDraft || text).replace(/\s+/g, " ").slice(0, 120);
+        recordThread(envId, {
+          ...target, cwd: cwd || "", updatedAt: Date.now(),
+          name: target.name === "(untitled)" ? null : target.name,
+          preview: target.preview?.trim() || preview,
+        });
+      }
+      if (!activeThreadId) {
+        setChoices((prev) => ({ ...prev, [JSON.stringify([envId, threadId])]: { model: modelId, effort } }));
+      }
+      void loadThreads(envId);
+      if (activeEnvIdRef.current === envId && activeThreadIdRef.current === activeThreadId &&
+          (activeThreadId || openThreadSeqRef.current === seq)) {
+        await openThread(envId, threadId, { silent: !!activeThreadId, forceRefresh: true });
       }
     } catch (err) {
       setDraft(trimmedDraft);
@@ -1099,11 +1127,7 @@ export const MobileApp: React.FC = () => {
       const quotesSnapshot = sideQuotes;
       if (!trimmed && quotesSnapshot.length === 0) return;
 
-      const cwd =
-        activeThread?.cwd ??
-        projectsByEnv[activeEnvId]?.[0]?.path ??
-        activeProfile?.defaultCwd ??
-        null;
+      const cwd = projectPath;
       const isCodex = activeProfile?.agentKind === "codex";
 
       setSideSending(true);
@@ -1160,7 +1184,7 @@ export const MobileApp: React.FC = () => {
                 }
               }
             }
-            const created = await companionApi.startThread(activeEnvId, cwd);
+            const created = await companionApi.startThread(activeEnvId, cwd, modelId);
             if (!created?.id) {
               throw new Error("创建侧边追问会话失败");
             }
@@ -1194,6 +1218,7 @@ export const MobileApp: React.FC = () => {
           text: finalText,
           cwd,
           activeTurnId: runningSideTurnId,
+          ...(runningSideTurnId ? {} : { model: modelId, effort }),
         });
         await loadSideThread(activeEnvId, targetSideTid);
       } catch (err) {
@@ -1207,12 +1232,12 @@ export const MobileApp: React.FC = () => {
     [
       activeEnvId,
       activeProfile?.agentKind,
-      activeProfile?.defaultCwd,
-      activeThread?.cwd,
+      projectPath,
+      modelId,
+      effort,
       activeThread?.turns,
       activeThreadId,
       loadSideThread,
-      projectsByEnv,
       sideInheritContext,
       sideQuotes,
       sideSending,
@@ -1273,6 +1298,11 @@ export const MobileApp: React.FC = () => {
     setActiveThread(null);
     setActiveThreadId(null);
     threadCacheRef.current.clear();
+    listRequests.current.clear();
+    setThreadsByEnv({});
+    setSelectedPaths({});
+    setChoices({});
+    setProjectPicker(false);
     resetDrafts();
     resetQuotes();
   };
@@ -1322,13 +1352,8 @@ export const MobileApp: React.FC = () => {
     : null;
 
   // 顶栏标题多级回退：详情 name -> 列表 name -> 详情 preview -> 列表 preview -> 首条用户提问文本
-  const activeThreadSummary = activeThreadId && activeEnvId
-    ? (threadsByEnv[activeEnvId] ?? []).find((t) => t.id === activeThreadId) ?? null
-    : null;
   const isNewChat = !activeThreadId ||
     (!loadingThread && currentTurns.length === 0 && !streamingDelta && !threadPagination?.hasMore);
-  const projectPath = activeThread?.cwd ?? activeThreadSummary?.cwd ??
-    (activeEnvId ? projectsByEnv[activeEnvId]?.[0]?.path : null) ?? activeProfile?.defaultCwd;
   const headerThreadTitle = (() => {
     if (isNewChat) return "新会话";
     let firstUserText = "";
@@ -1611,16 +1636,23 @@ export const MobileApp: React.FC = () => {
             className={`w-full resize-none bg-transparent px-2 py-1 text-[16px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-50 ${isNewChat ? "min-h-12" : ""}`}
           />
 
-          <div className="mt-1 flex items-center justify-between px-1">
+          <div className="mt-1 flex items-center justify-between gap-1 px-1">
+            {isConnected && (
+              <MobileModelPicker
+                selection={selection}
+                disabled={loadingThread || sending || !!activeTurnId}
+                onChange={(choice) => setChoices((prev) => ({ ...prev, [draftKey]: choice }))}
+              />
+            )}
             <button
               type="button"
               onClick={() => setStatusSheetOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-muted active:bg-surface-hover"
+              aria-label="查看环境与额度"
+              className="ml-auto inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] text-muted active:bg-surface-hover"
             >
               <Gauge className="size-4 text-muted" />
-              <span>{activeProfile?.agentKind === "agy" ? "AGY" : "Codex"}</span>
               {remainingPct !== null && (
-                <span className="font-mono text-foreground">5h 剩 {remainingPct}%</span>
+                <span className="font-mono text-foreground">{remainingPct}%</span>
               )}
             </button>
 
@@ -1637,7 +1669,7 @@ export const MobileApp: React.FC = () => {
               )}
               <button
                 type="button"
-                disabled={!isConnected || sending || (!draft.trim() && mainQuotes.length === 0)}
+                disabled={!isConnected || loadingThread || sending || (!draft.trim() && mainQuotes.length === 0)}
                 onClick={() => void handleSend()}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-opacity active:opacity-85 disabled:opacity-35"
                 aria-label="发送"
@@ -1649,10 +1681,40 @@ export const MobileApp: React.FC = () => {
         </div>
         {isNewChat && (
           <div className="mx-auto mt-2 flex max-w-2xl items-center px-2 pb-8 text-[13px] text-muted">
-            {!isConnected ? "从左上角菜单连接工作环境" : projectPath && <ProjectLabel cwd={projectPath} />}
+            {!isConnected ? "从左上角菜单连接工作环境" : (
+              <button
+                type="button" aria-label="选择项目或目录" disabled={sending}
+                className="inline-flex min-h-10 min-w-0 items-center gap-1 rounded-lg px-1.5 active:bg-surface-hover"
+                onClick={() => setProjectPicker(true)}
+              >
+                {projectPath ? <ProjectLabel cwd={projectPath} /> : <><FolderPlus className="size-4" />选择项目</>}
+                <ChevronDown className="size-3.5 shrink-0" />
+              </button>
+            )}
           </div>
         )}
       </div>
+
+      {projectPicker && activeEnvId && activeProfile && isConnected && (
+        <MobileProjectPicker
+          key={activeEnvId}
+          envId={activeEnvId}
+          envName={activeProfile.name}
+          projects={projectsByEnv[activeEnvId] ?? []}
+          recent={(threadsByEnv[activeEnvId] ?? []).map((t) => t.cwd)}
+          cwd={projectPath}
+          canSave={canSaveProjects}
+          onClose={() => setProjectPicker(false)}
+          onChoose={(path, project) => {
+            if (activeEnvIdRef.current !== activeEnvId) return;
+            if (project) setProjectsByEnv((prev) => ({
+              ...prev,
+              [activeEnvId]: [project, ...(prev[activeEnvId] ?? []).filter((p) => p.path !== path)],
+            }));
+            handleNewThread(path);
+          }}
+        />
+      )}
 
       {/* 左侧滑出抽屉：项目与环境会话管理 */}
       <MobileDrawer
@@ -1705,10 +1767,10 @@ export const MobileApp: React.FC = () => {
         onSelectThread={(tid) => {
           if (activeEnvId) void openThread(activeEnvId, tid);
         }}
-        onNewThread={(cwd) => void handleNewThread(cwd)}
+        onNewThread={handleNewThread}
+        onChooseProject={() => setProjectPicker(true)}
         onRefresh={() => {
           void loadBootstrap();
-          if (activeEnvId) void loadThreads(activeEnvId);
         }}
         onLogout={() => void handleLogout()}
       />
@@ -1732,11 +1794,7 @@ export const MobileApp: React.FC = () => {
         rawUrl={fileSheetRawUrl}
         onDownloadRaw={async () => {
           if (!activeEnvId || !fileSheetData) return;
-          const root =
-            activeThread?.cwd ??
-            projectsByEnv[activeEnvId]?.[0]?.path ??
-            activeProfile?.defaultCwd ??
-            "/";
+          const root = projectPath || "/";
           try {
             const blobUrl = await companionApi.resolveRawFileUrl(
               activeEnvId,

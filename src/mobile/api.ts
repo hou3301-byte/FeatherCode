@@ -28,6 +28,7 @@ export interface MobileBootstrapResponse {
   snapshots: Record<string, EnvConnectionSnapshot>;
   projectsByEnv: Record<string, WorkspaceProject[]>;
   pendingApprovals: PendingServerRequest[];
+  supportsProjectManagement?: boolean;
 }
 
 export interface MobileFilePreviewData {
@@ -567,12 +568,19 @@ export class CompanionApiClient {
     };
   }
 
-  async startThread(envId: string, cwd?: string | null): Promise<ThreadSummary | null> {
+  async saveProject(envId: string, path: string, newDirectory?: string): Promise<WorkspaceProject> {
+    return this.request<WorkspaceProject>(`/api/envs/${encodeURIComponent(envId)}/projects`, {
+      method: "POST",
+      bodyObj: { path, newDirectory },
+    });
+  }
+
+  async startThread(envId: string, cwd?: string | null, model?: string): Promise<ThreadSummary | null> {
     const res = await this.request<{ thread?: ThreadSummary }>(
       `/api/envs/${encodeURIComponent(envId)}/threads`,
       {
         method: "POST",
-        bodyObj: { cwd: cwd || undefined },
+        bodyObj: { cwd: cwd || undefined, model },
       }
     );
     return res.thread ?? null;
@@ -597,7 +605,7 @@ export class CompanionApiClient {
   async sendTurn(
     envId: string,
     threadId: string,
-    payload: { text: string; cwd?: string | null; activeTurnId?: string | null }
+    payload: { text: string; cwd?: string | null; activeTurnId?: string | null; model?: string; effort?: string }
   ): Promise<void> {
     await this.request(
       `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/turn`,

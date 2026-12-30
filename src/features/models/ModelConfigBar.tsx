@@ -1,3 +1,4 @@
+import { effortLabel } from "./effortLabel";
 import React, { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Brain, Check, ChevronDown, Search, Shield, Zap } from "lucide-react";
@@ -10,17 +11,6 @@ interface ModelConfigBarProps {
   settings: ThreadRuntimeSettings;
   onChange: (patch: Partial<ThreadRuntimeSettings>) => void;
 }
-
-const EFFORT_LABELS: Record<string, string> = {
-  minimal: "极简",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "超高",
-  max: "最大",
-  ultra: "极深",
-  persistent: "持久",
-};
 
 export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
   models,
@@ -169,7 +159,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
               >
                 <Brain className="h-3 w-3 text-subtle" />
                 <span className="text-foreground">
-                  {EFFORT_LABELS[currentEffort] ?? currentEffort}
+                  {effortLabel(currentEffort)}
                 </span>
                 <ChevronDown className="h-3 w-3 text-subtle" />
               </button>
@@ -198,7 +188,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
                       >
                         <div className="min-w-0 flex-1">
                           <div className="text-xs font-medium text-foreground">
-                            {EFFORT_LABELS[opt.reasoningEffort] ?? opt.reasoningEffort}
+                            {effortLabel(opt.reasoningEffort)}
                             <span className="ml-1 font-mono text-[10.5px] text-subtle">
                               ({opt.reasoningEffort})
                             </span>

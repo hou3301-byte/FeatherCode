@@ -1147,15 +1147,24 @@ impl EnvironmentManager {
                 )
                 .await;
 
-            // 若用户切换了模型，发送 ACP session/set_model
+            // 显式选择的模型不可用时保留草稿，不能悄悄换用其他模型发送。
             if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
-                let _ = session
+                if let Err(err) = session
                     .request(
                         "session/set_model",
                         Some(json!({ "sessionId": thread_id, "modelId": m })),
                         10,
                     )
-                    .await;
+                    .await
+                {
+                    let mut guard = rt.lock().await;
+                    if guard.agy_active_turns.get(thread_id) == Some(&turn_id) {
+                        guard.agy_active_turns.remove(thread_id);
+                        guard.agy_live_collectors.remove(thread_id);
+                        guard.agy_auto_approve_sessions.remove(thread_id);
+                    }
+                    return Err(format!("AGY 切换模型失败：{}", err.message));
+                }
             }
 
             // 立即推送 turn/started 与用户消息给前端（非阻塞）
