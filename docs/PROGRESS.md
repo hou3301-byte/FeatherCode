@@ -35,7 +35,7 @@
   - **零知识端到端加密中继 (`relay/cloudflare-worker`)**：基于 Cloudflare Worker + Durable Object (WebSocket Hibernation) 构建纯密文盲转发中继，采用 AES-256-GCM 端到端加密（AAD 绑定房间号，32 字节密钥仅通过二维码 URL `#` Fragment 在 Mac 与手机间本地传递），支持 250ms 事件批合流与离线二维码本地生成（`qrcode`）。
   - **统一移动前端 (`src/mobile/`) 与 Tauri 2 iOS 壳 (`src-tauri-mobile/`)**：一套 React 移动前端同时服务公网扫码 Web/PWA、局域网伴侣与 Tauri 2 iOS 应用，完整复用桌面端 Markdown 渲染、单层思考摘要、工具聚合步骤卡、Diff 审查、文件预览抽屉（支持代码/图片/PDF/Office 与目录逐层浏览）及 E2EE 安全解密下载。
   - **品牌视觉与 GitHub Pages 官网 (`website/`)**：完成原创暖炭羽毛 Logo、全套 macOS `.icns` 图标、脱敏明暗双色截图，以及 `https://hou3301-byte.github.io/FeatherCode/` 自动部署产品官网。
-  - **v0.2.0 打包与验证**：全量健康检查通过（零遥测 PASS、TS/ESLint 0 错误、前端 17 测试 + Rust 20 测试 + `src-tauri-mobile` check 全绿），产出 `FeatherCode_0.2.0_aarch64.dmg`（`7.5 MB`）。
+  - **v0.2.0 打包与验证**：全量健康检查通过（零遥测 PASS、TS/ESLint 0 错误、前端 17 测试 + Rust 22 测试 + `src-tauri-mobile` check 全绿），真机启动验证稳定连接 `wss://relay.335210.xyz` 零崩溃，产出 `FeatherCode_0.2.0_aarch64.dmg`（`7.8 MB`）。
 
 ## 已知限制与待续项
 1. **iOS 真机 TestFlight 打包**：`src-tauri-mobile/` 已就绪且已安装 `cocoapods`，待本机 Mac App Store 完成完整版 Xcode 安装并配置 `rustup` iOS target 后即可执行 `pnpm tauri:ios:init` / `pnpm tauri:ios:build` 归档上传 TestFlight。

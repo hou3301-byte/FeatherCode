@@ -33,6 +33,7 @@ axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 include_dir = "0.7"
 aes-gcm = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tower = { version = "0.5", features = ["util"] }
 

@@ -135,6 +135,8 @@ impl RelayClientHandle {
         status: Arc<RwLock<RelayRuntimeStatus>>,
         diagnostics: Arc<DiagnosticsStore>,
     ) -> Result<Self, String> {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let key = decode_e2ee_key(&e2ee_key_str)?;
         let ws_url = build_relay_ws_url(&relay_url, &room_id)?;
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -459,5 +461,26 @@ async fn handle_encrypted_client_frame(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(deprecated)]
+    fn rustls_ring_crypto_provider_installs_without_panic() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let provider = rustls::crypto::CryptoProvider::get_default();
+        assert!(provider.is_some(), "应成功安装默认 rustls ring CryptoProvider");
+        // 验证 ClientConfig::builder() 可正常使用默认 provider 而不 panic
+        let _builder = rustls::ClientConfig::builder();
+    }
+
+    #[test]
+    fn build_relay_ws_url_converts_https_to_wss() {
+        let url = build_relay_ws_url("https://relay.example.com/", "room123").unwrap();
+        assert_eq!(url, "wss://relay.example.com/ws/room123?role=host");
     }
 }
