@@ -94,7 +94,19 @@ elif "CODE_SIGN_STYLE:" not in text:
         1,
     )
 
-# 5. 若传入 Build Number，同步替换 CFBundleVersion
+# 5. 自动从 src-tauri-mobile/tauri.conf.json 同步 CFBundleShortVersionString
+import json
+conf_path = yml_path.parents[2] / "tauri.conf.json"
+if conf_path.exists():
+    app_ver = json.loads(conf_path.read_text(encoding="utf-8")).get("version")
+    if app_ver:
+        text = re.sub(
+            r'(?m)^        CFBundleShortVersionString: .*$',
+            f'        CFBundleShortVersionString: "{app_ver}"',
+            text,
+        )
+
+# 6. 若传入 Build Number，同步替换 CFBundleVersion
 if build_number:
     text = re.sub(r'(?m)^        CFBundleVersion: .*$', f'        CFBundleVersion: "{build_number}"', text)
 
