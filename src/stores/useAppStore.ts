@@ -1271,6 +1271,30 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       try {
         set({ writerLockConflict: null });
+        // 发起提问瞬间立即更新该会话 updatedAt（与空 preview），让最新提问会话与所属项目实时置顶
+        const promptNowSec = Math.floor(Date.now() / 1000);
+        const promptPreview = text.trim().replace(/\s+/g, " ").slice(0, 120);
+        set((s) => {
+          const cur = s.envStates[envId];
+          if (!cur) return s;
+          return {
+            envStates: {
+              ...s.envStates,
+              [envId]: {
+                ...cur,
+                threads: cur.threads.map((t) =>
+                  t.id === threadId
+                    ? {
+                        ...t,
+                        updatedAt: promptNowSec,
+                        preview: t.preview?.trim() ? t.preview : promptPreview,
+                      }
+                    : t
+                ),
+              },
+            },
+          };
+        });
         if (statusType === "notLoaded") {
           try {
             await codexService.resumeThread({

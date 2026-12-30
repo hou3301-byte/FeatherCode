@@ -204,14 +204,33 @@ export const MobileApp: React.FC = () => {
           tail: targetTail,
           compact: true,
         });
-        if (thread) {
+        // 合并列表项中已有的 name / preview（部分引擎 readThread 详情体不含标题字段）
+        const mergedThread: ThreadSummary | null = thread
+          ? {
+              ...thread,
+              name:
+                thread.name && thread.name !== "(untitled)"
+                  ? thread.name
+                  : summary?.name && summary.name !== "(untitled)"
+                    ? summary.name
+                    : thread.name,
+              preview: thread.preview?.trim()
+                ? thread.preview
+                : summary?.preview?.trim()
+                  ? summary.preview
+                  : thread.preview,
+              cwd: thread.cwd || summary?.cwd || "",
+              updatedAt: thread.updatedAt || summary?.updatedAt || 0,
+            }
+          : null;
+        if (mergedThread) {
           // 维护最近 24 个会话的 LRU 缓存
           threadCacheRef.current.delete(cacheKey);
           threadCacheRef.current.set(cacheKey, {
-            thread,
+            thread: mergedThread,
             pagination,
             tailLimit: targetTail,
-            summaryUpdatedAt: thread.updatedAt ?? summaryUpdatedAt,
+            summaryUpdatedAt: mergedThread.updatedAt ?? summaryUpdatedAt,
             cachedAt: Date.now(),
           });
           if (threadCacheRef.current.size > 24) {
@@ -220,7 +239,7 @@ export const MobileApp: React.FC = () => {
           }
         }
         if (openThreadSeqRef.current !== seq) return;
-        setActiveThread(thread);
+        setActiveThread(mergedThread);
         setThreadPagination(pagination);
         setThreadTailLimit(targetTail);
       } catch (err) {
@@ -299,6 +318,25 @@ export const MobileApp: React.FC = () => {
         }
 
         const tid = typeof ev.params?.threadId === "string" ? ev.params.threadId : null;
+        if (tid && (ev.method === "turn/started" || ev.method === "turn/completed")) {
+          const nowSec = Math.floor(Date.now() / 1000);
+          setThreadsByEnv((prev) => {
+            const list = prev[ev.envId];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [ev.envId]: list.map((t) =>
+                t.id === tid
+                  ? {
+                      ...t,
+                      updatedAt: nowSec,
+                      status: ev.method === "turn/started" ? { type: "active" } : { type: "idle" },
+                    }
+                  : t
+              ),
+            };
+          });
+        }
         if (tid && (ev.envId !== activeEnvIdRef.current || tid !== activeThreadIdRef.current)) {
           if (ev.method === "turn/completed" || ev.method === "turn/started") {
             threadCacheRef.current.delete(`${ev.envId}:${tid}`);
@@ -658,6 +696,24 @@ export const MobileApp: React.FC = () => {
       textareaRef.current.style.height = "auto";
     }
     try {
+      // 发起提问立即刷新该会话的 updatedAt，使抽屉中该会话与项目立刻置顶
+      const nowSec = Math.floor(Date.now() / 1000);
+      const previewSnippet = text.replace(/\s+/g, " ").slice(0, 120);
+      setThreadsByEnv((prev) => {
+        const list = prev[activeEnvId] ?? [];
+        return {
+          ...prev,
+          [activeEnvId]: list.map((t) =>
+            t.id === targetThreadId
+              ? {
+                  ...t,
+                  updatedAt: nowSec,
+                  preview: t.preview?.trim() ? t.preview : previewSnippet,
+                }
+              : t
+          ),
+        };
+      });
       await companionApi.sendTurn(activeEnvId, targetThreadId, {
         text,
         cwd: activeThread?.cwd ?? activeProfile?.defaultCwd ?? null,
@@ -736,6 +792,44 @@ export const MobileApp: React.FC = () => {
     ? Math.max(0, Math.min(100, Math.round(100 - rlPrimary.usedPercent)))
     : null;
 
+  // 顶栏标题多级回退：详情 name -> 列表 name -> 详情 preview -> 列表 preview -> 首条用户提问文本
+  const activeThreadSummary = activeThreadId && activeEnvId
+    ? (threadsByEnv[activeEnvId] ?? []).find((t) => t.id === activeThreadId) ?? null
+    : null;
+  const headerThreadTitle = (() => {
+    if (!activeThreadId) return "FeatherCode";
+    let firstUserText = "";
+    for (const turn of activeThread?.turns ?? []) {
+      for (const it of turn.items ?? []) {
+        if (it.type !== "userMessage") continue;
+        const txt = (it.content ?? [])
+          .filter((c) => c.type === "text" && c.text)
+          .map((c) => c.text ?? "")
+          .join(" ")
+          .trim();
+        if (txt) {
+          firstUserText = txt;
+          break;
+        }
+        if (it.text?.trim()) {
+          firstUserText = it.text.trim();
+          break;
+        }
+      }
+      if (firstUserText) break;
+    }
+    const bestName =
+      (activeThread?.name && activeThread.name !== "(untitled)" ? activeThread.name : null) ??
+      (activeThreadSummary?.name && activeThreadSummary.name !== "(untitled)"
+        ? activeThreadSummary.name
+        : null);
+    const bestPreview =
+      activeThread?.preview?.trim() ||
+      activeThreadSummary?.preview?.trim() ||
+      firstUserText;
+    return deriveThreadTitle(bestName, bestPreview);
+  })();
+
   return (
     <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-background text-foreground">
       {/* 极简原生感顶栏 */}
@@ -763,9 +857,7 @@ export const MobileApp: React.FC = () => {
           className="flex min-w-0 flex-1 flex-col items-center text-center"
         >
           <span className="max-w-full truncate text-[13.5px] font-semibold text-foreground">
-            {activeThread
-              ? deriveThreadTitle(activeThread.name, activeThread.preview)
-              : "FeatherCode"}
+            {headerThreadTitle}
           </span>
           <span className="flex items-center gap-1.5 text-[11px] text-subtle">
             <span

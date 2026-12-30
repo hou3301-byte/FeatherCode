@@ -148,11 +148,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       return title.includes(q) || (t.cwd ?? "").toLowerCase().includes(q);
     });
 
+    const toEpochSec = (ts?: number | null) => {
+      if (!ts || !Number.isFinite(ts)) return 0;
+      return ts > 1_000_000_000_000 ? Math.floor(ts / 1000) : ts;
+    };
+
     filteredThreads.sort((a, b) => {
       const aPin = threadMeta[a.id]?.pinned ? 1 : 0;
       const bPin = threadMeta[b.id]?.pinned ? 1 : 0;
       if (aPin !== bPin) return bPin - aPin;
-      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+      const bTs = toEpochSec(b.updatedAt || b.createdAt);
+      const aTs = toEpochSec(a.updatedAt || a.createdAt);
+      return bTs - aTs;
     });
 
     const normalizeCwd = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
@@ -187,14 +194,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const rawList = Array.from(allPaths).map((cwd) => {
       const proj = projectByPath.get(cwd) ?? null;
       const items = threadsByCwd.get(cwd) ?? [];
-      const latestTs = items[0]?.updatedAt ?? proj?.lastOpenedAt ?? 0;
+      // 取该项目下全部会话的真实最大活跃时间，绝不被置顶老会话拉低排序
+      let latestThreadTs = 0;
+      for (const it of items) {
+        const ts = toEpochSec(it.updatedAt || it.createdAt);
+        if (ts > latestThreadTs) latestThreadTs = ts;
+      }
+      const fallbackTs = toEpochSec(proj?.lastOpenedAt);
       const name = proj?.name || cwd.split("/").filter(Boolean).pop() || cwd;
       return {
         cwd,
         name,
         project: proj,
         pinned: proj?.pinned ?? false,
-        latestTs,
+        latestThreadTs,
+        fallbackTs,
         threads: items,
       };
     });
@@ -217,9 +231,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       pathHint: (nameCounts.get(item.name) ?? 0) > 1 ? formatDisambiguator(item.cwd) : "",
     }));
 
+    // 项目排序：优先按项目内最新会话时间降序（有最新提问的项目排最前），无会话项目排在后面
     list.sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.latestTs - a.latestTs;
+      if (b.latestThreadTs !== a.latestThreadTs) return b.latestThreadTs - a.latestThreadTs;
+      return b.fallbackTs - a.fallbackTs;
     });
 
     return list;

@@ -76,33 +76,67 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   const isConnected = activeSnap?.state === "connected";
 
   const grouped = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const filtered = q
-      ? threads.filter(
-          (t) =>
-            deriveThreadTitle(t.name, t.preview).toLowerCase().includes(q) ||
-            (t.cwd || "").toLowerCase().includes(q)
-        )
-      : threads;
+    const toEpochSec = (ts?: number | null) => {
+      if (!ts || !Number.isFinite(ts)) return 0;
+      return ts > 1_000_000_000_000 ? Math.floor(ts / 1000) : ts;
+    };
+    const normalizePath = (p: string) => {
+      const trimmed = p.trim();
+      return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
+    };
 
-    const map = new Map<string, ThreadSummary[]>();
+    const q = query.trim().toLowerCase();
+    const filtered = (
+      q
+        ? threads.filter(
+            (t) =>
+              deriveThreadTitle(t.name, t.preview).toLowerCase().includes(q) ||
+              (t.cwd || "").toLowerCase().includes(q)
+          )
+        : [...threads]
+    ).sort(
+      (a, b) =>
+        toEpochSec(b.updatedAt || b.createdAt) - toEpochSec(a.updatedAt || a.createdAt)
+    );
+
+    const map = new Map<
+      string,
+      { items: ThreadSummary[]; latestThreadTs: number; fallbackTs: number }
+    >();
     const knownProjects = activeEnvId ? projectsByEnv[activeEnvId] ?? [] : [];
     for (const p of knownProjects) {
-      if (!q || p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q)) {
-        map.set(p.path, []);
+      const norm = normalizePath(p.path);
+      if (!q || p.name.toLowerCase().includes(q) || norm.toLowerCase().includes(q)) {
+        if (!map.has(norm)) {
+          map.set(norm, {
+            items: [],
+            latestThreadTs: 0,
+            fallbackTs: toEpochSec(p.lastOpenedAt),
+          });
+        }
       }
     }
     for (const t of filtered) {
-      const key = t.cwd || "__other__";
-      const arr = map.get(key) ?? [];
-      arr.push(t);
-      map.set(key, arr);
+      const key = t.cwd ? normalizePath(t.cwd) : "__other__";
+      const entry = map.get(key) ?? { items: [], latestThreadTs: 0, fallbackTs: 0 };
+      entry.items.push(t);
+      const ts = toEpochSec(t.updatedAt || t.createdAt);
+      if (ts > entry.latestThreadTs) entry.latestThreadTs = ts;
+      map.set(key, entry);
     }
-    return Array.from(map.entries()).map(([path, items]) => ({
-      path,
-      label: path === "__other__" ? "其他会话" : folderBasename(path),
-      items,
-    }));
+
+    return Array.from(map.entries())
+      .map(([path, entry]) => ({
+        path,
+        label: path === "__other__" ? "其他会话" : folderBasename(path),
+        items: entry.items,
+        latestThreadTs: entry.latestThreadTs,
+        fallbackTs: entry.fallbackTs,
+      }))
+      .sort((a, b) => {
+        if (b.latestThreadTs !== a.latestThreadTs) return b.latestThreadTs - a.latestThreadTs;
+        return b.fallbackTs - a.fallbackTs;
+      });
   }, [threads, query, activeEnvId, projectsByEnv]);
 
   if (!open) return null;
