@@ -15,7 +15,7 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.2.0-D97757?style=flat-square" alt="Release v0.2.0" /></a>
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.2.1-D97757?style=flat-square" alt="Release v0.2.1" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Mobile%20PWA%20%C2%B7%20iOS-1D1C1A?style=flat-square" alt="macOS 13+ / Mobile" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
   <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
@@ -81,7 +81,7 @@
 
 ### 方式一：直接下载安装包（推荐）
 
-前往 [GitHub Releases](https://github.com/hou3301-byte/FeatherCode/releases) 下载最新 `FeatherCode_0.2.0_aarch64.dmg`：
+前往 [GitHub Releases](https://github.com/hou3301-byte/FeatherCode/releases) 下载最新 `FeatherCode_0.2.1_aarch64.dmg`：
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 当前发行包暂未经过 Apple Developer 签名公证，首次打开若出现 Gatekeeper 提示，请右键点击应用选择「打开」，或在「系统设置 → 隐私与安全性」中点击「仍要打开」（或在终端执行 `xattr -dr com.apple.quarantine /Applications/FeatherCode.app`）。

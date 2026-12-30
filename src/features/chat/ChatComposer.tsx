@@ -36,6 +36,8 @@ interface ChatComposerProps {
   settings: ThreadRuntimeSettings;
   tokenUsage: ThreadTokenUsage | null;
   queuedMessages: QueuedMessage[];
+  quotedSnippet?: { id: number; text: string; source?: string } | null;
+  onClearQuoted?: () => void;
   onDraftChange: (text: string) => void;
   onSettingsChange: (patch: Partial<ThreadRuntimeSettings>) => void;
   onSend: (payload: {
@@ -60,6 +62,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   settings,
   tokenUsage,
   queuedMessages,
+  quotedSnippet = null,
+  onClearQuoted,
   onDraftChange,
   onSettingsChange,
   onSend,
@@ -84,6 +88,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   useEffect(() => {
     setText(draft);
   }, [draft]);
+
+  // 划词点击「添加到对话」时自动聚焦输入框
+  useEffect(() => {
+    if (quotedSnippet) {
+      textareaRef.current?.focus();
+    }
+  }, [quotedSnippet]);
 
   // 自动调整输入框高度
   useEffect(() => {
@@ -156,11 +167,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const executeSend = async (mode: "auto" | "steer" | "queue" = "auto") => {
     const trimmed = text.trim();
-    if (!trimmed && attachments.length === 0) return;
+    if (!trimmed && attachments.length === 0 && !quotedSnippet) return;
 
     // 匹配精确斜杠命令，不作为普通 Prompt 发送给模型
     const matchedSlash = zhCN.slashCommands.find((c) => c.command === trimmed.toLowerCase());
-    if (matchedSlash && attachments.length === 0) {
+    if (matchedSlash && attachments.length === 0 && !quotedSnippet) {
       setText("");
       onDraftChange("");
       setSlashOpen(false);
@@ -168,12 +179,23 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
 
-    const toSendText = trimmed;
+    const formattedQuote = quotedSnippet
+      ? quotedSnippet.text
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n")
+      : "";
+    const toSendText = formattedQuote
+      ? trimmed
+        ? `${formattedQuote}\n\n${trimmed}`
+        : formattedQuote
+      : trimmed;
     const toSendAttachments = [...attachments];
-    setHistory((prev) => (toSendText ? [toSendText, ...prev.slice(0, 49)] : prev));
+    setHistory((prev) => (trimmed ? [trimmed, ...prev.slice(0, 49)] : prev));
     setHistoryIdx(-1);
     setText("");
     setAttachments([]);
+    onClearQuoted?.();
     onDraftChange("");
     setSlashOpen(false);
     setMentionQuery(null);
@@ -384,6 +406,28 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       {/* 悬浮软影大圆角输入卡片 */}
       <div className="fc-composer-card rounded-2xl border border-border bg-surface transition-all focus-within:border-border-strong">
+        {/* 划词引用片段卡片（「添加到对话」） */}
+        {quotedSnippet && (
+          <div className="mx-3 mt-2.5 flex items-start justify-between gap-2 rounded-xl border border-accent/30 bg-accent-subtle/55 px-3 py-2 text-xs">
+            <div className="min-w-0 flex-1 border-l-2 border-accent pl-2.5">
+              <div className="text-[10.5px] font-medium text-accent">
+                引用自{quotedSnippet.source ? ` ${quotedSnippet.source}` : " 选中内容"}
+              </div>
+              <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-foreground/85">
+                {quotedSnippet.text}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onClearQuoted?.()}
+              className="shrink-0 rounded-md p-0.5 text-subtle hover:bg-surface-hover hover:text-foreground"
+              title="移除引用"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* 附件与引用标签 */}
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5 px-4 pt-3 pb-1">

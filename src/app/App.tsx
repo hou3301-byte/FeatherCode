@@ -26,6 +26,7 @@ import { UsagePopover } from "@/features/usage/UsagePopover";
 import { RightInspector } from "@/features/diff/RightInspector";
 import { SettingsModal } from "@/features/settings/SettingsModal";
 import { CommandPalette } from "@/app/CommandPalette";
+import { SelectionActionPopover } from "@/components/SelectionActionPopover";
 import type { ContentWidthMode, TurnRecord } from "@/types/codex";
 
 function buildThreadMarkdownExport(title: string, cwd: string, turns: TurnRecord[]): string {
@@ -140,6 +141,11 @@ export const App: React.FC = () => {
       : null;
 
   const [reviewDiffOverride, setReviewDiffOverride] = useState<string | null>(null);
+  const [mainQuotedSnippet, setMainQuotedSnippet] = useState<{
+    id: number;
+    text: string;
+    source?: string;
+  } | null>(null);
   const contentWidth: ContentWidthMode = preferences.contentWidth ?? "comfortable";
 
   useEffect(() => {
@@ -324,6 +330,7 @@ export const App: React.FC = () => {
             allEnvStates={envStates}
             projects={activeEnvId ? (projectsByEnv[activeEnvId] ?? []) : []}
             hiddenProjectPaths={activeEnvId ? (store.hiddenProjectsByEnv[activeEnvId] ?? []) : []}
+            hiddenThreadIds={activeEnvId ? (store.sideChatThreadIdsByEnv[activeEnvId] ?? []) : []}
             selectedProjectPath={activeEnvId ? (selectedProjectPathByEnv[activeEnvId] ?? null) : null}
             threadMeta={activeEnvId ? (threadMetaByEnv[activeEnvId] ?? {}) : {}}
             searchQuery={searchQuery}
@@ -603,6 +610,8 @@ export const App: React.FC = () => {
             activeThreadId ? (activeEnvState?.tokenUsageByThread[activeThreadId] ?? null) : null
           }
           queuedMessages={activeThreadId ? (queuedMessagesByThread[activeThreadId] ?? []) : []}
+          quotedSnippet={mainQuotedSnippet}
+          onClearQuoted={() => setMainQuotedSnippet(null)}
           onDraftChange={(val) => {
             if (activeEnvId && activeThreadId) {
               void store.saveThreadDraft(activeEnvId, activeThreadId, val);
@@ -639,11 +648,26 @@ export const App: React.FC = () => {
           />
           <RightInspector
             envId={activeEnvId}
+            profile={activeProfile}
             cwd={effectiveCwd}
             connected={activeEnvState?.connectionState === "connected"}
             activeTab={rightPanelTab}
             onTabChange={(tab) => store.setRightPanelTab(tab, true)}
             onClose={() => void store.updatePreferences({ rightSidebarOpen: false })}
+            mainThreadId={activeThreadId}
+            sideThreadId={activeEnvId ? (store.sideChatThreadIdByEnv[activeEnvId] ?? null) : null}
+            sideTurns={(() => {
+              const sTid = activeEnvId ? store.sideChatThreadIdByEnv[activeEnvId] : null;
+              return sTid ? (activeEnvState?.turnsByThread[sTid] ?? []) : [];
+            })()}
+            sideQuote={store.sideChatQuote}
+            sideInheritContext={store.sideChatInheritContext}
+            onSideInheritContextChange={(next) => store.setSideChatInheritContext(next)}
+            onClearSideQuote={() => store.clearSideChatQuote()}
+            onSendSideMessage={(text) => store.sendSideChatMessage(text)}
+            onInterruptSideChat={() => store.interruptSideChat()}
+            onNewSideChat={() => activeEnvId && store.resetSideChat(activeEnvId)}
+            onPromoteSideChat={() => activeEnvId && void store.promoteSideChatToMain(activeEnvId)}
             turnDiffText={reviewDiffOverride ?? activeTurnDiff}
             sessionModifiedPaths={
               activeThreadId
@@ -680,6 +704,16 @@ export const App: React.FC = () => {
           />
         </div>
       )}
+
+      {/* 全局划词悬浮条（添加到对话 / 在侧边聊天中提问） */}
+      <SelectionActionPopover
+        onAddToChat={(payload) => {
+          setMainQuotedSnippet({ id: Date.now(), text: payload.text, source: payload.source });
+        }}
+        onAskInSideChat={(payload) => {
+          store.openSideChatWithQuote(payload);
+        }}
+      />
 
       {/* 全局设置弹窗 */}
       <SettingsModal

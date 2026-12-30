@@ -36,14 +36,17 @@
   - **统一移动前端 (`src/mobile/`) 与 Tauri 2 iOS 壳 (`src-tauri-mobile/`)**：一套 React 移动前端同时服务公网扫码 Web/PWA、局域网伴侣与 Tauri 2 iOS 应用，完整复用桌面端 Markdown 渲染、单层思考摘要、工具聚合步骤卡、Diff 审查、文件预览抽屉（支持代码/图片/PDF/Office 与目录逐层浏览）及 E2EE 安全解密下载。
   - **品牌视觉与 GitHub Pages 官网 (`website/`)**：完成原创暖炭羽毛 Logo、全套 macOS `.icns` 图标、脱敏明暗双色截图，以及 `https://hou3301-byte.github.io/FeatherCode/` 自动部署产品官网。
   - **v0.2.0 打包与验证**：全量健康检查通过（零遥测 PASS、TS/ESLint 0 错误、前端 17 测试 + Rust 22 测试 + `src-tauri-mobile` check 全绿），真机启动验证稳定连接 `wss://relay.335210.xyz` 零崩溃，产出 `FeatherCode_0.2.0_aarch64.dmg`（`7.8 MB`）。
+- [x] **v0.2.1 划词追问/侧边分支聊天、macOS 后台保活与移动端体验打磨**：
+  - **划词悬浮条与侧边分支聊天**：对话流、文件预览与 Diff 代码区划选文本自动弹出「添加到对话 / 在侧边聊天中提问」胶囊条；支持 Codex & AGY 双引擎独立侧边并发提问（不污染主会话、不刷爆左侧列表、可一键转为主会话），Codex 额外支持「继承主上下文（`thread/fork`）」开关。
+  - **macOS 红叉隐藏保活**：点击左上角红叉隐藏窗口并保持手机伴侣网关与远程引擎在线，点 Dock 图标重新呼出，`⌘Q` 彻底退出并释放全部连接。
+  - **双端交互与性能精修**：双端右侧圆点时间线问题快速跳转导航、会话/项目严格按最新提问置顶、侧栏移除项目持久化、空会话/AGY 归档降级、移动端 50x 巨型工具载荷瘦身 + 24 会话 0ms LRU 缓存 + 防横向滚动条。
 
 ## 已知限制与待续项
-1. **iOS 真机 TestFlight 打包**：`src-tauri-mobile/` 已就绪且已安装 `cocoapods`，待本机 Mac App Store 完成完整版 Xcode 安装并配置 `rustup` iOS target 后即可执行 `pnpm tauri:ios:init` / `pnpm tauri:ios:build` 归档上传 TestFlight。
-2. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
+1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.2.0_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.2.1_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

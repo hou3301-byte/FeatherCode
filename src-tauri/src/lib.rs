@@ -60,17 +60,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
-                    let state = window.state::<AppState>();
-                    let manager = state.manager.clone();
-                    let terminals = state.terminals.clone();
-                    let companion = state.companion.clone();
-                    terminals.close_all();
-                    tauri::async_runtime::spawn(async move {
-                        companion.shutdown().await;
-                        manager.disconnect_all().await;
-                    });
+                    // macOS 模式 A：点击左上角红叉隐藏窗口到后台保活（手机远控与任务保持在线），
+                    // 点击 Dock 图标自动重新呼出；按 ⌘Q 才彻底退出并释放连接。
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
             }
         })
@@ -129,6 +125,32 @@ pub fn run() {
             commands::companion_revoke_sessions,
             commands::companion_rotate_relay,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 FeatherCode 应用失败");
+        .build(tauri::generate_context!())
+        .expect("构建 FeatherCode 应用失败")
+        .run(|app_handle, event| match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                if !has_visible_windows {
+                    if let Some(win) = app_handle.get_webview_window("main") {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+            }
+            tauri::RunEvent::Exit => {
+                let state = app_handle.state::<AppState>();
+                state.terminals.close_all();
+                let companion = state.companion.clone();
+                let manager = state.manager.clone();
+                tauri::async_runtime::block_on(async move {
+                    companion.shutdown().await;
+                    manager.disconnect_all().await;
+                });
+            }
+            _ => {}
+        });
 }

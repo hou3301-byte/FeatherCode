@@ -844,6 +844,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        data-selection-quote-zone="对话内容"
         className="h-full overflow-y-auto px-4 py-3"
       >
         <div className={`mx-auto w-full ${widthClass}`}>

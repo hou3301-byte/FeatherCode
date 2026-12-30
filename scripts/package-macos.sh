@@ -9,7 +9,7 @@ pnpm tauri build --bundles app
 
 APP_PATH="$ROOT/src-tauri/target/release/bundle/macos/FeatherCode.app"
 DMG_DIR="$ROOT/src-tauri/target/release/bundle/dmg"
-DMG_OUT="$DMG_DIR/FeatherCode_0.2.0_aarch64.dmg"
+DMG_OUT="$DMG_DIR/FeatherCode_0.2.1_aarch64.dmg"
 STAGE_DIR="$(mktemp -d /tmp/feathercode-dmg-stage.XXXXXX)"
 
 cleanup() {

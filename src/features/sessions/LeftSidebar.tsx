@@ -35,6 +35,7 @@ interface LeftSidebarProps {
   allEnvStates: Record<string, EnvRuntimeState>;
   projects: WorkspaceProject[];
   hiddenProjectPaths?: string[];
+  hiddenThreadIds?: string[];
   selectedProjectPath: string | null;
   threadMeta: Record<string, ThreadLocalMeta>;
   searchQuery: string;
@@ -74,6 +75,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   allEnvStates,
   projects,
   hiddenProjectPaths = [],
+  hiddenThreadIds = [],
   selectedProjectPath,
   threadMeta,
   searchQuery,
@@ -139,7 +141,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   // 统一合并「已保存的项目目录」与「历史会话中的目录」为可折叠项目树
   const projectGroups = useMemo(() => {
-    const rawThreads = envState?.threads ?? [];
+    const hiddenThreadSet = new Set(hiddenThreadIds);
+    const rawThreads = (envState?.threads ?? []).filter((t) => !hiddenThreadSet.has(t.id));
     const q = searchQuery.trim().toLowerCase();
 
     const filteredThreads = rawThreads.filter((t) => {
@@ -239,7 +242,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     });
 
     return list;
-  }, [envState?.threads, projects, hiddenProjectPaths, searchQuery, threadMeta]);
+  }, [envState?.threads, projects, hiddenProjectPaths, hiddenThreadIds, searchQuery, threadMeta]);
 
   const toggleProjectCollapse = (cwd: string) => {
     const key = `${activeEnvId ?? "env"}:${cwd}`;

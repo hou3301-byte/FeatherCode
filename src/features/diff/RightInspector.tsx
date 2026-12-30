@@ -11,6 +11,7 @@ import {
   Folder,
   Gauge,
   GitBranch,
+  MessageSquareText,
   Plug,
   RefreshCw,
   Search,
@@ -20,26 +21,42 @@ import {
 } from "lucide-react";
 import { codexService, isTauriRuntime } from "@/services/codexService";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { SideChatPanel, type SideChatQuote } from "@/features/chat/SideChatPanel";
 import { DiffPanel } from "./DiffPanel";
 import { InteractiveTerminal } from "@/features/terminal/InteractiveTerminal";
 import { formatNumberCompact, formatResetTime } from "@/i18n/zhCN";
 import type {
   AccountPayload,
+  EnvProfile,
   GitWorkspaceSnapshot,
   McpServerStatusItem,
   RateLimitsPayload,
   RightPanelTab,
   SkillMetadataItem,
   ThreadTokenUsage,
+  TurnRecord,
 } from "@/types/codex";
 
 interface RightInspectorProps {
   envId: string | null;
+  profile?: EnvProfile | null;
   cwd: string | null;
   connected: boolean;
   activeTab: RightPanelTab;
   onTabChange: (tab: RightPanelTab) => void;
   onClose: () => void;
+  // Side Chat
+  mainThreadId?: string | null;
+  sideThreadId?: string | null;
+  sideTurns?: TurnRecord[];
+  sideQuote?: SideChatQuote | null;
+  sideInheritContext?: boolean;
+  onSideInheritContextChange?: (next: boolean) => void;
+  onClearSideQuote?: () => void;
+  onSendSideMessage?: (text: string) => Promise<void>;
+  onInterruptSideChat?: () => Promise<void>;
+  onNewSideChat?: () => void;
+  onPromoteSideChat?: () => void;
   // Diff
   turnDiffText: string;
   sessionModifiedPaths: string[];
@@ -78,11 +95,23 @@ interface DirNode {
 
 export const RightInspector: React.FC<RightInspectorProps> = ({
   envId,
+  profile = null,
   cwd,
   connected,
   activeTab,
   onTabChange,
   onClose,
+  mainThreadId = null,
+  sideThreadId = null,
+  sideTurns = [],
+  sideQuote = null,
+  sideInheritContext = false,
+  onSideInheritContextChange,
+  onClearSideQuote,
+  onSendSideMessage,
+  onInterruptSideChat,
+  onNewSideChat,
+  onPromoteSideChat,
   turnDiffText,
   sessionModifiedPaths,
   gitSnapshot,
@@ -200,6 +229,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   };
 
   const tabs: Array<{ id: RightPanelTab; label: string; icon: React.ReactNode }> = [
+    { id: "sidechat", label: "侧边", icon: <MessageSquareText className="h-3.5 w-3.5" /> },
     { id: "diff", label: "变更", icon: <FileDiff className="h-3.5 w-3.5" /> },
     { id: "files", label: "文件", icon: <Folder className="h-3.5 w-3.5" /> },
     { id: "git", label: "Git", icon: <GitBranch className="h-3.5 w-3.5" /> },
@@ -241,27 +271,50 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
       {/* 标签内容区 */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {activeTab === "diff" && (
-          <DiffPanel
-            turnDiffText={turnDiffText}
-            sessionModifiedPaths={sessionModifiedPaths}
-            workspaceGitDiffText={gitSnapshot?.unifiedDiff ?? ""}
-            onRefreshGit={onRefreshGit}
-            onOpenOriginalFile={(rel) => {
-              if (!cwd) return;
-              const cwdNoLead = cwd.replace(/^\/+/, "").replace(/\/+$/, "");
-              const full = rel.startsWith("/")
-                ? rel
-                : rel.startsWith(`${cwdNoLead}/`) || rel === cwdNoLead
-                  ? `/${rel}`
-                  : `${cwd.replace(/\/$/, "")}/${rel}`;
-              void onOpenFile(full);
-            }}
+        {activeTab === "sidechat" && (
+          <SideChatPanel
+            profile={profile}
+            connected={connected}
+            mainThreadId={mainThreadId}
+            sideThreadId={sideThreadId}
+            turns={sideTurns}
+            quote={sideQuote}
+            inheritContext={sideInheritContext}
+            onInheritContextChange={(next) => onSideInheritContextChange?.(next)}
+            onClearQuote={() => onClearSideQuote?.()}
+            onSend={(text) => (onSendSideMessage ? onSendSideMessage(text) : Promise.resolve())}
+            onInterrupt={() =>
+              onInterruptSideChat ? onInterruptSideChat() : Promise.resolve()
+            }
+            onNewSideChat={() => onNewSideChat?.()}
+            onPromoteToMain={() => onPromoteSideChat?.()}
+            onOpenFile={(targetPath) => void onOpenFile(targetPath)}
           />
         )}
 
+        {activeTab === "diff" && (
+          <div data-selection-quote-zone="代码变更" className="h-full">
+            <DiffPanel
+              turnDiffText={turnDiffText}
+              sessionModifiedPaths={sessionModifiedPaths}
+              workspaceGitDiffText={gitSnapshot?.unifiedDiff ?? ""}
+              onRefreshGit={onRefreshGit}
+              onOpenOriginalFile={(rel) => {
+                if (!cwd) return;
+                const cwdNoLead = cwd.replace(/^\/+/, "").replace(/\/+$/, "");
+                const full = rel.startsWith("/")
+                  ? rel
+                  : rel.startsWith(`${cwdNoLead}/`) || rel === cwdNoLead
+                    ? `/${rel}`
+                    : `${cwd.replace(/\/$/, "")}/${rel}`;
+                void onOpenFile(full);
+              }}
+            />
+          </div>
+        )}
+
         {activeTab === "files" && (
-          <div className="flex h-full flex-col">
+          <div data-selection-quote-zone="文件预览" className="flex h-full flex-col">
             <div className="border-b border-border p-2">
               <div className="flex items-center gap-1.5 rounded border border-border bg-background px-2 py-1">
                 <Search className="h-3.5 w-3.5 text-subtle" />

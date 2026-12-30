@@ -45,6 +45,7 @@ export interface QueuedMessage {
 
 const LOCAL_ARCHIVED_STORAGE_KEY = "feathercode.localArchivedByEnv.v1";
 const HIDDEN_PROJECTS_STORAGE_KEY = "feathercode.hiddenProjectsByEnv.v1";
+const SIDE_CHAT_THREADS_STORAGE_KEY = "feathercode.sideChatThreadsByEnv.v1";
 
 function normalizeProjectPath(p: string): string {
   const trimmed = p.trim();
@@ -106,6 +107,32 @@ function saveHiddenProjectsByEnv(map: Record<string, string[]>) {
   }
 }
 
+function loadSideChatThreadsByEnv(): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(SIDE_CHAT_THREADS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k] = v.filter((x): x is string => typeof x === "string");
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveSideChatThreadsByEnv(map: Record<string, string[]>) {
+  try {
+    window.localStorage.setItem(SIDE_CHAT_THREADS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // 忽略隐私模式或配额异常
+  }
+}
+
 const DEFAULT_PREFERENCES: AppUiPreferences = {
   theme: "system",
   fontSize: 14,
@@ -135,6 +162,10 @@ interface AppStoreState {
 
   // 右侧与全局 UI 面板状态
   rightPanelTab: RightPanelTab;
+  sideChatThreadIdByEnv: Record<string, string | null>;
+  sideChatThreadIdsByEnv: Record<string, string[]>;
+  sideChatQuote: { id: number; text: string; source?: string } | null;
+  sideChatInheritContext: boolean;
   gitSnapshotByKey: Record<string, GitWorkspaceSnapshot>;
   mcpServersByEnv: Record<string, McpServerStatusItem[]>;
   skillsByEnv: Record<string, SkillMetadataItem[]>;
@@ -216,6 +247,15 @@ interface AppStoreState {
   removeQueuedMessage: (threadId: string, msgId: string) => void;
   interruptActiveTurn: () => Promise<void>;
   respondApprovalRequest: (req: PendingServerRequest, response: unknown) => Promise<void>;
+
+  // 右侧侧边聊天（不污染主会话）
+  openSideChatWithQuote: (payload: { text: string; source?: string }) => void;
+  clearSideChatQuote: () => void;
+  setSideChatInheritContext: (next: boolean) => void;
+  resetSideChat: (envId: string) => void;
+  promoteSideChatToMain: (envId: string) => Promise<void>;
+  sendSideChatMessage: (text: string) => Promise<void>;
+  interruptSideChat: () => Promise<void>;
 
   // 额度 / Git / MCP / Skills / 文件预览 / 诊断
   refreshRateLimits: (envId: string) => Promise<void>;
@@ -401,6 +441,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     threadSettingsByKey: {},
     queuedMessagesByThread: {},
     rightPanelTab: "diff",
+    sideChatThreadIdByEnv: {},
+    sideChatThreadIdsByEnv: loadSideChatThreadsByEnv(),
+    sideChatQuote: null,
+    sideChatInheritContext: false,
     gitSnapshotByKey: {},
     mcpServersByEnv: {},
     skillsByEnv: {},
@@ -788,11 +832,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           limit: 80,
         });
         const rawList = (res.data ?? []) as ThreadSummary[];
+        const sideThreadSet = new Set(get().sideChatThreadIdsByEnv[envId] ?? []);
         const list = wantArchived
           ? isAgy
-            ? rawList.filter((t) => localArchivedSet.has(t.id))
-            : rawList
-          : rawList.filter((t) => !localArchivedSet.has(t.id));
+            ? rawList.filter((t) => localArchivedSet.has(t.id) && !sideThreadSet.has(t.id))
+            : rawList.filter((t) => !sideThreadSet.has(t.id))
+          : rawList.filter((t) => !localArchivedSet.has(t.id) && !sideThreadSet.has(t.id));
         // 自动将历史会话里的 cwd 收录到当前环境最近项目（跳过已被用户从侧栏移除的项目）
         const existingProjects = get().projectsByEnv[envId] ?? [];
         const existingSet = new Set(existingProjects.map((p) => normalizeProjectPath(p.path)));
@@ -1412,6 +1457,212 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         get().showToast("info", "已请求中断当前任务");
       } catch (e) {
         get().showToast("error", `中断任务失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+
+    openSideChatWithQuote: (payload) => {
+      set((s) => ({
+        sideChatQuote: { id: Date.now(), text: payload.text, source: payload.source },
+        rightPanelTab: "sidechat",
+        preferences: { ...s.preferences, rightSidebarOpen: true },
+      }));
+    },
+
+    clearSideChatQuote: () => set({ sideChatQuote: null }),
+
+    setSideChatInheritContext: (next) => set({ sideChatInheritContext: next }),
+
+    resetSideChat: (envId) => {
+      set((s) => ({
+        sideChatThreadIdByEnv: { ...s.sideChatThreadIdByEnv, [envId]: null },
+        sideChatQuote: null,
+      }));
+    },
+
+    promoteSideChatToMain: async (envId) => {
+      const sideTid = get().sideChatThreadIdByEnv[envId];
+      if (!sideTid) return;
+      const curSideIds = get().sideChatThreadIdsByEnv[envId] ?? [];
+      const nextMap = {
+        ...get().sideChatThreadIdsByEnv,
+        [envId]: curSideIds.filter((id) => id !== sideTid),
+      };
+      saveSideChatThreadsByEnv(nextMap);
+      set((s) => ({
+        sideChatThreadIdsByEnv: nextMap,
+        sideChatThreadIdByEnv: { ...s.sideChatThreadIdByEnv, [envId]: null },
+      }));
+      await get().refreshThreads(envId);
+      await get().selectThread(envId, sideTid);
+      get().showToast("info", "已将该侧边提问转入主会话列表");
+    },
+
+    sendSideChatMessage: async (text) => {
+      const envId = get().activeEnvId;
+      if (!envId) return;
+      const envState = get().envStates[envId];
+      const profile = get().envProfiles.find((p) => p.id === envId) ?? null;
+      if (!envState || envState.connectionState !== "connected") {
+        get().showToast("error", "当前环境未连接，无法在侧边提问");
+        return;
+      }
+      const quote = get().sideChatQuote;
+      const trimmed = text.trim();
+      if (!trimmed && !quote) return;
+
+      const mainThreadId = envState.activeThreadId;
+      const mainSummary = mainThreadId
+        ? envState.threads.find((t) => t.id === mainThreadId)
+        : undefined;
+      const cwd =
+        mainSummary?.cwd ??
+        get().selectedProjectPathByEnv[envId] ??
+        profile?.defaultCwd ??
+        null;
+      const settings = get().getThreadSettings(envId, mainThreadId);
+
+      let sideThreadId = get().sideChatThreadIdByEnv[envId] ?? null;
+
+      try {
+        if (!sideThreadId) {
+          const shouldFork =
+            profile?.agentKind === "codex" &&
+            get().sideChatInheritContext &&
+            Boolean(mainThreadId);
+
+          if (shouldFork && mainThreadId) {
+            const res = await codexService.forkThread({
+              envId,
+              threadId: mainThreadId,
+              cwd,
+              model: settings.model,
+              serviceTier: settings.serviceTier,
+              approvalPolicy:
+                settings.approvalPolicy === "default" ? undefined : settings.approvalPolicy,
+              sandbox: settings.sandboxMode === "default" ? undefined : settings.sandboxMode,
+            });
+            const forked = res.thread as ThreadSummary | undefined;
+            if (!forked?.id) {
+              get().showToast("error", "继承主上下文派生侧边会话失败");
+              return;
+            }
+            sideThreadId = forked.id;
+            const forkedTurns = (forked.turns ?? envState.turnsByThread[mainThreadId] ?? []) as TurnRecord[];
+            set((s) => {
+              const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
+              return {
+                envStates: {
+                  ...s.envStates,
+                  [envId]: {
+                    ...cur,
+                    turnsByThread: { ...cur.turnsByThread, [sideThreadId!]: forkedTurns },
+                  },
+                },
+              };
+            });
+          } else {
+            const res = await codexService.startThread({
+              envId,
+              cwd,
+              model: settings.model,
+              serviceTier: settings.serviceTier,
+              approvalPolicy:
+                settings.approvalPolicy === "default" ? undefined : settings.approvalPolicy,
+              sandbox: settings.sandboxMode === "default" ? undefined : settings.sandboxMode,
+            });
+            const started = res.thread as ThreadSummary | undefined;
+            if (!started?.id) {
+              get().showToast("error", "创建侧边提问会话失败");
+              return;
+            }
+            sideThreadId = started.id;
+          }
+
+          // 记入侧边临时会话集合（不刷爆左侧主会话列表，不切换主 activeThreadId）
+          const prevSideIds = new Set(get().sideChatThreadIdsByEnv[envId] ?? []);
+          prevSideIds.add(sideThreadId);
+          const nextSideMap = {
+            ...get().sideChatThreadIdsByEnv,
+            [envId]: Array.from(prevSideIds),
+          };
+          saveSideChatThreadsByEnv(nextSideMap);
+          set((s) => {
+            const cur = s.envStates[envId];
+            return {
+              sideChatThreadIdByEnv: { ...s.sideChatThreadIdByEnv, [envId]: sideThreadId },
+              sideChatThreadIdsByEnv: nextSideMap,
+              envStates: cur
+                ? {
+                    ...s.envStates,
+                    [envId]: {
+                      ...cur,
+                      threads: cur.threads.filter((t) => t.id !== sideThreadId),
+                    },
+                  }
+                : s.envStates,
+            };
+          });
+        }
+
+        const formattedQuote = quote
+          ? quote.text
+              .split("\n")
+              .map((line) => `> ${line}`)
+              .join("\n")
+          : "";
+        const finalText = formattedQuote
+          ? trimmed
+            ? `${formattedQuote}\n\n${trimmed}`
+            : formattedQuote
+          : trimmed;
+
+        set({ sideChatQuote: null });
+
+        const latestTurns = get().envStates[envId]?.turnsByThread[sideThreadId] ?? [];
+        const runningTurn = [...latestTurns].reverse().find((t) => t.status === "inProgress");
+        const inputItems = [{ type: "text", text: finalText, text_elements: [] }];
+
+        if (runningTurn) {
+          await codexService.steerTurn(envId, sideThreadId, runningTurn.id, inputItems);
+        } else {
+          await codexService.startTurn({
+            envId,
+            threadId: sideThreadId,
+            input: inputItems,
+            cwd,
+            model: settings.model,
+            effort: settings.effort,
+            serviceTier: settings.serviceTier,
+            approvalPolicy:
+              settings.approvalPolicy === "default" ? undefined : settings.approvalPolicy,
+            sandboxPolicy: buildSandboxPolicy(settings.sandboxMode, cwd),
+          });
+        }
+      } catch (e) {
+        get().showToast(
+          "error",
+          `侧边提问发送失败：${e instanceof Error ? e.message : String(e)}`
+        );
+      }
+    },
+
+    interruptSideChat: async () => {
+      const envId = get().activeEnvId;
+      if (!envId) return;
+      const sideTid = get().sideChatThreadIdByEnv[envId];
+      if (!sideTid) return;
+      const envState = get().envStates[envId];
+      const activeTurn = [...(envState?.turnsByThread[sideTid] ?? [])]
+        .reverse()
+        .find((t) => t.status === "inProgress");
+      if (!activeTurn) return;
+      try {
+        await codexService.interruptTurn(envId, sideTid, activeTurn.id);
+      } catch (e) {
+        get().showToast(
+          "error",
+          `中断侧边回答失败：${e instanceof Error ? e.message : String(e)}`
+        );
       }
     },
 

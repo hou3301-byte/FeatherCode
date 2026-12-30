@@ -359,7 +359,7 @@ export type AppEvent =
       sessionId: string;
     };
 
-export type RightPanelTab = "diff" | "files" | "git" | "context" | "mcp" | "terminal";
+export type RightPanelTab = "sidechat" | "diff" | "files" | "git" | "context" | "mcp" | "terminal";
 export type ThemeMode = "system" | "light" | "dark";
 export type ContentWidthMode = "comfortable" | "wide" | "full";
 export type ApprovalPolicyOption = "default" | "untrusted" | "on-request" | "never";
