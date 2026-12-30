@@ -24,6 +24,13 @@ export interface ComposerAttachment {
   name?: string;
 }
 
+export interface QuotedSnippetItem {
+  id: number;
+  text: string;
+  source?: string;
+  turnId?: string;
+}
+
 interface ChatComposerProps {
   envId: string | null;
   profile?: EnvProfile | null;
@@ -36,8 +43,9 @@ interface ChatComposerProps {
   settings: ThreadRuntimeSettings;
   tokenUsage: ThreadTokenUsage | null;
   queuedMessages: QueuedMessage[];
-  quotedSnippet?: { id: number; text: string; source?: string } | null;
-  onClearQuoted?: () => void;
+  quotedSnippets?: QuotedSnippetItem[];
+  onRemoveQuoted?: (id: number) => void;
+  onClearAllQuoted?: () => void;
   onDraftChange: (text: string) => void;
   onSettingsChange: (patch: Partial<ThreadRuntimeSettings>) => void;
   onSend: (payload: {
@@ -62,8 +70,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   settings,
   tokenUsage,
   queuedMessages,
-  quotedSnippet = null,
-  onClearQuoted,
+  quotedSnippets = [],
+  onRemoveQuoted,
+  onClearAllQuoted,
   onDraftChange,
   onSettingsChange,
   onSend,
@@ -89,12 +98,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setText(draft);
   }, [draft]);
 
-  // 划词点击「添加到对话」时自动聚焦输入框
+  // 每次新增划词引用时自动聚焦输入框
+  const latestQuoteId = quotedSnippets[quotedSnippets.length - 1]?.id ?? null;
   useEffect(() => {
-    if (quotedSnippet) {
+    if (latestQuoteId !== null) {
       textareaRef.current?.focus();
     }
-  }, [quotedSnippet]);
+  }, [latestQuoteId]);
 
   // 自动调整输入框高度
   useEffect(() => {
@@ -167,11 +177,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const executeSend = async (mode: "auto" | "steer" | "queue" = "auto") => {
     const trimmed = text.trim();
-    if (!trimmed && attachments.length === 0 && !quotedSnippet) return;
+    if (!trimmed && attachments.length === 0 && quotedSnippets.length === 0) return;
 
     // 匹配精确斜杠命令，不作为普通 Prompt 发送给模型
     const matchedSlash = zhCN.slashCommands.find((c) => c.command === trimmed.toLowerCase());
-    if (matchedSlash && attachments.length === 0 && !quotedSnippet) {
+    if (matchedSlash && attachments.length === 0 && quotedSnippets.length === 0) {
       setText("");
       onDraftChange("");
       setSlashOpen(false);
@@ -179,12 +189,21 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
 
-    const formattedQuote = quotedSnippet
-      ? quotedSnippet.text
-          .split("\n")
-          .map((line) => `> ${line}`)
-          .join("\n")
-      : "";
+    const formattedQuote =
+      quotedSnippets.length === 1
+        ? quotedSnippets[0].text
+            .split("\n")
+            .map((line) => `> ${line}`)
+            .join("\n")
+        : quotedSnippets
+            .map((q, idx) => {
+              const quotedLines = q.text
+                .split("\n")
+                .map((line) => `> ${line}`)
+                .join("\n");
+              return `引用 ${idx + 1}${q.source ? `（${q.source}）` : ""}：\n${quotedLines}`;
+            })
+            .join("\n\n");
     const toSendText = formattedQuote
       ? trimmed
         ? `${formattedQuote}\n\n${trimmed}`
@@ -195,7 +214,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setHistoryIdx(-1);
     setText("");
     setAttachments([]);
-    onClearQuoted?.();
+    onClearAllQuoted?.();
     onDraftChange("");
     setSlashOpen(false);
     setMentionQuery(null);
@@ -406,25 +425,47 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       {/* 悬浮软影大圆角输入卡片 */}
       <div className="fc-composer-card rounded-2xl border border-border bg-surface transition-all focus-within:border-border-strong">
-        {/* 划词引用片段卡片（「添加到对话」） */}
-        {quotedSnippet && (
-          <div className="mx-3 mt-2.5 flex items-start justify-between gap-2 rounded-xl border border-accent/30 bg-accent-subtle/55 px-3 py-2 text-xs">
-            <div className="min-w-0 flex-1 border-l-2 border-accent pl-2.5">
-              <div className="text-[10.5px] font-medium text-accent">
-                引用自{quotedSnippet.source ? ` ${quotedSnippet.source}` : " 选中内容"}
+        {/* 多条划词引用片段卡片（「添加到对话」） */}
+        {quotedSnippets.length > 0 && (
+          <div className="mx-3 mt-2.5 space-y-1.5">
+            {quotedSnippets.length > 1 && (
+              <div className="flex items-center justify-between px-1 text-[10.5px] text-subtle">
+                <span>已引用 {quotedSnippets.length} 处片段（可继续划选添加）</span>
+                <button
+                  type="button"
+                  onClick={() => onClearAllQuoted?.()}
+                  className="text-muted hover:text-danger"
+                >
+                  清空全部
+                </button>
               </div>
-              <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-foreground/85">
-                {quotedSnippet.text}
-              </div>
+            )}
+            <div className="max-h-36 space-y-1.5 overflow-y-auto">
+              {quotedSnippets.map((q, idx) => (
+                <div
+                  key={q.id}
+                  className="flex items-start justify-between gap-2 rounded-xl border border-accent/25 bg-accent-subtle/50 px-3 py-1.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1 border-l-2 border-accent pl-2.5">
+                    <div className="text-[10.5px] font-medium text-accent">
+                      {quotedSnippets.length > 1 ? `引用 ${idx + 1}` : "引用片段"}
+                      {q.source ? ` · ${q.source}` : ""}
+                    </div>
+                    <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-foreground/85">
+                      {q.text}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveQuoted?.(q.id)}
+                    className="shrink-0 rounded-md p-0.5 text-subtle hover:bg-surface-hover hover:text-foreground"
+                    title="移除该引用"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
-            <button
-              type="button"
-              onClick={() => onClearQuoted?.()}
-              className="shrink-0 rounded-md p-0.5 text-subtle hover:bg-surface-hover hover:text-foreground"
-              title="移除引用"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
           </div>
         )}
 

@@ -141,11 +141,9 @@ export const App: React.FC = () => {
       : null;
 
   const [reviewDiffOverride, setReviewDiffOverride] = useState<string | null>(null);
-  const [mainQuotedSnippet, setMainQuotedSnippet] = useState<{
-    id: number;
-    text: string;
-    source?: string;
-  } | null>(null);
+  const [mainQuotedSnippets, setMainQuotedSnippets] = useState<
+    Array<{ id: number; text: string; source?: string; turnId?: string }>
+  >([]);
   const contentWidth: ContentWidthMode = preferences.contentWidth ?? "comfortable";
 
   useEffect(() => {
@@ -610,8 +608,11 @@ export const App: React.FC = () => {
             activeThreadId ? (activeEnvState?.tokenUsageByThread[activeThreadId] ?? null) : null
           }
           queuedMessages={activeThreadId ? (queuedMessagesByThread[activeThreadId] ?? []) : []}
-          quotedSnippet={mainQuotedSnippet}
-          onClearQuoted={() => setMainQuotedSnippet(null)}
+          quotedSnippets={mainQuotedSnippets}
+          onRemoveQuoted={(id) =>
+            setMainQuotedSnippets((prev) => prev.filter((item) => item.id !== id))
+          }
+          onClearAllQuoted={() => setMainQuotedSnippets([])}
           onDraftChange={(val) => {
             if (activeEnvId && activeThreadId) {
               void store.saveThreadDraft(activeEnvId, activeThreadId, val);
@@ -660,10 +661,11 @@ export const App: React.FC = () => {
               const sTid = activeEnvId ? store.sideChatThreadIdByEnv[activeEnvId] : null;
               return sTid ? (activeEnvState?.turnsByThread[sTid] ?? []) : [];
             })()}
-            sideQuote={store.sideChatQuote}
+            sideQuotes={store.sideChatQuotes}
             sideInheritContext={store.sideChatInheritContext}
             onSideInheritContextChange={(next) => store.setSideChatInheritContext(next)}
-            onClearSideQuote={() => store.clearSideChatQuote()}
+            onRemoveSideQuote={(id) => store.removeSideChatQuote(id)}
+            onClearAllSideQuotes={() => store.clearSideChatQuotes()}
             onSendSideMessage={(text) => store.sendSideChatMessage(text)}
             onInterruptSideChat={() => store.interruptSideChat()}
             onNewSideChat={() => activeEnvId && store.resetSideChat(activeEnvId)}
@@ -705,10 +707,22 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* 全局划词悬浮条（添加到对话 / 在侧边聊天中提问） */}
+      {/* 全局划词悬浮条（添加到对话 / 在侧边聊天中提问，支持连续多条引用） */}
       <SelectionActionPopover
         onAddToChat={(payload) => {
-          setMainQuotedSnippet({ id: Date.now(), text: payload.text, source: payload.source });
+          setMainQuotedSnippets((prev) =>
+            prev.some((q) => q.text === payload.text)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: Date.now() + Math.floor(Math.random() * 1000),
+                    text: payload.text,
+                    source: payload.source,
+                    turnId: payload.turnId,
+                  },
+                ]
+          );
         }}
         onAskInSideChat={(payload) => {
           store.openSideChatWithQuote(payload);

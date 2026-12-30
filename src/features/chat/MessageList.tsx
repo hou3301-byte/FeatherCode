@@ -865,6 +865,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             {visibleRows.map((row) => (
               <div
                 key={row.key}
+                data-turn-id={row.turnId}
                 data-prompt-anchor={
                   row.kind === "segment" && row.segment.kind === "userMessage"
                     ? row.key

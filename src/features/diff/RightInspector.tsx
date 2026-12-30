@@ -49,10 +49,11 @@ interface RightInspectorProps {
   mainThreadId?: string | null;
   sideThreadId?: string | null;
   sideTurns?: TurnRecord[];
-  sideQuote?: SideChatQuote | null;
+  sideQuotes?: SideChatQuote[];
   sideInheritContext?: boolean;
   onSideInheritContextChange?: (next: boolean) => void;
-  onClearSideQuote?: () => void;
+  onRemoveSideQuote?: (id: number) => void;
+  onClearAllSideQuotes?: () => void;
   onSendSideMessage?: (text: string) => Promise<void>;
   onInterruptSideChat?: () => Promise<void>;
   onNewSideChat?: () => void;
@@ -104,10 +105,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   mainThreadId = null,
   sideThreadId = null,
   sideTurns = [],
-  sideQuote = null,
-  sideInheritContext = false,
+  sideQuotes = [],
+  sideInheritContext = true,
   onSideInheritContextChange,
-  onClearSideQuote,
+  onRemoveSideQuote,
+  onClearAllSideQuotes,
   onSendSideMessage,
   onInterruptSideChat,
   onNewSideChat,
@@ -278,10 +280,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             mainThreadId={mainThreadId}
             sideThreadId={sideThreadId}
             turns={sideTurns}
-            quote={sideQuote}
+            quotes={sideQuotes}
             inheritContext={sideInheritContext}
             onInheritContextChange={(next) => onSideInheritContextChange?.(next)}
-            onClearQuote={() => onClearSideQuote?.()}
+            onRemoveQuote={(id) => onRemoveSideQuote?.(id)}
+            onClearAllQuotes={() => onClearAllSideQuotes?.()}
             onSend={(text) => (onSendSideMessage ? onSendSideMessage(text) : Promise.resolve())}
             onInterrupt={() =>
               onInterruptSideChat ? onInterruptSideChat() : Promise.resolve()

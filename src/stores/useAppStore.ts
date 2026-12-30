@@ -46,6 +46,25 @@ export interface QueuedMessage {
 const LOCAL_ARCHIVED_STORAGE_KEY = "feathercode.localArchivedByEnv.v1";
 const HIDDEN_PROJECTS_STORAGE_KEY = "feathercode.hiddenProjectsByEnv.v1";
 const SIDE_CHAT_THREADS_STORAGE_KEY = "feathercode.sideChatThreadsByEnv.v1";
+const SIDE_CHAT_INHERIT_STORAGE_KEY = "feathercode.sideChatInheritContext.v1";
+
+function loadSideChatInheritPref(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SIDE_CHAT_INHERIT_STORAGE_KEY);
+    if (raw === "false") return false;
+    return true; // 默认开启上下文继承，避免半句划词失去背景
+  } catch {
+    return true;
+  }
+}
+
+function saveSideChatInheritPref(val: boolean) {
+  try {
+    window.localStorage.setItem(SIDE_CHAT_INHERIT_STORAGE_KEY, val ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
 
 function normalizeProjectPath(p: string): string {
   const trimmed = p.trim();
@@ -164,7 +183,7 @@ interface AppStoreState {
   rightPanelTab: RightPanelTab;
   sideChatThreadIdByEnv: Record<string, string | null>;
   sideChatThreadIdsByEnv: Record<string, string[]>;
-  sideChatQuote: { id: number; text: string; source?: string } | null;
+  sideChatQuotes: Array<{ id: number; text: string; source?: string; turnId?: string }>;
   sideChatInheritContext: boolean;
   gitSnapshotByKey: Record<string, GitWorkspaceSnapshot>;
   mcpServersByEnv: Record<string, McpServerStatusItem[]>;
@@ -249,8 +268,9 @@ interface AppStoreState {
   respondApprovalRequest: (req: PendingServerRequest, response: unknown) => Promise<void>;
 
   // 右侧侧边聊天（不污染主会话）
-  openSideChatWithQuote: (payload: { text: string; source?: string }) => void;
-  clearSideChatQuote: () => void;
+  openSideChatWithQuote: (payload: { text: string; source?: string; turnId?: string }) => void;
+  removeSideChatQuote: (id: number) => void;
+  clearSideChatQuotes: () => void;
   setSideChatInheritContext: (next: boolean) => void;
   resetSideChat: (envId: string) => void;
   promoteSideChatToMain: (envId: string) => Promise<void>;
@@ -443,8 +463,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     rightPanelTab: "diff",
     sideChatThreadIdByEnv: {},
     sideChatThreadIdsByEnv: loadSideChatThreadsByEnv(),
-    sideChatQuote: null,
-    sideChatInheritContext: false,
+    sideChatQuotes: [],
+    sideChatInheritContext: loadSideChatInheritPref(),
     gitSnapshotByKey: {},
     mcpServersByEnv: {},
     skillsByEnv: {},
@@ -1461,21 +1481,41 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     openSideChatWithQuote: (payload) => {
-      set((s) => ({
-        sideChatQuote: { id: Date.now(), text: payload.text, source: payload.source },
-        rightPanelTab: "sidechat",
-        preferences: { ...s.preferences, rightSidebarOpen: true },
-      }));
+      set((s) => {
+        const exists = s.sideChatQuotes.some((q) => q.text === payload.text);
+        const nextQuotes = exists
+          ? s.sideChatQuotes
+          : [
+              ...s.sideChatQuotes,
+              {
+                id: Date.now() + Math.floor(Math.random() * 1000),
+                text: payload.text,
+                source: payload.source,
+                turnId: payload.turnId,
+              },
+            ];
+        return {
+          sideChatQuotes: nextQuotes,
+          rightPanelTab: "sidechat",
+          preferences: { ...s.preferences, rightSidebarOpen: true },
+        };
+      });
     },
 
-    clearSideChatQuote: () => set({ sideChatQuote: null }),
+    removeSideChatQuote: (id) =>
+      set((s) => ({ sideChatQuotes: s.sideChatQuotes.filter((q) => q.id !== id) })),
 
-    setSideChatInheritContext: (next) => set({ sideChatInheritContext: next }),
+    clearSideChatQuotes: () => set({ sideChatQuotes: [] }),
+
+    setSideChatInheritContext: (next) => {
+      saveSideChatInheritPref(next);
+      set({ sideChatInheritContext: next });
+    },
 
     resetSideChat: (envId) => {
       set((s) => ({
         sideChatThreadIdByEnv: { ...s.sideChatThreadIdByEnv, [envId]: null },
-        sideChatQuote: null,
+        sideChatQuotes: [],
       }));
     },
 
@@ -1506,9 +1546,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         get().showToast("error", "当前环境未连接，无法在侧边提问");
         return;
       }
-      const quote = get().sideChatQuote;
+      const quotes = get().sideChatQuotes;
       const trimmed = text.trim();
-      if (!trimmed && !quote) return;
+      if (!trimmed && quotes.length === 0) return;
 
       const mainThreadId = envState.activeThreadId;
       const mainSummary = mainThreadId
@@ -1522,15 +1562,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const settings = get().getThreadSettings(envId, mainThreadId);
 
       let sideThreadId = get().sideChatThreadIdByEnv[envId] ?? null;
+      const isFreshSideThread = !sideThreadId;
+      let agyContextPrefix = "";
 
       try {
         if (!sideThreadId) {
-          const shouldFork =
-            profile?.agentKind === "codex" &&
-            get().sideChatInheritContext &&
-            Boolean(mainThreadId);
+          const wantInherit = get().sideChatInheritContext && Boolean(mainThreadId);
+          const shouldForkCodex = profile?.agentKind === "codex" && wantInherit;
 
-          if (shouldFork && mainThreadId) {
+          if (shouldForkCodex && mainThreadId) {
             const res = await codexService.forkThread({
               envId,
               threadId: mainThreadId,
@@ -1561,6 +1601,42 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               };
             });
           } else {
+            // AGY 开启「附带所在轮次上下文」时，提取划选所在轮次的一问一答作为背景
+            if (profile?.agentKind === "agy" && wantInherit && mainThreadId) {
+              const mainTurns = envState.turnsByThread[mainThreadId] ?? [];
+              const targetTurnId = quotes.find((q) => q.turnId)?.turnId;
+              const targetTurn =
+                (targetTurnId ? mainTurns.find((t) => t.id === targetTurnId) : null) ??
+                mainTurns[mainTurns.length - 1];
+              if (targetTurn) {
+                const userParts: string[] = [];
+                const agentParts: string[] = [];
+                for (const it of targetTurn.items ?? []) {
+                  if (it.type === "userMessage") {
+                    const ut = (it.content ?? [])
+                      .filter((c) => c.type === "text" && c.text)
+                      .map((c) => c.text ?? "")
+                      .join("\n")
+                      .trim();
+                    if (ut) userParts.push(ut);
+                  } else if (it.type === "agentMessage" && it.text?.trim()) {
+                    agentParts.push(it.text.trim());
+                  }
+                }
+                const uSummary = userParts.join("\n").slice(0, 1200);
+                const aSummary = agentParts.join("\n\n").slice(0, 3600);
+                if (uSummary || aSummary) {
+                  agyContextPrefix = [
+                    "【主对话所在轮次背景】",
+                    uSummary ? `原问题：${uSummary}` : "",
+                    aSummary ? `原答复摘要：${aSummary}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n");
+                }
+              }
+            }
+
             const res = await codexService.startThread({
               envId,
               cwd,
@@ -1604,19 +1680,30 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           });
         }
 
-        const formattedQuote = quote
-          ? quote.text
-              .split("\n")
-              .map((line) => `> ${line}`)
-              .join("\n")
-          : "";
-        const finalText = formattedQuote
-          ? trimmed
-            ? `${formattedQuote}\n\n${trimmed}`
-            : formattedQuote
-          : trimmed;
+        const formattedQuote =
+          quotes.length === 1
+            ? quotes[0].text
+                .split("\n")
+                .map((line) => `> ${line}`)
+                .join("\n")
+            : quotes
+                .map((q, idx) => {
+                  const quotedLines = q.text
+                    .split("\n")
+                    .map((line) => `> ${line}`)
+                    .join("\n");
+                  return `引用 ${idx + 1}${q.source ? `（${q.source}）` : ""}：\n${quotedLines}`;
+                })
+                .join("\n\n");
 
-        set({ sideChatQuote: null });
+        const parts = [
+          isFreshSideThread && agyContextPrefix ? agyContextPrefix : "",
+          formattedQuote,
+          trimmed,
+        ].filter(Boolean);
+        const finalText = parts.join("\n\n");
+
+        set({ sideChatQuotes: [] });
 
         const latestTurns = get().envStates[envId]?.turnsByThread[sideThreadId] ?? [];
         const runningTurn = [...latestTurns].reverse().find((t) => t.status === "inProgress");

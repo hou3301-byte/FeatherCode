@@ -20,6 +20,7 @@ export interface SideChatQuote {
   id: number;
   text: string;
   source?: string;
+  turnId?: string;
 }
 
 interface SideChatPanelProps {
@@ -28,10 +29,11 @@ interface SideChatPanelProps {
   mainThreadId: string | null;
   sideThreadId: string | null;
   turns: TurnRecord[];
-  quote: SideChatQuote | null;
+  quotes: SideChatQuote[];
   inheritContext: boolean;
   onInheritContextChange: (next: boolean) => void;
-  onClearQuote: () => void;
+  onRemoveQuote: (id: number) => void;
+  onClearAllQuotes: () => void;
   onSend: (text: string) => Promise<void>;
   onInterrupt: () => Promise<void>;
   onNewSideChat: () => void;
@@ -45,10 +47,11 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
   mainThreadId,
   sideThreadId,
   turns,
-  quote,
+  quotes,
   inheritContext,
   onInheritContextChange,
-  onClearQuote,
+  onRemoveQuote,
+  onClearAllQuotes,
   onSend,
   onInterrupt,
   onNewSideChat,
@@ -62,15 +65,16 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const isCodex = profile?.agentKind === "codex";
-  const canToggleInherit = isCodex && Boolean(mainThreadId) && !sideThreadId;
+  const canToggleInherit = Boolean(mainThreadId) && !sideThreadId;
   const isRunning = turns.some((t) => t.status === "inProgress");
 
-  // 每次带入新划选片段时自动聚焦输入框
+  // 每次新增划选片段时自动聚焦输入框
+  const latestQuoteId = quotes[quotes.length - 1]?.id ?? null;
   useEffect(() => {
-    if (quote) {
+    if (latestQuoteId !== null) {
       inputRef.current?.focus();
     }
-  }, [quote]);
+  }, [latestQuoteId]);
 
   // 自动滚动到最新回复
   const contentFootprint = useMemo(
@@ -95,7 +99,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
 
   const handleSubmit = async () => {
     const trimmed = input.trim();
-    if ((!trimmed && !quote) || !connected || sending) return;
+    if ((!trimmed && quotes.length === 0) || !connected || sending) return;
     setSending(true);
     setInput("");
     try {
@@ -107,7 +111,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* 顶部控制条：引擎标识 + Codex 继承上下文开关 + 新建/转主会话 */}
+      {/* 顶部控制条：引擎标识 + 上下文开关 + 新建/转主会话 */}
       <div className="shrink-0 space-y-2 border-b border-border bg-surface/60 px-3 py-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
@@ -149,8 +153,8 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
           </div>
         </div>
 
-        {/* Codex 专属「继承主上下文」开关（仅在本次侧边会话尚未发起前可切换） */}
-        {isCodex && mainThreadId && (
+        {/* 双引擎上下文继承开关：Codex 用 thread/fork 继承完整主会话；AGY 附带划选所在轮次的完整问答背景 */}
+        {mainThreadId && profile && (
           <label
             className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-[11.5px] transition-colors ${
               inheritContext
@@ -161,9 +165,13 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
             <span className="flex min-w-0 items-center gap-1.5">
               <GitFork className="h-3.5 w-3.5 shrink-0 text-accent" />
               <span className="truncate">
-                继承主对话上下文
+                {isCodex ? "继承主对话上下文" : "附带所在轮次上下文"}
                 <span className="ml-1 text-[10.5px] text-subtle">
-                  {inheritContext ? "（fork 分支，不污染主会话）" : "（仅带划选片段，省额度）"}
+                  {inheritContext
+                    ? isCodex
+                      ? "（fork 分支，不污染主会话）"
+                      : "（带入当前轮次问答，更准确）"
+                    : "（仅发划选片段，省额度）"}
                 </span>
               </span>
             </span>
@@ -175,12 +183,6 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
               className="h-3.5 w-3.5 accent-[var(--fc-accent)]"
             />
           </label>
-        )}
-
-        {!isCodex && profile && (
-          <div className="text-[11px] text-subtle">
-            AGY 侧边提问在独立并发会话中运行，自动带入划选片段，不打断主对话任务。
-          </div>
         )}
       </div>
 
@@ -196,7 +198,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
             </div>
             <div className="text-xs font-medium text-foreground">在不打断主对话的情况下随时追问</div>
             <p className="mt-1 text-[11.5px] leading-relaxed text-subtle">
-              在主对话或右侧代码中划选任意片段，点击「在侧边聊天中提问」，即可在这里独立讨论细节，不会污染主会话上下文。
+              支持连续划选多处片段加入提问；可随时切换是否附带主对话上下文，所有追问均不会污染主会话。
             </p>
           </div>
         ) : (
@@ -271,26 +273,48 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
         )}
       </div>
 
-      {/* 底部划选引用卡片 + 输入框 */}
+      {/* 底部多条划选引用卡片 + 输入框 */}
       <div className="shrink-0 border-t border-border bg-surface/70 p-2.5">
-        {quote && (
-          <div className="mb-2 flex items-start justify-between gap-2 rounded-xl border border-accent/30 bg-accent-subtle/50 px-2.5 py-2 text-[11.5px]">
-            <div className="min-w-0 flex-1 border-l-2 border-accent pl-2">
-              <div className="text-[10.5px] font-medium text-accent">
-                引用自{quote.source ? ` ${quote.source}` : " 划选内容"}
+        {quotes.length > 0 && (
+          <div className="mb-2 space-y-1.5">
+            {quotes.length > 1 && (
+              <div className="flex items-center justify-between px-1 text-[10.5px] text-subtle">
+                <span>已引用 {quotes.length} 处片段（可继续划选添加）</span>
+                <button
+                  type="button"
+                  onClick={onClearAllQuotes}
+                  className="text-muted hover:text-danger"
+                >
+                  清空全部
+                </button>
               </div>
-              <div className="mt-0.5 line-clamp-3 whitespace-pre-wrap break-words text-foreground/85">
-                {quote.text}
-              </div>
+            )}
+            <div className="max-h-36 space-y-1.5 overflow-y-auto">
+              {quotes.map((q, idx) => (
+                <div
+                  key={q.id}
+                  className="flex items-start justify-between gap-2 rounded-xl border border-accent/25 bg-accent-subtle/50 px-2.5 py-1.5 text-[11.5px]"
+                >
+                  <div className="min-w-0 flex-1 border-l-2 border-accent pl-2">
+                    <div className="text-[10.5px] font-medium text-accent">
+                      {quotes.length > 1 ? `引用 ${idx + 1}` : "引用片段"}
+                      {q.source ? ` · ${q.source}` : ""}
+                    </div>
+                    <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-foreground/85">
+                      {q.text}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveQuote(q.id)}
+                    className="shrink-0 rounded-md p-0.5 text-subtle hover:bg-surface-hover hover:text-foreground"
+                    title="移除该引用"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
-            <button
-              type="button"
-              onClick={onClearQuote}
-              className="shrink-0 rounded-md p-0.5 text-subtle hover:bg-surface-hover hover:text-foreground"
-              title="移除引用"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
           </div>
         )}
 
@@ -313,7 +337,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
             placeholder={
               !connected
                 ? "请先连接当前环境…"
-                : quote
+                : quotes.length > 0
                   ? "针对上述引用内容提问（Enter 发送）…"
                   : "在侧边提问，不污染主对话（Enter 发送）…"
             }
@@ -331,7 +355,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
           ) : (
             <button
               type="button"
-              disabled={!connected || sending || (!input.trim() && !quote)}
+              disabled={!connected || sending || (!input.trim() && quotes.length === 0)}
               onClick={() => void handleSubmit()}
               className="mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-fg transition-opacity hover:bg-accent-hover disabled:opacity-40"
               title="发送"
