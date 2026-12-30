@@ -7,12 +7,15 @@ use crate::security::{validate_safe_path, validate_ssh_host};
 use crate::storage::LocalStore;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::extract::Request;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
+use include_dir::{include_dir, Dir};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -28,9 +31,7 @@ const PREF_KEY_COMPANION_CONFIG: &str = "companion_config_v1";
 const SESSION_COOKIE_NAME: &str = "fc_companion_session";
 const SESSION_TTL_SECS: i64 = 30 * 24 * 3600; // 30 天，可随时一键吊销
 
-const PWA_INDEX_HTML: &str = include_str!("pwa.html");
-const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../icons/icon.png");
-const LOGO_SVG_STR: &str = include_str!("../../../public/feathercode-icon.svg");
+static MOBILE_DIST_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../dist-mobile");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -529,8 +530,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
     Router::new()
         .route("/", get(serve_pwa_index))
         .route("/manifest.webmanifest", get(serve_manifest))
-        .route("/assets/logo.png", get(serve_logo_png))
-        .route("/assets/logo.svg", get(serve_logo_svg))
+        .route("/assets/{*file_path}", get(serve_mobile_asset))
         .route("/api/health", get(api_health))
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/logout", post(api_auth_logout))
@@ -549,7 +549,56 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/envs/{env_id}/git", get(api_git_inspect))
         .route("/api/envs/{env_id}/rate-limits", get(api_rate_limits))
         .route("/api/ws", get(api_ws_upgrade))
+        .layer(middleware::from_fn(tauri_origin_cors_middleware))
         .with_state(state)
+}
+
+/// 严格 CORS 中间件：
+/// 仅放行 Tauri 2 原生移动 App 专属 Origin（tauri://localhost / http(s)://tauri.localhost），
+/// 严禁向任意第三方网页开放 Access-Control-Allow-Origin: *。
+async fn tauri_origin_cors_middleware(req: Request, next: Next) -> Response {
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    let allowed_origin = origin.as_deref().filter(|o| {
+        *o == "tauri://localhost"
+            || *o == "http://tauri.localhost"
+            || *o == "https://tauri.localhost"
+    });
+
+    if req.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        if let Some(orig) = allowed_origin {
+            apply_cors_headers(resp.headers_mut(), orig);
+        }
+        return with_security_headers(resp);
+    }
+
+    let mut resp = next.run(req).await;
+    if let Some(orig) = allowed_origin {
+        apply_cors_headers(resp.headers_mut(), orig);
+    }
+    resp
+}
+
+fn apply_cors_headers(headers: &mut HeaderMap, origin: &str) {
+    if let Ok(hv) = HeaderValue::from_str(origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(
+            "Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret",
+        ),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
 }
 
 fn with_security_headers(mut resp: Response) -> Response {
@@ -597,44 +646,76 @@ fn is_https_request(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
+fn mime_for_path(path: &str) -> &'static str {
+    if path.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if path.ends_with(".js") || path.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if path.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if path.ends_with(".svg") {
+        "image/svg+xml; charset=utf-8"
+    } else if path.ends_with(".png") {
+        "image/png"
+    } else if path.ends_with(".woff2") {
+        "font/woff2"
+    } else if path.ends_with(".woff") {
+        "font/woff"
+    } else if path.ends_with(".ttf") {
+        "font/ttf"
+    } else if path.ends_with(".webmanifest") || path.ends_with(".json") {
+        "application/manifest+json; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 async fn serve_pwa_index() -> Response {
-    with_security_headers(Html(PWA_INDEX_HTML).into_response())
+    let html = MOBILE_DIST_DIR
+        .get_file("index.html")
+        .or_else(|| MOBILE_DIST_DIR.get_file("mobile.html"))
+        .and_then(|f| f.contents_utf8())
+        .unwrap_or("<!doctype html><html><body>FeatherCode Mobile UI 未构建，请先执行 pnpm build:mobile</body></html>");
+    let mut resp = Html(html.to_string()).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    with_security_headers(resp)
 }
 
 async fn serve_manifest() -> Response {
-    let manifest = json!({
-        "name": "FeatherCode 移动伴侣",
-        "short_name": "FeatherCode",
-        "start_url": "/",
-        "display": "standalone",
-        "background_color": "#faf9f5",
-        "theme_color": "#d97757",
-        "icons": [
-            { "src": "./assets/logo.png", "sizes": "1024x1024", "type": "image/png" }
-        ]
-    });
-    let mut resp = (StatusCode::OK, Json(manifest)).into_response();
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/manifest+json; charset=utf-8"),
-    );
-    with_security_headers(resp)
+    if let Some(file) = MOBILE_DIST_DIR.get_file("manifest.webmanifest") {
+        let mut resp = (StatusCode::OK, file.contents()).into_response();
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/manifest+json; charset=utf-8"),
+        );
+        return with_security_headers(resp);
+    }
+    json_err(StatusCode::NOT_FOUND, "manifest not found")
 }
 
-async fn serve_logo_png() -> Response {
-    let mut resp = (StatusCode::OK, LOGO_PNG_BYTES).into_response();
-    resp.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
-    with_security_headers(resp)
-}
-
-async fn serve_logo_svg() -> Response {
-    let mut resp = (StatusCode::OK, LOGO_SVG_STR).into_response();
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("image/svg+xml; charset=utf-8"),
-    );
-    with_security_headers(resp)
+async fn serve_mobile_asset(Path(file_path): Path<String>) -> Response {
+    // 严格防止路径穿越，仅允许从内嵌 dist-mobile/assets 读取静态资源
+    if file_path.contains("..") || file_path.starts_with('/') {
+        return json_err(StatusCode::BAD_REQUEST, "非法资源路径");
+    }
+    let rel = format!("assets/{}", file_path);
+    match MOBILE_DIST_DIR.get_file(&rel) {
+        Some(file) => {
+            let mut resp = (StatusCode::OK, file.contents()).into_response();
+            resp.headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_for_path(&rel)));
+            let cache_val = if rel.ends_with(".png") || rel.ends_with(".svg") {
+                "public, max-age=86400"
+            } else {
+                "public, max-age=31536000, immutable"
+            };
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_val));
+            with_security_headers(resp)
+        }
+        None => json_err(StatusCode::NOT_FOUND, "资源不存在"),
+    }
 }
 
 async fn api_health() -> Response {

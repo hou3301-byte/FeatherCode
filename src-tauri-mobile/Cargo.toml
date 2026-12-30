@@ -1,0 +1,25 @@
+[package]
+name = "feathercode-mobile"
+version = "0.1.0"
+description = "FeatherCode iOS Companion App (Tauri 2 Mobile)"
+authors = ["FeatherCode"]
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "feathercode_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

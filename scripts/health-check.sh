@@ -18,8 +18,10 @@ pnpm lint
 echo "=== 3. 前端单元测试（协议回放 / Diff 归属 / Markdown XSS / IME） ==="
 pnpm test
 
-echo "=== 4. Rust 后端单元测试（安全 / SSH / 协议 / 脱敏 / Git） ==="
+echo "=== 4. 移动端产物与 Rust 后端单元测试（安全 / SSH / 协议 / 脱敏 / Git） ==="
+pnpm build:mobile
 cargo test --manifest-path src-tauri/Cargo.toml
+cargo check --manifest-path src-tauri-mobile/Cargo.toml
 
 echo "=== 5. 前端生产构建检查 ==="
 pnpm build

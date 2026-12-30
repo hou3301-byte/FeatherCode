@@ -12,9 +12,13 @@ node_modules
 
 # Build outputs
 dist
+dist-mobile
 dist-ssr
 src-tauri/target
 src-tauri/gen/schemas
+src-tauri-mobile/target
+src-tauri-mobile/gen/schemas
+src-tauri-mobile/gen/apple/build
 
 # IDE & OS
 .DS_Store

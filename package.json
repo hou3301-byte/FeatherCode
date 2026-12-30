@@ -6,7 +6,9 @@
   "description": "FeatherCode - 轻量级个人专属 Codex macOS 桌面客户端",
   "scripts": {
     "dev": "vite",
+    "dev:mobile": "vite --config vite.mobile.config.ts",
     "build": "tsc --noEmit && vite build",
+    "build:mobile": "tsc --noEmit && vite build --config vite.mobile.config.ts && cp dist-mobile/mobile.html dist-mobile/index.html",
     "preview": "vite preview",
     "lint": "tsc --noEmit && eslint src tests",
     "test": "vitest run",
@@ -14,6 +16,9 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
+    "tauri:ios:init": "cd src-tauri-mobile && pnpm exec tauri ios init",
+    "tauri:ios:dev": "cd src-tauri-mobile && pnpm exec tauri ios dev",
+    "tauri:ios:build": "cd src-tauri-mobile && pnpm exec tauri ios build --export-method app-store-connect",
     "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "health": "bash scripts/health-check.sh"

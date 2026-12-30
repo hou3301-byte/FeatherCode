@@ -1,0 +1,748 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowUp,
+  FileDiff,
+  Gauge,
+  Menu,
+  Square,
+  SquarePen,
+} from "lucide-react";
+import { deriveThreadTitle } from "@/i18n/zhCN";
+import type {
+  AppEvent,
+  EnvConnectionSnapshot,
+  EnvProfile,
+  GitWorkspaceSnapshot,
+  PendingServerRequest,
+  ThreadSummary,
+  WorkspaceProject,
+} from "@/types/codex";
+import {
+  companionApi,
+  isStandaloneMobileApp,
+  loadActiveGatewayId,
+  loadSavedGateways,
+  saveActiveGatewayId,
+  saveGateways,
+  type SavedGateway,
+} from "./api";
+import { MobileApprovalBanner } from "./MobileApprovalBanner";
+import { MobileChatStream } from "./MobileChatStream";
+import { MobileDrawer } from "./MobileDrawer";
+import { MobileLogin } from "./MobileLogin";
+import { MobileDiffSheet, MobileStatusSheet } from "./MobileSheets";
+
+export const MobileApp: React.FC = () => {
+  const [authed, setAuthed] = useState(false);
+  const [booting, setBooting] = useState(true);
+  const [connecting, setConnecting] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [savedGateways, setSavedGateways] = useState<SavedGateway[]>(() => loadSavedGateways());
+  const [initialPairToken, setInitialPairToken] = useState("");
+
+  // 主题状态
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    const saved = localStorage.getItem("fc_mobile_theme");
+    if (saved === "dark") return true;
+    if (saved === "light") return false;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", isDark);
+    localStorage.setItem("fc_mobile_theme", isDark ? "dark" : "light");
+  }, [isDark]);
+
+  // 运行时数据
+  const [profiles, setProfiles] = useState<EnvProfile[]>([]);
+  const [snapshots, setSnapshots] = useState<Record<string, EnvConnectionSnapshot>>({});
+  const [projectsByEnv, setProjectsByEnv] = useState<Record<string, WorkspaceProject[]>>({});
+  const [pendingApprovals, setPendingApprovals] = useState<PendingServerRequest[]>([]);
+  const [activeEnvId, setActiveEnvId] = useState<string | null>(null);
+  const [threadsByEnv, setThreadsByEnv] = useState<Record<string, ThreadSummary[]>>({});
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activeThread, setActiveThread] = useState<ThreadSummary | null>(null);
+  const [streamingDelta, setStreamingDelta] = useState("");
+  const [wsConnected, setWsConnected] = useState(false);
+  const [loadingThreads, setLoadingThreads] = useState(false);
+
+  // UI 抽屉/弹窗与输入状态
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [diffSheetOpen, setDiffSheetOpen] = useState(false);
+  const [diffSheetRaw, setDiffSheetRaw] = useState("");
+  const [gitSnapshot, setGitSnapshot] = useState<GitWorkspaceSnapshot | null>(null);
+  const [loadingGit, setLoadingGit] = useState(false);
+  const [statusSheetOpen, setStatusSheetOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const isComposingRef = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const activeEnvIdRef = useRef<string | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeEnvIdRef.current = activeEnvId;
+  }, [activeEnvId]);
+
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const loadThreads = useCallback(async (envId: string) => {
+    setLoadingThreads(true);
+    try {
+      const list = await companionApi.listThreads(envId);
+      setThreadsByEnv((prev) => ({ ...prev, [envId]: list }));
+    } catch {
+      // ignore if disconnected
+    } finally {
+      setLoadingThreads(false);
+    }
+  }, []);
+
+  const openThread = useCallback(async (envId: string, threadId: string) => {
+    setActiveThreadId(threadId);
+    setStreamingDelta("");
+    try {
+      const detail = await companionApi.readThread(envId, threadId);
+      setActiveThread(detail);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "读取会话失败");
+    }
+  }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    const data = await companionApi.bootstrap();
+    setProfiles(data.profiles);
+    setSnapshots(data.snapshots);
+    setProjectsByEnv(data.projectsByEnv);
+    setPendingApprovals(data.pendingApprovals);
+
+    setActiveEnvId((prev) => {
+      if (prev && data.profiles.some((p) => p.id === prev)) return prev;
+      const connected = data.profiles.find((p) => data.snapshots[p.id]?.state === "connected");
+      return (connected ?? data.profiles[0])?.id ?? null;
+    });
+
+    const targetEnv =
+      (activeEnvIdRef.current && data.profiles.some((p) => p.id === activeEnvIdRef.current)
+        ? activeEnvIdRef.current
+        : (data.profiles.find((p) => data.snapshots[p.id]?.state === "connected") ?? data.profiles[0])?.id) ??
+      null;
+
+    if (targetEnv && data.snapshots[targetEnv]?.state === "connected") {
+      void loadThreads(targetEnv);
+    }
+  }, [loadThreads]);
+
+  const handleWsEvent = useCallback(
+    (ev: AppEvent) => {
+      if (ev.kind === "serverRequest") {
+        const idStr = JSON.stringify(ev.requestId);
+        setPendingApprovals((prev) => [
+          ...prev.filter((x) => x.id !== idStr),
+          {
+            id: idStr,
+            rawId: ev.requestId,
+            envId: ev.envId,
+            method: ev.method,
+            params: ev.params ?? {},
+            receivedAt: Date.now(),
+          },
+        ]);
+        return;
+      }
+
+      if (ev.kind === "connectionStateChanged") {
+        void loadBootstrap();
+        return;
+      }
+
+      if (ev.kind === "notification") {
+        if (ev.method === "serverRequest/resolved") {
+          const idStr = JSON.stringify(ev.params?.requestId);
+          setPendingApprovals((prev) => prev.filter((x) => x.id !== idStr));
+          return;
+        }
+
+        const tid = typeof ev.params?.threadId === "string" ? ev.params.threadId : null;
+        if (ev.envId === activeEnvIdRef.current && tid && tid === activeThreadIdRef.current) {
+          if (ev.method === "item/agentMessage/delta" && typeof ev.params?.delta === "string") {
+            setStreamingDelta((prev) => prev + String(ev.params.delta));
+          } else if (
+            ev.method === "turn/completed" ||
+            ev.method === "turn/started" ||
+            ev.method === "item/completed" ||
+            ev.method === "turn/plan/updated"
+          ) {
+            setStreamingDelta("");
+            void openThread(ev.envId, tid);
+          }
+        }
+      }
+    },
+    [loadBootstrap, openThread]
+  );
+
+  const connectWs = useCallback(() => {
+    if (wsRef.current && wsRef.current.readyState <= 1) return;
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    const ws = companionApi.openWebSocket(handleWsEvent, (online) => {
+      setWsConnected(online);
+      if (!online) {
+        wsRef.current = null;
+        reconnectTimerRef.current = window.setTimeout(() => {
+          connectWs();
+        }, 2500);
+      }
+    });
+    wsRef.current = ws;
+  }, [handleWsEvent]);
+
+  const disconnectWs = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      wsRef.current.onclose = null;
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    setWsConnected(false);
+  }, []);
+
+  const performLogin = useCallback(
+    async (params: {
+      baseUrl: string;
+      token: string;
+      name: string;
+      cfAccessClientId?: string;
+      cfAccessClientSecret?: string;
+    }) => {
+      setConnecting(true);
+      setLoginError(null);
+      try {
+        const tempGw: SavedGateway = {
+          id: `gw-${Date.now()}`,
+          name: params.name,
+          baseUrl: params.baseUrl,
+          accessToken: params.token,
+          cfAccessClientId: params.cfAccessClientId,
+          cfAccessClientSecret: params.cfAccessClientSecret,
+        };
+        companionApi.setGateway(tempGw);
+        const loginRes = await companionApi.login(params.token);
+        const finalGw: SavedGateway = { ...tempGw, sessionToken: loginRes.sessionToken };
+        companionApi.setGateway(finalGw);
+
+        if (params.baseUrl) {
+          setSavedGateways((prev) => {
+            const next = [finalGw, ...prev.filter((g) => g.baseUrl !== finalGw.baseUrl)];
+            saveGateways(next);
+            return next;
+          });
+          saveActiveGatewayId(finalGw.id);
+        }
+
+        await loadBootstrap();
+        setAuthed(true);
+        connectWs();
+      } catch (err) {
+        setLoginError(err instanceof Error ? err.message : "连接失败");
+        setAuthed(false);
+      } finally {
+        setConnecting(false);
+      }
+    },
+    [connectWs, loadBootstrap]
+  );
+
+  // 初始化检测登录态或 ?pair= 自动配对
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const search = new URLSearchParams(window.location.search);
+      const pair = search.get("pair")?.trim();
+      if (pair) {
+        window.history.replaceState({}, "", window.location.pathname);
+        setInitialPairToken(pair);
+      }
+
+      if (isStandaloneMobileApp()) {
+        const saved = loadSavedGateways();
+        const activeId = loadActiveGatewayId();
+        const active = saved.find((g) => g.id === activeId) ?? saved[0];
+        if (active) {
+          companionApi.setGateway(active);
+          try {
+            await loadBootstrap();
+            if (!cancelled) {
+              setAuthed(true);
+              connectWs();
+            }
+            setBooting(false);
+            return;
+          } catch {
+            // 回落登录页
+          }
+        }
+        setBooting(false);
+        return;
+      }
+
+      // 同源 Web 伴侣模式
+      const ok = await companionApi.checkMe();
+      if (ok && !cancelled) {
+        try {
+          await loadBootstrap();
+          setAuthed(true);
+          connectWs();
+          setBooting(false);
+          return;
+        } catch {
+          // ignore
+        }
+      }
+
+      if (pair && !cancelled) {
+        setBooting(false);
+        await performLogin({
+          baseUrl: "",
+          token: pair,
+          name: window.location.hostname,
+        });
+        return;
+      }
+      if (!cancelled) setBooting(false);
+    })();
+
+    return () => {
+      cancelled = true;
+      disconnectWs();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 手机切后台回来立刻无感恢复 WebSocket 与最新内容
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && authed) {
+        connectWs();
+        void loadBootstrap();
+        if (activeEnvIdRef.current && activeThreadIdRef.current) {
+          void openThread(activeEnvIdRef.current, activeThreadIdRef.current);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [authed, connectWs, loadBootstrap, openThread]);
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeEnvId) ?? null,
+    [profiles, activeEnvId]
+  );
+  const activeSnap = activeEnvId ? snapshots[activeEnvId] : undefined;
+  const isConnected = activeSnap?.state === "connected";
+  const currentTurns = useMemo(() => activeThread?.turns ?? [], [activeThread?.turns]);
+  const activeTurnId = useMemo(
+    () => currentTurns.find((t) => t.status === "inProgress")?.id ?? null,
+    [currentTurns]
+  );
+
+  const handleOpenDiffSheet = async (turnDiff?: string) => {
+    setDiffSheetRaw(turnDiff ?? "");
+    setDiffSheetOpen(true);
+    const cwd = activeThread?.cwd ?? activeProfile?.defaultCwd;
+    if (!activeEnvId || !cwd) return;
+    setLoadingGit(true);
+    try {
+      const snap = await companionApi.inspectGit(activeEnvId, cwd);
+      setGitSnapshot(snap);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingGit(false);
+    }
+  };
+
+  const handleNewThread = async (cwd?: string | null) => {
+    if (!activeEnvId) return;
+    const effectiveCwd =
+      cwd ?? projectsByEnv[activeEnvId]?.[0]?.path ?? activeProfile?.defaultCwd ?? null;
+    try {
+      const created = await companionApi.startThread(activeEnvId, effectiveCwd);
+      await loadThreads(activeEnvId);
+      if (created?.id) {
+        setActiveThreadId(created.id);
+        setActiveThread(created);
+        setStreamingDelta("");
+      }
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "新建会话失败");
+    }
+  };
+
+  const handleSend = async () => {
+    const text = draft.trim();
+    if (!text || !activeEnvId || sending) return;
+    let targetThreadId = activeThreadId;
+    if (!targetThreadId) {
+      // 若尚未选会话，自动创建新会话直接发
+      try {
+        const created = await companionApi.startThread(
+          activeEnvId,
+          projectsByEnv[activeEnvId]?.[0]?.path ?? activeProfile?.defaultCwd ?? null
+        );
+        if (!created?.id) return;
+        targetThreadId = created.id;
+        setActiveThreadId(created.id);
+        setActiveThread(created);
+        void loadThreads(activeEnvId);
+      } catch (err) {
+        setToast(err instanceof Error ? err.message : "创建会话失败");
+        return;
+      }
+    }
+
+    setSending(true);
+    setDraft("");
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
+    try {
+      await companionApi.sendTurn(activeEnvId, targetThreadId, {
+        text,
+        cwd: activeThread?.cwd ?? activeProfile?.defaultCwd ?? null,
+        activeTurnId,
+      });
+      await openThread(activeEnvId, targetThreadId);
+    } catch (err) {
+      setDraft(text);
+      setToast(err instanceof Error ? err.message : "发送失败");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleInterrupt = async () => {
+    if (!activeEnvId || !activeThreadId || !activeTurnId) return;
+    try {
+      await companionApi.interruptTurn(activeEnvId, activeThreadId, activeTurnId);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "中断失败");
+    }
+  };
+
+  const handleLogout = async () => {
+    disconnectWs();
+    await companionApi.logout();
+    saveActiveGatewayId(null);
+    setAuthed(false);
+    setDrawerOpen(false);
+    setActiveThread(null);
+    setActiveThreadId(null);
+  };
+
+  if (booting) {
+    return (
+      <div className="flex h-[100dvh] items-center justify-center bg-background text-xs text-muted">
+        正在连接 FeatherCode…
+      </div>
+    );
+  }
+
+  if (!authed) {
+    return (
+      <MobileLogin
+        savedGateways={savedGateways}
+        initialToken={initialPairToken}
+        error={loginError}
+        connecting={connecting}
+        onLogin={performLogin}
+        onSelectSaved={async (gw) => {
+          await performLogin({
+            baseUrl: gw.baseUrl,
+            token: gw.accessToken,
+            name: gw.name,
+            cfAccessClientId: gw.cfAccessClientId,
+            cfAccessClientSecret: gw.cfAccessClientSecret,
+          });
+        }}
+        onDeleteSaved={(id) => {
+          setSavedGateways((prev) => {
+            const next = prev.filter((g) => g.id !== id);
+            saveGateways(next);
+            return next;
+          });
+        }}
+      />
+    );
+  }
+
+  const rlPrimary = activeSnap?.rateLimits?.rateLimits?.primary;
+  const remainingPct = rlPrimary
+    ? Math.max(0, Math.min(100, Math.round(100 - rlPrimary.usedPercent)))
+    : null;
+
+  return (
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
+      {/* 极简原生感顶栏 */}
+      <header
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 px-3 py-2 backdrop-blur-md"
+        style={{ paddingTop: "calc(env(safe-area-inset-top) + 8px)" }}
+      >
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-muted active:bg-surface-hover"
+          aria-label="打开项目与会话菜单"
+        >
+          <Menu className="h-5 w-5" />
+          <span
+            className={`absolute top-2 right-2 h-2 w-2 rounded-full ring-2 ring-background ${
+              wsConnected ? "bg-success" : "bg-warning"
+            }`}
+          />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          className="flex min-w-0 flex-1 flex-col items-center text-center"
+        >
+          <span className="max-w-full truncate text-[13.5px] font-semibold text-foreground">
+            {activeThread
+              ? deriveThreadTitle(activeThread.name, activeThread.preview)
+              : "FeatherCode"}
+          </span>
+          <span className="flex items-center gap-1.5 text-[11px] text-subtle">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                activeProfile?.agentKind === "agy" ? "bg-accent" : "bg-codex"
+              }`}
+            />
+            <span className="truncate">
+              {activeProfile
+                ? `${activeProfile.agentKind === "agy" ? "AGY" : "Codex"} · ${activeProfile.name}`
+                : "选择环境"}
+            </span>
+          </span>
+        </button>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void handleOpenDiffSheet()}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-muted active:bg-surface-hover"
+            aria-label="代码变更 Diff"
+          >
+            <FileDiff className="h-4.5 w-4.5" />
+          </button>
+          <button
+            type="button"
+            disabled={!isConnected}
+            onClick={() => void handleNewThread(null)}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-muted active:bg-surface-hover disabled:opacity-40"
+            aria-label="新建会话"
+          >
+            <SquarePen className="h-4.5 w-4.5" />
+          </button>
+        </div>
+      </header>
+
+      {/* 全局置顶权限审批卡片 */}
+      {pendingApprovals.length > 0 && (
+        <MobileApprovalBanner
+          request={pendingApprovals[0]}
+          profiles={profiles}
+          onRespond={async (req, result) => {
+            await companionApi.respondApproval(req.envId, req.rawId, result);
+            setPendingApprovals((prev) => prev.filter((x) => x.id !== req.id));
+          }}
+        />
+      )}
+
+      {/* Toast 提示 */}
+      {toast && (
+        <div className="mx-4 mt-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+          {toast}
+        </div>
+      )}
+
+      {/* 核心富排版对话阅读流 */}
+      <MobileChatStream
+        turns={currentTurns}
+        streamingDelta={streamingDelta}
+        agentKind={activeProfile?.agentKind ?? "codex"}
+        threadId={activeThreadId}
+        onOpenDiffSheet={(raw) => void handleOpenDiffSheet(raw)}
+        onOpenDrawer={() => setDrawerOpen(true)}
+        onNewThread={() => void handleNewThread(null)}
+        isConnected={isConnected}
+      />
+
+      {/* 底部悬浮胶囊输入框（严格适配 iOS Safe Area + IME 防误发） */}
+      <div
+        className="shrink-0 bg-background px-3 pt-1.5"
+        style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 10px)" }}
+      >
+        <div className="mx-auto max-w-2xl rounded-2xl border border-border-strong bg-surface p-2 shadow-sm">
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={draft}
+            disabled={!isConnected}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              const el = e.target;
+              el.style.height = "auto";
+              el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !isComposingRef.current && e.keyCode !== 229) {
+                // 桌面测试或外接键盘 Enter 发送；移动端虚拟键盘同样可用
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            placeholder={
+              !isConnected
+                ? "当前环境未连接，点击左上角菜单连接…"
+                : activeTurnId
+                  ? "任务执行中，输入内容可直接追加指令…"
+                  : "给 Agent 下达任务…"
+            }
+            className="w-full resize-none bg-transparent px-2 py-1 text-[15px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-50"
+          />
+
+          <div className="mt-1 flex items-center justify-between px-1">
+            <button
+              type="button"
+              onClick={() => setStatusSheetOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-surface-elevated/80 px-2.5 py-1 text-[11px] font-medium text-muted active:bg-surface-hover"
+            >
+              <Gauge className="h-3 w-3 text-accent" />
+              <span>{activeProfile?.agentKind === "agy" ? "AGY" : "Codex"}</span>
+              {remainingPct !== null && (
+                <span className="font-mono text-foreground">5h 剩 {remainingPct}%</span>
+              )}
+            </button>
+
+            <div className="flex items-center gap-1.5">
+              {activeTurnId && (
+                <button
+                  type="button"
+                  onClick={() => void handleInterrupt()}
+                  className="inline-flex h-8 items-center gap-1 rounded-full bg-danger/12 px-3 text-xs font-semibold text-danger active:opacity-80"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  停止
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!isConnected || sending || !draft.trim()}
+                onClick={() => void handleSend()}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-opacity active:opacity-85 disabled:opacity-35"
+                aria-label="发送"
+              >
+                <ArrowUp className="h-4 w-4 stroke-[2.5]" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 左侧滑出抽屉：项目与环境会话管理 */}
+      <MobileDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        profiles={profiles}
+        snapshots={snapshots}
+        projectsByEnv={projectsByEnv}
+        activeEnvId={activeEnvId}
+        threads={activeEnvId ? threadsByEnv[activeEnvId] ?? [] : []}
+        activeThreadId={activeThreadId}
+        loadingThreads={loadingThreads}
+        isDark={isDark}
+        wsConnected={wsConnected}
+        onToggleTheme={() => setIsDark((v) => !v)}
+        onSelectEnv={(envId) => {
+          setActiveEnvId(envId);
+          setActiveThreadId(null);
+          setActiveThread(null);
+          setStreamingDelta("");
+          if (snapshots[envId]?.state === "connected") {
+            void loadThreads(envId);
+          }
+        }}
+        onConnectEnv={async (envId) => {
+          try {
+            const snap = await companionApi.connectEnv(envId);
+            setSnapshots((prev) => ({ ...prev, [envId]: snap }));
+            await loadThreads(envId);
+          } catch (err) {
+            setToast(err instanceof Error ? err.message : "连接环境失败");
+          }
+        }}
+        onSelectThread={(tid) => {
+          if (activeEnvId) void openThread(activeEnvId, tid);
+        }}
+        onNewThread={(cwd) => void handleNewThread(cwd)}
+        onRefresh={() => {
+          void loadBootstrap();
+          if (activeEnvId) void loadThreads(activeEnvId);
+        }}
+        onLogout={() => void handleLogout()}
+      />
+
+      {/* 底部 Diff 审查 Sheet */}
+      <MobileDiffSheet
+        open={diffSheetOpen}
+        onClose={() => setDiffSheetOpen(false)}
+        diffText={diffSheetRaw}
+        gitSnapshot={gitSnapshot}
+        loading={loadingGit}
+        onRefresh={() => void handleOpenDiffSheet(diffSheetRaw)}
+      />
+
+      {/* 底部额度与环境状态 Sheet */}
+      <MobileStatusSheet
+        open={statusSheetOpen}
+        onClose={() => setStatusSheetOpen(false)}
+        snapshot={activeSnap}
+        envName={activeProfile?.name ?? "未选择"}
+        onRefreshUsage={async () => {
+          if (!activeEnvId) return;
+          try {
+            await companionApi.refreshRateLimits(activeEnvId);
+            await loadBootstrap();
+          } catch {
+            // ignore
+          }
+        }}
+      />
+    </div>
+  );
+};
