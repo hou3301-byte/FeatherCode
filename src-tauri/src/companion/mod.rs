@@ -645,6 +645,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/envs/{env_id}/disconnect", post(api_disconnect_env))
         .route("/api/envs/{env_id}/threads", get(api_list_threads).post(api_start_thread))
         .route("/api/envs/{env_id}/threads/{thread_id}", get(api_read_thread))
+        .route("/api/envs/{env_id}/threads/{thread_id}/fork", post(api_fork_thread))
         .route("/api/envs/{env_id}/threads/{thread_id}/turn", post(api_send_turn))
         .route(
             "/api/envs/{env_id}/threads/{thread_id}/interrupt",
@@ -1220,6 +1221,59 @@ async fn api_start_thread(
     match state
         .manager
         .start_thread_unified(&env_id, cwd, body.model, Value::Object(codex_params))
+        .await
+    {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForkThreadBody {
+    cwd: Option<String>,
+    model: Option<String>,
+}
+
+async fn api_fork_thread(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+    Json(body): Json<ForkThreadBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    if state
+        .manager
+        .get_agent_kind(&env_id)
+        .await
+        .map(|k| k == crate::storage::AgentKind::Agy)
+        .unwrap_or(false)
+    {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "当前引擎不支持原生会话分叉，请使用轮次背景上下文模式",
+        );
+    }
+    let cwd = match body.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(p) => match validate_safe_path(p) {
+            Ok(s) => Some(s),
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        },
+        None => None,
+    };
+    let mut params = serde_json::Map::new();
+    params.insert("threadId".to_string(), json!(thread_id));
+    if let Some(c) = cwd {
+        params.insert("cwd".to_string(), json!(c));
+    }
+    if let Some(m) = body.model.filter(|s| !s.trim().is_empty()) {
+        params.insert("model".to_string(), json!(m));
+    }
+    match state
+        .manager
+        .rpc_call(&env_id, "thread/fork", Some(Value::Object(params)), 25)
         .await
     {
         Ok(val) => json_ok(val),

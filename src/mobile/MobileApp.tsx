@@ -4,8 +4,11 @@ import {
   FileDiff,
   Gauge,
   Menu,
+  MessageSquarePlus,
+  Quote,
   Square,
   SquarePen,
+  X,
 } from "lucide-react";
 import { deriveThreadTitle } from "@/i18n/zhCN";
 import type {
@@ -34,6 +37,66 @@ import { MobileChatStream } from "./MobileChatStream";
 import { MobileDrawer } from "./MobileDrawer";
 import { MobileLogin } from "./MobileLogin";
 import { MobileDiffSheet, MobileFilePreviewSheet, MobileStatusSheet } from "./MobileSheets";
+import {
+  formatQuotesForPrompt,
+  MobileSideChatSheet,
+  type MobileQuoteItem,
+} from "./MobileSideChatSheet";
+
+const STORAGE_MOBILE_SIDE_THREADS = "fc_mobile_side_threads_v1";
+const STORAGE_MOBILE_SIDE_INHERIT = "fc_mobile_side_inherit_v1";
+
+function loadMobileSideThreadIds(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(STORAGE_MOBILE_SIDE_THREADS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveMobileSideThreadIds(map: Record<string, string[]>): void {
+  try {
+    localStorage.setItem(STORAGE_MOBILE_SIDE_THREADS, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function loadMobileSideInherit(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_MOBILE_SIDE_INHERIT);
+    if (raw === "false") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function isEditableElement(node: Node | null): boolean {
+  if (!node) return false;
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return Boolean(el.closest("[contenteditable='true']"));
+}
+
+function findSelectionZone(node: Node | null): HTMLElement | null {
+  if (!node) return null;
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  if (!el) return null;
+  return el.closest<HTMLElement>("[data-selection-quote-zone]");
+}
+
+function findSelectionTurnId(node: Node | null): string | undefined {
+  if (!node) return undefined;
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  if (!el) return undefined;
+  return el.closest<HTMLElement>("[data-turn-id]")?.getAttribute("data-turn-id") || undefined;
+}
 
 export const MobileApp: React.FC = () => {
   const [authed, setAuthed] = useState(false);
@@ -105,12 +168,34 @@ export const MobileApp: React.FC = () => {
   const [sending, setSending] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  // 划词引用（支持连续多条）与移动端侧边追问状态
+  const [pendingSelection, setPendingSelection] = useState<{
+    text: string;
+    source?: string;
+    turnId?: string;
+  } | null>(null);
+  const [mainQuotes, setMainQuotes] = useState<MobileQuoteItem[]>([]);
+  const [sideSheetOpen, setSideSheetOpen] = useState(false);
+  const [sideQuotes, setSideQuotes] = useState<MobileQuoteItem[]>([]);
+  const [sideInheritContext, setSideInheritContext] = useState<boolean>(() =>
+    loadMobileSideInherit()
+  );
+  const [sideThreadIdByEnv, setSideThreadIdByEnv] = useState<Record<string, string | null>>({});
+  const [sideThreadIdsByEnv, setSideThreadIdsByEnv] = useState<Record<string, string[]>>(() =>
+    loadMobileSideThreadIds()
+  );
+  const [sideThread, setSideThread] = useState<ThreadSummary | null>(null);
+  const [sideStreamingDelta, setSideStreamingDelta] = useState("");
+  const [sideSending, setSideSending] = useState(false);
+
   const isComposingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const activeEnvIdRef = useRef<string | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
+  const sideThreadIdRef = useRef<string | null>(null);
+  const sideRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     activeEnvIdRef.current = activeEnvId;
@@ -119,6 +204,80 @@ export const MobileApp: React.FC = () => {
   useEffect(() => {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
+
+  const activeSideThreadId = activeEnvId ? (sideThreadIdByEnv[activeEnvId] ?? null) : null;
+  useEffect(() => {
+    sideThreadIdRef.current = activeSideThreadId;
+  }, [activeSideThreadId]);
+
+  // 监听对话阅读区划词选区：防抖 120ms 在主输入框正上方展示克制的操作条，不与系统选区菜单重叠
+  useEffect(() => {
+    let timer: number | null = null;
+    const evaluateSelection = () => {
+      if (sideSheetOpen) {
+        setPendingSelection(null);
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setPendingSelection(null);
+        return;
+      }
+      if (isEditableElement(sel.anchorNode) || isEditableElement(sel.focusNode)) {
+        setPendingSelection(null);
+        return;
+      }
+      const zoneA = findSelectionZone(sel.anchorNode);
+      const zoneB = findSelectionZone(sel.focusNode);
+      if (!zoneA || !zoneB) {
+        setPendingSelection(null);
+        return;
+      }
+      const rawText = sel.toString().replace(/\r\n/g, "\n").trim();
+      if (rawText.length < 2) {
+        setPendingSelection(null);
+        return;
+      }
+      const text = rawText.length > 2000 ? `${rawText.slice(0, 2000)}…` : rawText;
+      const source = zoneA.getAttribute("data-selection-quote-zone") || "对话内容";
+      const turnId = findSelectionTurnId(sel.anchorNode) ?? findSelectionTurnId(sel.focusNode);
+      setPendingSelection({ text, source, turnId });
+    };
+
+    const onSelectionChange = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(evaluateSelection, 120);
+    };
+
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      document.removeEventListener("selectionchange", onSelectionChange);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [sideSheetOpen]);
+
+  const clearNativeSelection = useCallback(() => {
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+    setPendingSelection(null);
+  }, []);
+
+  const loadSideThread = useCallback(async (envId: string, threadId: string) => {
+    try {
+      const { thread } = await companionApi.readThread(envId, threadId, {
+        tail: 20,
+        compact: true,
+      });
+      if (activeEnvIdRef.current === envId && sideThreadIdRef.current === threadId && thread) {
+        setSideThread(thread);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     threadsByEnvRef.current = threadsByEnv;
@@ -365,9 +524,32 @@ export const MobileApp: React.FC = () => {
             }, delay);
           }
         }
+        // 同步处理移动端「侧边追问」会话的实时流式输出与刷新，不干扰主对话
+        if (ev.envId === activeEnvIdRef.current && tid && tid === sideThreadIdRef.current) {
+          if (ev.method === "item/agentMessage/delta" && typeof ev.params?.delta === "string") {
+            setSideStreamingDelta((prev) => prev + String(ev.params.delta));
+          } else if (
+            ev.method === "turn/completed" ||
+            ev.method === "turn/started" ||
+            ev.method === "item/completed" ||
+            ev.method === "turn/plan/updated"
+          ) {
+            if (ev.method === "turn/completed") {
+              setSideStreamingDelta("");
+            }
+            if (sideRefreshTimerRef.current) window.clearTimeout(sideRefreshTimerRef.current);
+            const delay = ev.method === "turn/completed" ? 120 : 500;
+            sideRefreshTimerRef.current = window.setTimeout(() => {
+              sideRefreshTimerRef.current = null;
+              if (activeEnvIdRef.current === ev.envId && sideThreadIdRef.current === tid) {
+                void loadSideThread(ev.envId, tid);
+              }
+            }, delay);
+          }
+        }
       }
     },
-    [loadBootstrap, openThread]
+    [loadBootstrap, loadSideThread, openThread]
   );
 
   const connectWs = useCallback(() => {
@@ -669,8 +851,10 @@ export const MobileApp: React.FC = () => {
   };
 
   const handleSend = async () => {
-    const text = draft.trim();
-    if (!text || !activeEnvId || sending) return;
+    const trimmedDraft = draft.trim();
+    if ((!trimmedDraft && mainQuotes.length === 0) || !activeEnvId || sending) return;
+    const text = formatQuotesForPrompt(mainQuotes, trimmedDraft);
+    const snapshotQuotes = mainQuotes;
     let targetThreadId = activeThreadId;
     if (!targetThreadId) {
       // 若尚未选会话，自动创建新会话直接发
@@ -692,13 +876,14 @@ export const MobileApp: React.FC = () => {
 
     setSending(true);
     setDraft("");
+    setMainQuotes([]);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
     try {
       // 发起提问立即刷新该会话的 updatedAt，使抽屉中该会话与项目立刻置顶
       const nowSec = Math.floor(Date.now() / 1000);
-      const previewSnippet = text.replace(/\s+/g, " ").slice(0, 120);
+      const previewSnippet = (trimmedDraft || text).replace(/\s+/g, " ").slice(0, 120);
       setThreadsByEnv((prev) => {
         const list = prev[activeEnvId] ?? [];
         return {
@@ -721,12 +906,272 @@ export const MobileApp: React.FC = () => {
       });
       await openThread(activeEnvId, targetThreadId, { silent: true, forceRefresh: true });
     } catch (err) {
-      setDraft(text);
+      setDraft(trimmedDraft);
+      setMainQuotes(snapshotQuotes);
       setToast(err instanceof Error ? err.message : "发送失败");
     } finally {
       setSending(false);
     }
   };
+
+  const handleAddSelectionToMain = useCallback(() => {
+    if (!pendingSelection) return;
+    const item = pendingSelection;
+    setMainQuotes((prev) =>
+      prev.some((q) => q.text === item.text)
+        ? prev
+        : [
+            ...prev,
+            {
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              text: item.text,
+              source: item.source,
+              turnId: item.turnId,
+            },
+          ]
+    );
+    clearNativeSelection();
+    textareaRef.current?.focus();
+  }, [clearNativeSelection, pendingSelection]);
+
+  const handleAskSelectionInSideChat = useCallback(() => {
+    if (!pendingSelection) return;
+    const item = pendingSelection;
+    setSideQuotes((prev) =>
+      prev.some((q) => q.text === item.text)
+        ? prev
+        : [
+            ...prev,
+            {
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              text: item.text,
+              source: item.source,
+              turnId: item.turnId,
+            },
+          ]
+    );
+    clearNativeSelection();
+    setSideSheetOpen(true);
+  }, [clearNativeSelection, pendingSelection]);
+
+  const handleQuoteTurn = useCallback((turnId: string, answerText: string) => {
+    const cleaned = answerText.replace(/\r\n/g, "\n").trim();
+    const snippet = cleaned.length > 600 ? `${cleaned.slice(0, 600)}…` : cleaned;
+    if (!snippet) return;
+    setMainQuotes((prev) =>
+      prev.some((q) => q.turnId === turnId && q.text === snippet)
+        ? prev
+        : [
+            ...prev,
+            {
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              text: snippet,
+              source: "整段回复",
+              turnId,
+            },
+          ]
+    );
+    textareaRef.current?.focus();
+  }, []);
+
+  const handleSideAskTurn = useCallback((turnId: string, answerText: string) => {
+    const cleaned = answerText.replace(/\r\n/g, "\n").trim();
+    const snippet = cleaned.length > 600 ? `${cleaned.slice(0, 600)}…` : cleaned;
+    if (snippet) {
+      setSideQuotes((prev) =>
+        prev.some((q) => q.turnId === turnId && q.text === snippet)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: Date.now() + Math.floor(Math.random() * 1000),
+                text: snippet,
+                source: "整段回复",
+                turnId,
+              },
+            ]
+      );
+    }
+    setSideSheetOpen(true);
+  }, []);
+
+  const handleSetSideInheritContext = useCallback((next: boolean) => {
+    setSideInheritContext(next);
+    try {
+      localStorage.setItem(STORAGE_MOBILE_SIDE_INHERIT, next ? "true" : "false");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleNewSideChat = useCallback(() => {
+    if (!activeEnvId) return;
+    setSideThreadIdByEnv((prev) => ({ ...prev, [activeEnvId]: null }));
+    setSideThread(null);
+    setSideStreamingDelta("");
+    setSideQuotes([]);
+  }, [activeEnvId]);
+
+  const handleSendSideMessage = useCallback(
+    async (userText: string) => {
+      if (!activeEnvId || sideSending) return;
+      const trimmed = userText.trim();
+      const quotesSnapshot = sideQuotes;
+      if (!trimmed && quotesSnapshot.length === 0) return;
+
+      const cwd =
+        activeThread?.cwd ??
+        projectsByEnv[activeEnvId]?.[0]?.path ??
+        activeProfile?.defaultCwd ??
+        null;
+      const isCodex = activeProfile?.agentKind === "codex";
+
+      setSideSending(true);
+      try {
+        let targetSideTid = sideThreadIdByEnv[activeEnvId] ?? null;
+        let isFresh = false;
+        let agyContextPrefix = "";
+
+        if (!targetSideTid) {
+          isFresh = true;
+          if (isCodex && sideInheritContext && activeThreadId) {
+            const forked = await companionApi.forkThread(activeEnvId, activeThreadId, cwd);
+            if (!forked?.id) {
+              throw new Error("继承主对话上下文派生分支失败");
+            }
+            targetSideTid = forked.id;
+            setSideThread({
+              ...forked,
+              turns: forked.turns ?? activeThread?.turns ?? [],
+            });
+          } else {
+            // AGY 开启「附带所在轮次上下文」时，纯本地提取所在轮次一问一答作为背景（零额外模型调用）
+            if (!isCodex && sideInheritContext && activeThread?.turns?.length) {
+              const targetTurnId = quotesSnapshot.find((q) => q.turnId)?.turnId;
+              const targetTurn =
+                (targetTurnId
+                  ? activeThread.turns.find((t) => t.id === targetTurnId)
+                  : null) ?? activeThread.turns[activeThread.turns.length - 1];
+              if (targetTurn) {
+                const userParts: string[] = [];
+                const agentParts: string[] = [];
+                for (const it of targetTurn.items ?? []) {
+                  if (it.type === "userMessage") {
+                    const ut = (it.content ?? [])
+                      .filter((c) => c.type === "text" && c.text)
+                      .map((c) => c.text ?? "")
+                      .join("\n")
+                      .trim();
+                    if (ut) userParts.push(ut);
+                  } else if (it.type === "agentMessage" && it.text?.trim()) {
+                    agentParts.push(it.text.trim());
+                  }
+                }
+                const uSummary = userParts.join("\n").slice(0, 1200);
+                const aSummary = agentParts.join("\n\n").slice(0, 3600);
+                if (uSummary || aSummary) {
+                  agyContextPrefix = [
+                    "【主对话所在轮次背景】",
+                    uSummary ? `原问题：${uSummary}` : "",
+                    aSummary ? `原答复摘要：${aSummary}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n");
+                }
+              }
+            }
+            const created = await companionApi.startThread(activeEnvId, cwd);
+            if (!created?.id) {
+              throw new Error("创建侧边追问会话失败");
+            }
+            targetSideTid = created.id;
+            setSideThread(created);
+          }
+
+          // 登记到隐藏临时侧边集合，避免刷屏左侧抽屉主会话列表
+          sideThreadIdRef.current = targetSideTid;
+          setSideThreadIdByEnv((prev) => ({ ...prev, [activeEnvId]: targetSideTid }));
+          setSideThreadIdsByEnv((prev) => {
+            const set = new Set(prev[activeEnvId] ?? []);
+            set.add(targetSideTid!);
+            const next = { ...prev, [activeEnvId]: Array.from(set) };
+            saveMobileSideThreadIds(next);
+            return next;
+          });
+        }
+
+        const finalText = formatQuotesForPrompt(
+          quotesSnapshot,
+          trimmed,
+          isFresh ? agyContextPrefix : undefined
+        );
+        setSideQuotes([]);
+
+        const runningSideTurnId =
+          (sideThread?.turns ?? []).find((t) => t.status === "inProgress")?.id ?? null;
+
+        await companionApi.sendTurn(activeEnvId, targetSideTid, {
+          text: finalText,
+          cwd,
+          activeTurnId: runningSideTurnId,
+        });
+        await loadSideThread(activeEnvId, targetSideTid);
+      } catch (err) {
+        setSideQuotes(quotesSnapshot);
+        setToast(err instanceof Error ? err.message : "侧边追问发送失败");
+        throw err;
+      } finally {
+        setSideSending(false);
+      }
+    },
+    [
+      activeEnvId,
+      activeProfile?.agentKind,
+      activeProfile?.defaultCwd,
+      activeThread?.cwd,
+      activeThread?.turns,
+      activeThreadId,
+      loadSideThread,
+      projectsByEnv,
+      sideInheritContext,
+      sideQuotes,
+      sideSending,
+      sideThread?.turns,
+      sideThreadIdByEnv,
+    ]
+  );
+
+  const handleInterruptSideChat = useCallback(async () => {
+    if (!activeEnvId || !activeSideThreadId) return;
+    const runningTurn = [...(sideThread?.turns ?? [])]
+      .reverse()
+      .find((t) => t.status === "inProgress");
+    if (!runningTurn) return;
+    try {
+      await companionApi.interruptTurn(activeEnvId, activeSideThreadId, runningTurn.id);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "中断侧边回答失败");
+    }
+  }, [activeEnvId, activeSideThreadId, sideThread?.turns]);
+
+  const handlePromoteSideChatToMain = useCallback(async () => {
+    if (!activeEnvId || !activeSideThreadId) return;
+    const promotedId = activeSideThreadId;
+    setSideThreadIdsByEnv((prev) => {
+      const next = {
+        ...prev,
+        [activeEnvId]: (prev[activeEnvId] ?? []).filter((id) => id !== promotedId),
+      };
+      saveMobileSideThreadIds(next);
+      return next;
+    });
+    setSideThreadIdByEnv((prev) => ({ ...prev, [activeEnvId]: null }));
+    setSideThread(null);
+    setSideStreamingDelta("");
+    setSideSheetOpen(false);
+    await loadThreads(activeEnvId);
+    await openThread(activeEnvId, promotedId, { forceRefresh: true });
+  }, [activeEnvId, activeSideThreadId, loadThreads, openThread]);
 
   const handleInterrupt = async () => {
     if (!activeEnvId || !activeThreadId || !activeTurnId) return;
@@ -873,7 +1318,18 @@ export const MobileApp: React.FC = () => {
           </span>
         </button>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setSideSheetOpen(true)}
+            className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl text-muted active:bg-surface-hover"
+            aria-label="侧边追问"
+          >
+            <MessageSquarePlus className="h-4.5 w-4.5" />
+            {(activeSideThreadId || sideQuotes.length > 0) && (
+              <span className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-accent" />
+            )}
+          </button>
           <button
             type="button"
             onClick={() => void handleOpenDiffSheet()}
@@ -930,17 +1386,106 @@ export const MobileApp: React.FC = () => {
         onLoadMoreTurns={handleLoadMoreTurns}
         onOpenDiffSheet={(raw) => void handleOpenDiffSheet(raw)}
         onOpenFile={(p) => void handleOpenFile(p)}
+        onQuoteTurn={handleQuoteTurn}
+        onSideAskTurn={handleSideAskTurn}
         onOpenDrawer={() => setDrawerOpen(true)}
         onNewThread={() => void handleNewThread(null)}
         isConnected={isConnected}
       />
 
-      {/* 底部悬浮胶囊输入框（严格适配 iOS Safe Area + IME 防误发） */}
+      {/* 底部划词停靠动作条 + 悬浮胶囊输入框（严格适配 iOS Safe Area + IME 防误发） */}
       <div
         className="shrink-0 bg-background px-3 pt-1.5"
         style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 10px)" }}
       >
+        {/* 划词停靠操作条：固定于主输入框正上方，避免与 iOS 系统原生选区菜单遮挡重叠 */}
+        {pendingSelection && (
+          <div className="mx-auto mb-2 max-w-2xl rounded-2xl border border-border-strong bg-surface px-3 py-2 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] text-muted">
+                <Quote className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span className="truncate text-foreground/90">
+                  {pendingSelection.text.replace(/\s+/g, " ")}
+                </span>
+              </div>
+              <button
+                type="button"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={clearNativeSelection}
+                className="shrink-0 rounded-lg p-1 text-subtle active:bg-surface-hover active:text-foreground"
+                aria-label="取消选中"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              <button
+                type="button"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={handleAddSelectionToMain}
+                className="flex-1 rounded-xl border border-border-strong bg-background px-3 py-1.5 text-center text-[12.5px] font-medium text-foreground active:bg-surface-hover"
+              >
+                添加到对话
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={handleAskSelectionInSideChat}
+                className="flex-1 rounded-xl bg-accent px-3 py-1.5 text-center text-[12.5px] font-medium text-accent-fg active:opacity-85"
+              >
+                侧边追问
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="mx-auto max-w-2xl rounded-2xl border border-border-strong bg-surface p-2 shadow-sm">
+          {/* 主输入框多条引用芯片 */}
+          {mainQuotes.length > 0 && (
+            <div className="mb-1.5 space-y-1.5 px-1 pt-0.5">
+              {mainQuotes.length > 1 && (
+                <div className="flex items-center justify-between text-[11px] text-subtle">
+                  <span>已引用 {mainQuotes.length} 处片段（可继续划选添加）</span>
+                  <button
+                    type="button"
+                    onClick={() => setMainQuotes([])}
+                    className="font-medium text-muted active:text-danger"
+                  >
+                    清空全部
+                  </button>
+                </div>
+              )}
+              <div className="max-h-32 space-y-1.5 overflow-y-auto">
+                {mainQuotes.map((q, idx) => (
+                  <div
+                    key={q.id}
+                    className="flex items-start justify-between gap-2 rounded-xl border border-accent/25 bg-accent-subtle/50 px-2.5 py-1.5 text-[12px]"
+                  >
+                    <div className="min-w-0 flex-1 border-l-2 border-accent pl-2">
+                      <div className="text-[10.5px] font-medium text-accent">
+                        {mainQuotes.length > 1 ? `引用 ${idx + 1}` : "引用片段"}
+                        {q.source ? ` · ${q.source}` : ""}
+                      </div>
+                      <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-foreground/85">
+                        {q.text}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMainQuotes((prev) => prev.filter((item) => item.id !== q.id))
+                      }
+                      className="shrink-0 rounded-md p-1 text-subtle active:bg-surface-hover active:text-foreground"
+                      aria-label="移除该引用"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -968,9 +1513,11 @@ export const MobileApp: React.FC = () => {
             placeholder={
               !isConnected
                 ? "当前环境未连接，点击左上角菜单连接…"
-                : activeTurnId
-                  ? "任务执行中，输入内容可直接追加指令…"
-                  : "给 Agent 下达任务…"
+                : mainQuotes.length > 0
+                  ? "针对上述引用继续提问…"
+                  : activeTurnId
+                    ? "任务执行中，输入内容可直接追加指令…"
+                    : "给 Agent 下达任务…"
             }
             className="w-full resize-none bg-transparent px-2 py-1 text-[15px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-50"
           />
@@ -1001,7 +1548,7 @@ export const MobileApp: React.FC = () => {
               )}
               <button
                 type="button"
-                disabled={!isConnected || sending || !draft.trim()}
+                disabled={!isConnected || sending || (!draft.trim() && mainQuotes.length === 0)}
                 onClick={() => void handleSend()}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-opacity active:opacity-85 disabled:opacity-35"
                 aria-label="发送"
@@ -1021,7 +1568,13 @@ export const MobileApp: React.FC = () => {
         snapshots={snapshots}
         projectsByEnv={projectsByEnv}
         activeEnvId={activeEnvId}
-        threads={activeEnvId ? threadsByEnv[activeEnvId] ?? [] : []}
+        threads={
+          activeEnvId
+            ? (threadsByEnv[activeEnvId] ?? []).filter(
+                (t) => !(sideThreadIdsByEnv[activeEnvId] ?? []).includes(t.id)
+              )
+            : []
+        }
         activeThreadId={activeThreadId}
         loadingThreads={loadingThreads}
         isDark={isDark}
@@ -1032,8 +1585,15 @@ export const MobileApp: React.FC = () => {
           setActiveThreadId(null);
           setActiveThread(null);
           setStreamingDelta("");
+          setSideThread(null);
+          setSideStreamingDelta("");
+          clearNativeSelection();
+          const nextSideId = sideThreadIdByEnv[envId] ?? null;
           if (snapshots[envId]?.state === "connected") {
             void loadThreads(envId);
+            if (nextSideId) {
+              void loadSideThread(envId, nextSideId);
+            }
           }
         }}
         onConnectEnv={async (envId) => {
@@ -1109,6 +1669,32 @@ export const MobileApp: React.FC = () => {
           } catch {
             // ignore
           }
+        }}
+      />
+
+      {/* 移动端底部「侧边追问」抽屉（支持 Codex fork 继承主上下文 / AGY 附带所在轮次上下文 / 多条引用） */}
+      <MobileSideChatSheet
+        open={sideSheetOpen}
+        onClose={() => setSideSheetOpen(false)}
+        agentKind={activeProfile?.agentKind ?? "codex"}
+        connected={isConnected}
+        mainThreadId={activeThreadId}
+        sideThreadId={activeSideThreadId}
+        turns={sideThread?.turns ?? []}
+        streamingDelta={sideStreamingDelta}
+        quotes={sideQuotes}
+        inheritContext={sideInheritContext}
+        sending={sideSending}
+        onInheritContextChange={handleSetSideInheritContext}
+        onRemoveQuote={(id) => setSideQuotes((prev) => prev.filter((item) => item.id !== id))}
+        onClearAllQuotes={() => setSideQuotes([])}
+        onSend={handleSendSideMessage}
+        onInterrupt={handleInterruptSideChat}
+        onNewSideChat={handleNewSideChat}
+        onPromoteToMain={() => void handlePromoteSideChatToMain()}
+        onOpenFile={(p) => {
+          setSideSheetOpen(false);
+          void handleOpenFile(p);
         }}
       />
     </div>

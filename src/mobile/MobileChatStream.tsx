@@ -9,6 +9,8 @@ import {
   Copy,
   FileDiff,
   Loader2,
+  MessageSquarePlus,
+  Quote,
   Sparkles,
   Terminal,
 } from "lucide-react";
@@ -30,6 +32,8 @@ interface MobileChatStreamProps {
   onLoadMoreTurns?: () => void;
   onOpenDiffSheet: (turnDiff?: string) => void;
   onOpenFile: (path: string) => void;
+  onQuoteTurn?: (turnId: string, answerText: string) => void;
+  onSideAskTurn?: (turnId: string, answerText: string) => void;
   onOpenDrawer: () => void;
   onNewThread: () => void;
   isConnected: boolean;
@@ -175,7 +179,9 @@ const MobileTurnBlock: React.FC<{
   agentKind: AgentKind;
   onOpenDiffSheet: (turnDiff?: string) => void;
   onOpenFile: (path: string) => void;
-}> = React.memo(({ turn, agentKind, onOpenDiffSheet, onOpenFile }) => {
+  onQuoteTurn?: (turnId: string, answerText: string) => void;
+  onSideAskTurn?: (turnId: string, answerText: string) => void;
+}> = React.memo(({ turn, agentKind, onOpenDiffSheet, onOpenFile, onQuoteTurn, onSideAskTurn }) => {
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const isRunning = turn.status === "inProgress";
   const segments = useMemo(
@@ -289,6 +295,26 @@ const MobileTurnBlock: React.FC<{
                 )}
                 {copiedAnswer ? "已复制" : "复制回复"}
               </button>
+              {onQuoteTurn && (
+                <button
+                  type="button"
+                  onClick={() => onQuoteTurn(turn.id, finalAnswerText)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-hover hover:text-foreground active:bg-surface-hover"
+                >
+                  <Quote className="h-3.5 w-3.5" />
+                  引用
+                </button>
+              )}
+              {onSideAskTurn && (
+                <button
+                  type="button"
+                  onClick={() => onSideAskTurn(turn.id, finalAnswerText)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-hover hover:text-foreground active:bg-surface-hover"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  侧边追问
+                </button>
+              )}
               {durationSec && <span>耗时 {durationSec}</span>}
             </div>
           )}
@@ -329,6 +355,8 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   onLoadMoreTurns,
   onOpenDiffSheet,
   onOpenFile,
+  onQuoteTurn,
+  onSideAskTurn,
   onOpenDrawer,
   onNewThread,
   isConnected,
@@ -424,10 +452,11 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        data-selection-quote-zone="对话内容"
         className={`h-full w-full overflow-y-auto overflow-x-hidden overscroll-contain py-4 pl-4 ${
           promptAnchors.length >= 2 ? "pr-6" : "pr-4"
         }`}
-        style={{ WebkitOverflowScrolling: "touch" }}
+        style={{ WebkitOverflowScrolling: "touch", WebkitTouchCallout: "none" }}
       >
         <div className="mx-auto min-w-0 max-w-2xl space-y-6 pb-4">
           {hasMoreTurns && onLoadMoreTurns && (
@@ -464,12 +493,19 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
           )}
 
           {turns.map((turn) => (
-            <div key={turn.id} data-prompt-anchor={turn.id} className="min-w-0 max-w-full">
+            <div
+              key={turn.id}
+              data-prompt-anchor={turn.id}
+              data-turn-id={turn.id}
+              className="min-w-0 max-w-full"
+            >
               <MobileTurnBlock
                 turn={turn}
                 agentKind={agentKind}
                 onOpenDiffSheet={onOpenDiffSheet}
                 onOpenFile={onOpenFile}
+                onQuoteTurn={onQuoteTurn}
+                onSideAskTurn={onSideAskTurn}
               />
             </div>
           ))}
