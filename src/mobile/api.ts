@@ -25,6 +25,17 @@ export interface MobileBootstrapResponse {
   pendingApprovals: PendingServerRequest[];
 }
 
+export interface MobileFilePreviewData {
+  path: string;
+  fileKind: "text" | "image" | "pdf" | "binary" | "directory";
+  mimeType: string;
+  content: string;
+  dataBase64: string | null;
+  entries?: Array<{ name: string; path: string; isDirectory: boolean }>;
+  sizeBytes: number;
+  truncated: boolean;
+}
+
 const STORAGE_GATEWAYS = "fc_mobile_gateways_v1";
 const STORAGE_ACTIVE_GW = "fc_mobile_active_gw_v1";
 
@@ -263,6 +274,26 @@ export class CompanionApiClient {
     return this.request<GitWorkspaceSnapshot>(
       `/api/envs/${encodeURIComponent(envId)}/git?cwd=${encodeURIComponent(cwd)}`
     );
+  }
+
+  async readFile(
+    envId: string,
+    workspaceRoot: string,
+    path: string
+  ): Promise<MobileFilePreviewData> {
+    const q = new URLSearchParams({ workspaceRoot, path });
+    return this.request<MobileFilePreviewData>(
+      `/api/envs/${encodeURIComponent(envId)}/file?${q.toString()}`
+    );
+  }
+
+  buildRawFileUrl(envId: string, workspaceRoot: string, path: string): string {
+    const q = new URLSearchParams({ workspaceRoot, path });
+    const base = this.getBaseUrl();
+    if (base && this.gateway?.sessionToken) {
+      q.set("token", this.gateway.sessionToken);
+    }
+    return `${base}/api/envs/${encodeURIComponent(envId)}/file/raw?${q.toString()}`;
   }
 
   async refreshRateLimits(envId: string): Promise<Record<string, unknown>> {

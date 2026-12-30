@@ -70,12 +70,35 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
 
   const handleToggleEnabled = async () => {
     if (!status) return;
+    const nextEnabled = !status.config.enabled;
+    const port = Number(portInput);
+    const remotePort = Number(tunnelRemotePort);
+    if (nextEnabled) {
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        setError("本地端口需为 1024~65535 之间的整数");
+        return;
+      }
+      if (!Number.isInteger(remotePort) || remotePort < 1024 || remotePort > 65535) {
+        setError("远端转发端口需为 1024~65535 之间的整数");
+        return;
+      }
+    }
     setSaving(true);
     setError(null);
     try {
-      const next = await codexService.companionUpdateConfig({
-        enabled: !status.config.enabled,
-      });
+      const next = await codexService.companionUpdateConfig(
+        nextEnabled
+          ? {
+              enabled: true,
+              port,
+              publicUrl: publicUrlInput.trim(),
+              tunnelEnabled,
+              tunnelSshHost: tunnelHost.trim(),
+              tunnelRemotePort: remotePort,
+              preventSleep,
+            }
+          : { enabled: false }
+      );
       setStatus(next);
       syncForm(next);
     } catch (err) {

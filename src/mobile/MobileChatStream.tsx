@@ -23,6 +23,7 @@ interface MobileChatStreamProps {
   agentKind: AgentKind;
   threadId: string | null;
   onOpenDiffSheet: (turnDiff?: string) => void;
+  onOpenFile: (path: string) => void;
   onOpenDrawer: () => void;
   onNewThread: () => void;
   isConnected: boolean;
@@ -167,7 +168,8 @@ const MobileTurnBlock: React.FC<{
   turn: TurnRecord;
   agentKind: AgentKind;
   onOpenDiffSheet: (turnDiff?: string) => void;
-}> = ({ turn, agentKind, onOpenDiffSheet }) => {
+  onOpenFile: (path: string) => void;
+}> = ({ turn, agentKind, onOpenDiffSheet, onOpenFile }) => {
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const isRunning = turn.status === "inProgress";
   const segments = useMemo(
@@ -214,6 +216,7 @@ const MobileTurnBlock: React.FC<{
               groups={seg.groups}
               totalCount={seg.totalCount}
               hasRunning={isRunning && seg.hasRunning}
+              onOpenFile={onOpenFile}
             />
           );
         }
@@ -226,7 +229,11 @@ const MobileTurnBlock: React.FC<{
                 key={seg.item.id || idx}
                 className="border-l-2 border-border-strong/70 pl-3 text-[13.5px] leading-relaxed text-muted"
               >
-                <MarkdownRenderer content={seg.item.text} isStreaming={isRunning} />
+                <MarkdownRenderer
+                  content={seg.item.text}
+                  isStreaming={isRunning}
+                  onFileClick={onOpenFile}
+                />
               </div>
             );
           }
@@ -242,7 +249,11 @@ const MobileTurnBlock: React.FC<{
                 <span>{agentKind === "agy" ? "AGY 答复" : "Codex 答复"}</span>
               </div>
               <div className="min-w-0 overflow-x-hidden text-[15px] leading-[1.72] text-foreground">
-                <MarkdownRenderer content={seg.item.text} isStreaming={isRunning} />
+                <MarkdownRenderer
+                  content={seg.item.text}
+                  isStreaming={isRunning}
+                  onFileClick={onOpenFile}
+                />
               </div>
             </div>
           );
@@ -306,6 +317,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   agentKind,
   threadId,
   onOpenDiffSheet,
+  onOpenFile,
   onOpenDrawer,
   onNewThread,
   isConnected,
@@ -408,6 +420,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
               turn={turn}
               agentKind={agentKind}
               onOpenDiffSheet={onOpenDiffSheet}
+              onOpenFile={onOpenFile}
             />
           ))}
 
@@ -422,7 +435,11 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
                 <span>{agentKind === "agy" ? "AGY 输出中…" : "Codex 输出中…"}</span>
               </div>
               <div className="min-w-0 overflow-x-hidden text-[15px] leading-[1.72] text-foreground">
-                <MarkdownRenderer content={streamingDelta} isStreaming />
+                <MarkdownRenderer
+                  content={streamingDelta}
+                  isStreaming
+                  onFileClick={onOpenFile}
+                />
               </div>
             </div>
           )}

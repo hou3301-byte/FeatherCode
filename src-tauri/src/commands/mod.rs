@@ -560,7 +560,7 @@ pub async fn workspace_read_dir(
     state.manager.read_directory(&env_id, &checked).await
 }
 
-fn detect_file_preview_kind(path: &str, bytes: &[u8]) -> (&'static str, &'static str) {
+pub fn detect_file_preview_kind(path: &str, bytes: &[u8]) -> (&'static str, &'static str) {
     let ext = path
         .rsplit('.')
         .next()
@@ -618,22 +618,21 @@ fn detect_file_preview_kind(path: &str, bytes: &[u8]) -> (&'static str, &'static
     ("text", "text/plain")
 }
 
-#[tauri::command]
-pub async fn workspace_read_file(
-    state: State<'_, AppState>,
-    env_id: String,
-    workspace_root: String,
-    target_path: String,
+pub async fn read_workspace_preview_inner(
+    manager: &EnvironmentManager,
+    env_id: &str,
+    workspace_root: &str,
+    target_path: &str,
 ) -> Result<Value, String> {
-    let checked = ensure_safe_preview_path(&workspace_root, &target_path)?;
+    let checked = ensure_safe_preview_path(workspace_root, target_path)?;
 
-    // 若目标路径指向目录（如「📂 打开调查报告目录」链接），自动返回目录文件清单供直接浏览与点开
+    // 若目标路径指向目录（如交付报告目录链接），自动返回目录文件清单供直接浏览与点开
     let looks_like_dir = target_path.trim().ends_with('/')
         || std::path::Path::new(&checked).is_dir();
     let bytes_res = if looks_like_dir {
         Err("EISDIR".to_string())
     } else {
-        state.manager.read_file_bytes(&env_id, &checked).await
+        manager.read_file_bytes(env_id, &checked).await
     };
 
     let bytes = match bytes_res {
@@ -644,7 +643,7 @@ pub async fn workspace_read_file(
                 || err.contains("Is a directory")
                 || err.contains("directory")
             {
-                if let Ok(dir_val) = state.manager.read_directory(&env_id, &checked).await {
+                if let Ok(dir_val) = manager.read_directory(env_id, &checked).await {
                     let base = checked.trim_end_matches('/');
                     let mut entries: Vec<Value> = dir_val
                         .get("entries")
@@ -742,6 +741,16 @@ pub async fn workspace_read_file(
             }))
         }
     }
+}
+
+#[tauri::command]
+pub async fn workspace_read_file(
+    state: State<'_, AppState>,
+    env_id: String,
+    workspace_root: String,
+    target_path: String,
+) -> Result<Value, String> {
+    read_workspace_preview_inner(&state.manager, &env_id, &workspace_root, &target_path).await
 }
 
 /// 使用 macOS 原生默认应用（Preview / Excel / Word / WPS / Numbers 等）打开本机或远程交付文件

@@ -1,10 +1,12 @@
 pub mod tunnel;
 
 use crate::codex::{EnvConnectionSnapshot, EnvironmentManager};
+use crate::commands::{detect_file_preview_kind, read_workspace_preview_inner};
 use crate::diagnostics::DiagnosticsStore;
 use crate::git::inspect_git_workspace;
 use crate::security::{validate_safe_path, validate_ssh_host};
 use crate::storage::LocalStore;
+use crate::workspace::ensure_safe_preview_path;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -547,6 +549,8 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         )
         .route("/api/envs/{env_id}/approvals/respond", post(api_respond_approval))
         .route("/api/envs/{env_id}/git", get(api_git_inspect))
+        .route("/api/envs/{env_id}/file", get(api_read_file))
+        .route("/api/envs/{env_id}/file/raw", get(api_read_file_raw))
         .route("/api/envs/{env_id}/rate-limits", get(api_rate_limits))
         .route("/api/ws", get(api_ws_upgrade))
         .layer(middleware::from_fn(tauri_origin_cors_middleware))
@@ -1128,6 +1132,76 @@ async fn api_git_inspect(
         Ok(val) => json_ok(json!(val)),
         Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FilePreviewQuery {
+    workspace_root: Option<String>,
+    path: String,
+    token: Option<String>,
+}
+
+async fn api_read_file(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Query(q): Query<FilePreviewQuery>,
+) -> Response {
+    if !state.verify_auth(&headers, q.token.as_deref()).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let root = q.workspace_root.as_deref().unwrap_or("/");
+    match read_workspace_preview_inner(&state.manager, &env_id, root, &q.path).await {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_read_file_raw(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Query(q): Query<FilePreviewQuery>,
+) -> Response {
+    if !state.verify_auth(&headers, q.token.as_deref()).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let root = q.workspace_root.as_deref().unwrap_or("/");
+    let checked = match ensure_safe_preview_path(root, &q.path) {
+        Ok(p) => p,
+        Err(e) => return json_err(StatusCode::FORBIDDEN, e),
+    };
+    let bytes = match state.manager.read_file_bytes(&env_id, &checked).await {
+        Ok(b) => b,
+        Err(e) => return json_err(StatusCode::BAD_GATEWAY, e),
+    };
+    if bytes.len() > 25 * 1024 * 1024 {
+        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "文件超过 25MB 预览限制");
+    }
+    let (_, mime) = detect_file_preview_kind(&checked, &bytes);
+    let file_name = std::path::Path::new(&checked)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let safe_ascii_name: String = file_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let disposition = if mime == "application/pdf" || mime.starts_with("image/") || mime.starts_with("text/") {
+        format!("inline; filename=\"{}\"", safe_ascii_name)
+    } else {
+        format!("attachment; filename=\"{}\"", safe_ascii_name)
+    };
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    if let Ok(hv) = HeaderValue::from_str(&disposition) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    with_security_headers(resp)
 }
 
 async fn api_rate_limits(

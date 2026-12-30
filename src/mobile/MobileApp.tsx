@@ -24,13 +24,14 @@ import {
   loadSavedGateways,
   saveActiveGatewayId,
   saveGateways,
+  type MobileFilePreviewData,
   type SavedGateway,
 } from "./api";
 import { MobileApprovalBanner } from "./MobileApprovalBanner";
 import { MobileChatStream } from "./MobileChatStream";
 import { MobileDrawer } from "./MobileDrawer";
 import { MobileLogin } from "./MobileLogin";
-import { MobileDiffSheet, MobileStatusSheet } from "./MobileSheets";
+import { MobileDiffSheet, MobileFilePreviewSheet, MobileStatusSheet } from "./MobileSheets";
 
 export const MobileApp: React.FC = () => {
   const [authed, setAuthed] = useState(false);
@@ -73,6 +74,11 @@ export const MobileApp: React.FC = () => {
   const [gitSnapshot, setGitSnapshot] = useState<GitWorkspaceSnapshot | null>(null);
   const [loadingGit, setLoadingGit] = useState(false);
   const [statusSheetOpen, setStatusSheetOpen] = useState(false);
+  const [fileSheetOpen, setFileSheetOpen] = useState(false);
+  const [fileSheetLoading, setFileSheetLoading] = useState(false);
+  const [fileSheetError, setFileSheetError] = useState<string | null>(null);
+  const [fileSheetData, setFileSheetData] = useState<MobileFilePreviewData | null>(null);
+  const [fileSheetRawUrl, setFileSheetRawUrl] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -364,6 +370,32 @@ export const MobileApp: React.FC = () => {
     [currentTurns]
   );
 
+  const handleOpenFile = useCallback(
+    async (targetPath: string) => {
+      if (!activeEnvId || !targetPath.trim()) return;
+      const root =
+        activeThread?.cwd ??
+        projectsByEnv[activeEnvId]?.[0]?.path ??
+        activeProfile?.defaultCwd ??
+        "/";
+      setFileSheetOpen(true);
+      setFileSheetLoading(true);
+      setFileSheetError(null);
+      setFileSheetData(null);
+      setFileSheetRawUrl(null);
+      try {
+        const data = await companionApi.readFile(activeEnvId, root, targetPath);
+        setFileSheetData(data);
+        setFileSheetRawUrl(companionApi.buildRawFileUrl(activeEnvId, root, data.path));
+      } catch (err) {
+        setFileSheetError(err instanceof Error ? err.message : "读取文件失败");
+      } finally {
+        setFileSheetLoading(false);
+      }
+    },
+    [activeEnvId, activeProfile?.defaultCwd, activeThread?.cwd, projectsByEnv]
+  );
+
   const handleOpenDiffSheet = async (turnDiff?: string) => {
     setDiffSheetRaw(turnDiff ?? "");
     setDiffSheetOpen(true);
@@ -591,6 +623,7 @@ export const MobileApp: React.FC = () => {
         agentKind={activeProfile?.agentKind ?? "codex"}
         threadId={activeThreadId}
         onOpenDiffSheet={(raw) => void handleOpenDiffSheet(raw)}
+        onOpenFile={(p) => void handleOpenFile(p)}
         onOpenDrawer={() => setDrawerOpen(true)}
         onNewThread={() => void handleNewThread(null)}
         isConnected={isConnected}
@@ -725,6 +758,17 @@ export const MobileApp: React.FC = () => {
         gitSnapshot={gitSnapshot}
         loading={loadingGit}
         onRefresh={() => void handleOpenDiffSheet(diffSheetRaw)}
+      />
+
+      {/* 底部文件预览 Sheet（支持代码、Markdown、目录浏览、图片、PDF/Office 原生查看） */}
+      <MobileFilePreviewSheet
+        open={fileSheetOpen}
+        loading={fileSheetLoading}
+        error={fileSheetError}
+        file={fileSheetData}
+        rawUrl={fileSheetRawUrl}
+        onClose={() => setFileSheetOpen(false)}
+        onOpenPath={(p) => void handleOpenFile(p)}
       />
 
       {/* 底部额度与环境状态 Sheet */}

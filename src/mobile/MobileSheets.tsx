@@ -1,7 +1,25 @@
 import React, { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, FileDiff, Gauge, RefreshCw, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FileCode2,
+  FileDiff,
+  FileText,
+  Folder,
+  Gauge,
+  Loader2,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { parseUnifiedDiff } from "@/features/diff/diffParser";
 import type { EnvConnectionSnapshot, GitWorkspaceSnapshot } from "@/types/codex";
+import type { MobileFilePreviewData } from "./api";
 
 interface MobileDiffSheetProps {
   open: boolean;
@@ -262,6 +280,229 @@ export const MobileStatusSheet: React.FC<MobileStatusSheetProps> = ({
               </div>
             )}
           </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface MobileFilePreviewSheetProps {
+  open: boolean;
+  loading: boolean;
+  error: string | null;
+  file: MobileFilePreviewData | null;
+  rawUrl: string | null;
+  onClose: () => void;
+  onOpenPath: (path: string) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
+  open,
+  loading,
+  error,
+  file,
+  rawUrl,
+  onClose,
+  onOpenPath,
+}) => {
+  const [copied, setCopied] = useState(false);
+  const [mdRawMode, setMdRawMode] = useState(false);
+
+  if (!open) return null;
+
+  const fileName = file?.path ? file.path.replace(/\/+$/, "").split("/").pop() || file.path : "文件预览";
+  const isMarkdown = file?.fileKind === "text" && /\.(md|markdown)$/i.test(fileName);
+  const parentDir =
+    file?.path && file.path.includes("/")
+      ? file.path.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/"
+      : null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+      <div
+        className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        className="relative z-10 flex h-[86dvh] flex-col rounded-t-2xl border-t border-border bg-background shadow-2xl"
+        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+      >
+        {/* 顶栏 */}
+        <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2">
+            {file?.fileKind === "directory" ? (
+              <Folder className="h-4 w-4 shrink-0 text-accent" />
+            ) : (
+              <FileCode2 className="h-4 w-4 shrink-0 text-accent" />
+            )}
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold text-foreground">{fileName}</div>
+              {file?.path && (
+                <div className="truncate font-mono text-[10.5px] text-subtle">{file.path}</div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {isMarkdown && (
+              <button
+                type="button"
+                onClick={() => setMdRawMode((v) => !v)}
+                className="rounded-lg border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted hover:text-foreground"
+              >
+                {mdRawMode ? "渲染" : "源码"}
+              </button>
+            )}
+            {file?.fileKind === "text" && file.content && (
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(file.content);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+                className="rounded-lg p-1.5 text-muted hover:bg-surface-hover hover:text-foreground"
+                aria-label="复制文件内容"
+              >
+                {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+              </button>
+            )}
+            {rawUrl && file && file.fileKind !== "directory" && (
+              <a
+                href={rawUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg p-1.5 text-muted hover:bg-surface-hover hover:text-foreground"
+                aria-label="在新窗口打开或下载"
+              >
+                <ExternalLink className="h-4 w-4" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-muted hover:bg-surface-hover hover:text-foreground"
+              aria-label="关闭"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* 内容区 */}
+        <div className="flex-1 overflow-y-auto px-4 py-3">
+          {loading ? (
+            <div className="flex items-center justify-center py-20 text-xs text-muted">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-accent" />
+              正在读取文件内容…
+            </div>
+          ) : error ? (
+            <div className="rounded-xl border border-danger/30 bg-danger/10 p-4 text-xs leading-relaxed text-danger">
+              打开文件失败：{error}
+            </div>
+          ) : !file ? (
+            <div className="py-16 text-center text-xs text-subtle">未选择文件</div>
+          ) : file.fileKind === "directory" ? (
+            <div className="space-y-1.5">
+              {parentDir && parentDir !== file.path && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPath(parentDir)}
+                  className="mb-2 inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-muted hover:text-foreground"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  返回上级目录
+                </button>
+              )}
+              {(file.entries ?? []).length === 0 ? (
+                <div className="py-12 text-center text-xs text-subtle">该目录为空</div>
+              ) : (
+                (file.entries ?? []).map((entry) => (
+                  <button
+                    key={entry.path}
+                    type="button"
+                    onClick={() => onOpenPath(entry.path)}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-left text-xs active:bg-surface-hover"
+                  >
+                    <span className="flex min-w-0 items-center gap-2 text-foreground">
+                      {entry.isDirectory ? (
+                        <Folder className="h-4 w-4 shrink-0 text-accent" />
+                      ) : (
+                        <FileText className="h-4 w-4 shrink-0 text-muted" />
+                      )}
+                      <span className="truncate font-medium">{entry.name}</span>
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-subtle" />
+                  </button>
+                ))
+              )}
+            </div>
+          ) : file.fileKind === "image" && file.dataBase64 ? (
+            <div className="flex flex-col items-center gap-3 py-2">
+              <img
+                src={`data:${file.mimeType};base64,${file.dataBase64}`}
+                alt={fileName}
+                className="max-h-[65dvh] max-w-full rounded-xl border border-border bg-surface object-contain"
+              />
+              <span className="text-[11px] text-subtle">
+                {file.mimeType} · {formatBytes(file.sizeBytes)}
+              </span>
+            </div>
+          ) : file.fileKind === "pdf" || file.fileKind === "binary" ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-14 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-accent-subtle text-accent">
+                <FileText className="h-7 w-7" />
+              </div>
+              <div className="text-sm font-semibold text-foreground">{fileName}</div>
+              <div className="text-xs text-muted">
+                {file.fileKind === "pdf" ? "PDF 文档" : "Office / 二进制文件"} ·{" "}
+                {formatBytes(file.sizeBytes)}
+              </div>
+              <p className="max-w-xs text-xs leading-relaxed text-subtle">
+                点击下方按钮将使用手机浏览器原生视图打开或下载查看完整文档。
+              </p>
+              {rawUrl && (
+                <a
+                  href={rawUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg"
+                >
+                  {file.fileKind === "pdf" ? (
+                    <ExternalLink className="h-4 w-4" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                  {file.fileKind === "pdf" ? "在浏览器中预览 PDF" : "下载 / 用系统应用查看"}
+                </a>
+              )}
+            </div>
+          ) : isMarkdown && !mdRawMode ? (
+            <div className="min-w-0 overflow-x-hidden pb-6 text-[14.5px] leading-relaxed text-foreground">
+              <MarkdownRenderer content={file.content} onFileClick={onOpenPath} />
+              {file.truncated && (
+                <div className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-[11px] text-warning">
+                  文件较大，当前仅预览前 256 KB，可点击右上角外链查看完整原文。
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-border bg-surface p-3 font-mono text-[12px] leading-[1.6] text-foreground">
+              <pre className="m-0 whitespace-pre">{file.content}</pre>
+              {file.truncated && (
+                <div className="mt-3 border-t border-border pt-2 font-sans text-[11px] text-warning">
+                  文件较大，仅展示前 256 KB，可点击右上角按钮查看完整文件。
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
