@@ -40,13 +40,15 @@
   - **双端划词多条引用与侧边分支聊天**：桌面端对话流、文件预览与 Diff 代码区划选文本自动弹出主题自适应「添加到对话 / 在侧边聊天中提问」胶囊条；移动端提供不遮挡系统选区菜单的底部停靠划词动作条、每条回复底部快捷「引用 / 侧边追问」入口与「侧边追问」底部抽屉，支持连续多条引用、Codex `thread/fork` 继承主对话上下文（伴侣网关新增 `/fork` 接口）、AGY 附带所在轮次问答背景，不污染主会话与左侧历史列表，并可一键转为主会话。
   - **macOS 红叉隐藏保活**：点击左上角红叉隐藏窗口并保持手机伴侣网关与远程引擎在线，点 Dock 图标重新呼出，`⌘Q` 彻底退出并释放全部连接。
   - **双端交互与性能精修**：双端右侧圆点时间线问题快速跳转导航、会话/项目严格按最新提问置顶、侧栏移除项目持久化、空会话/AGY 归档降级、移动端 50x 巨型工具载荷瘦身 + 24 会话 0ms LRU 缓存 + 防横向滚动条。
+- [x] **v0.3.0 居中对话流、可折叠执行过程、分支聊天与 AGY 多端并发保护**：
+  - **AGY 运行中禁止 `session/load` 误打断**：为 AGY 后端维护空闲历史缓存与运行中实时内存快照（`AcpReplayCollector::snapshot_turn`），当 iOS 伴侣端切入查看正在执行的 AGY 会话或桌面端点击「同步状态」时直接返回实时内存进度，彻底避免发送 `session/load` 导致正在运行的 `session/prompt` 被服务端误取消（`cancelled` / 显示“由用户中断”）。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.2.1_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.0_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

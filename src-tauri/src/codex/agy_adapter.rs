@@ -388,6 +388,46 @@ impl AcpReplayCollector {
         self.flush_turn();
         self.turns
     }
+
+    /// 非破坏性地生成当前活跃轮次的实时快照（供 AGY 运行中跨端只读查询，严禁触发 session/load 打断任务）
+    pub fn snapshot_turn(
+        &self,
+        turn_id: &str,
+        status: &str,
+        duration_ms: Option<u64>,
+        error_message: Option<&str>,
+    ) -> Option<Value> {
+        if self.current_items.is_empty() && self.current_plan.is_none() && error_message.is_none() {
+            return None;
+        }
+        let mut items = self.current_items.clone();
+        if status == "inProgress" {
+            // 运行中最后一条思考摘要保持 inProgress，避免前端误判为已完成
+            if let Some(last) = items.last_mut() {
+                if last.get("type").and_then(|v| v.as_str()) == Some("reasoning") {
+                    last["status"] = json!("inProgress");
+                }
+            }
+        }
+        let mut turn = json!({
+            "id": turn_id,
+            "items": items,
+            "status": status
+        });
+        if let Some(plan) = &self.current_plan {
+            turn["plan"] = plan.clone();
+        }
+        if !self.current_diffs.is_empty() {
+            turn["turnDiff"] = json!(self.current_diffs.join("\n"));
+        }
+        if let Some(ms) = duration_ms {
+            turn["durationMs"] = json!(ms);
+        }
+        if let Some(msg) = error_message {
+            turn["error"] = json!({ "message": msg });
+        }
+        Some(turn)
+    }
 }
 
 /// 判断是否为 AGY 内部状态元工具（如 update_focus / update_steps），避免当作普通 shell 命令展示
@@ -871,5 +911,44 @@ mod tests {
         assert!(diff.contains("-old2"));
         assert!(diff.contains("+new2"));
         assert!(diff.contains("+added3"));
+    }
+
+    #[test]
+    fn test_acp_live_snapshot_is_non_destructive() {
+        let mut collector = AcpReplayCollector::new();
+        collector.push_update(&json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "text": "检查日志" }
+        }));
+        collector.push_update(&json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": { "text": "正在定位根因" }
+        }));
+
+        // 第一次读取运行中快照：不破坏内部状态，思考摘要保持 inProgress
+        let snap1 = collector
+            .snapshot_turn("agy-turn-live-1", "inProgress", None, None)
+            .expect("live snapshot should exist");
+        assert_eq!(snap1["id"], "agy-turn-live-1");
+        assert_eq!(snap1["status"], "inProgress");
+        let items1 = snap1["items"].as_array().unwrap();
+        assert_eq!(items1.len(), 2);
+        assert_eq!(items1[1]["type"], "reasoning");
+        assert_eq!(items1[1]["status"], "inProgress");
+
+        // 继续增量追加答复内容后再读取完成态快照
+        collector.push_update(&json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "text": "已定位完成" }
+        }));
+        let snap2 = collector
+            .snapshot_turn("agy-turn-live-1", "completed", Some(1850), None)
+            .expect("completed snapshot should exist");
+        assert_eq!(snap2["status"], "completed");
+        assert_eq!(snap2["durationMs"], 1850);
+        let items2 = snap2["items"].as_array().unwrap();
+        assert_eq!(items2.len(), 3);
+        assert_eq!(items2[2]["type"], "agentMessage");
+        assert_eq!(items2[2]["text"], "已定位完成");
     }
 }

@@ -63,6 +63,9 @@ struct EnvRuntime {
     // AGY ACP 状态追踪（支持多会话并发运行与历史回放收集）
     agy_active_turns: HashMap<String, String>,
     agy_replay_collectors: HashMap<String, Arc<Mutex<AcpReplayCollector>>>,
+    // AGY 内存历史缓存与运行中实时快照收集器：任务执行期间供多端只读查询，严禁发送 session/load 打断运行中任务
+    agy_cached_turns: HashMap<String, Vec<Value>>,
+    agy_live_collectors: HashMap<String, AcpReplayCollector>,
     agy_session_cwds: HashMap<String, String>,
     // 仅当用户在该会话显式同时选择「自动放行 (never) + 完全访问 (danger-full-access)」时为 true
     agy_auto_approve_sessions: HashMap<String, bool>,
@@ -440,6 +443,8 @@ impl EnvironmentManager {
             last_error: None,
             agy_active_turns: HashMap::new(),
             agy_replay_collectors: HashMap::new(),
+            agy_cached_turns: HashMap::new(),
+            agy_live_collectors: HashMap::new(),
             agy_session_cwds: HashMap::new(),
             agy_auto_approve_sessions: HashMap::new(),
         }));
@@ -784,17 +789,19 @@ impl EnvironmentManager {
     ) -> Result<Value, String> {
         if self.get_agent_kind(env_id).await? == AgentKind::Agy {
             let res = self.rpc_call(env_id, "session/list", Some(json!({})), 20).await?;
-            let mapped = map_acp_sessions_to_threads(&res);
-            // 缓存各会话 cwd，供后续 session/load 使用
-            if let Some(arr) = mapped.get("data").and_then(|d| d.as_array()) {
+            let mut mapped = map_acp_sessions_to_threads(&res);
+            // 缓存各会话 cwd，并同步标记正在运行中的会话为 active
+            if let Some(arr) = mapped.get_mut("data").and_then(|d| d.as_array_mut()) {
                 let rt = self.get_runtime(env_id).await?;
                 let mut guard = rt.lock().await;
-                for item in arr {
-                    if let (Some(id), Some(cwd)) = (
-                        item.get("id").and_then(|v| v.as_str()),
-                        item.get("cwd").and_then(|v| v.as_str()),
-                    ) {
-                        guard.agy_session_cwds.insert(id.to_string(), cwd.to_string());
+                for item in arr.iter_mut() {
+                    if let Some(id) = item.get("id").and_then(|v| v.as_str()).map(str::to_string) {
+                        if let Some(cwd) = item.get("cwd").and_then(|v| v.as_str()) {
+                            guard.agy_session_cwds.insert(id.clone(), cwd.to_string());
+                        }
+                        if guard.agy_active_turns.contains_key(&id) {
+                            item["status"] = json!({ "type": "active" });
+                        }
                     }
                 }
             }
@@ -811,7 +818,7 @@ impl EnvironmentManager {
     ) -> Result<Value, String> {
         if self.get_agent_kind(env_id).await? == AgentKind::Agy {
             let rt = self.get_runtime(env_id).await?;
-            let (session, cwd) = {
+            let (session, cwd, active_snapshot) = {
                 let mut guard = rt.lock().await;
                 let cwd = guard
                     .agy_session_cwds
@@ -819,12 +826,41 @@ impl EnvironmentManager {
                     .cloned()
                     .or_else(|| guard.profile.default_cwd.clone())
                     .unwrap_or_else(|| "/".to_string());
-                let collector = Arc::new(Mutex::new(AcpReplayCollector::new()));
-                guard
-                    .agy_replay_collectors
-                    .insert(thread_id.to_string(), collector);
-                (guard.session.clone(), cwd)
+
+                // 关键保护：AGY 执行 session/prompt 期间严禁发送 session/load（否则服务端会重置会话并强行取消正在运行的任务）
+                if let Some(active_turn_id) = guard.agy_active_turns.get(thread_id).cloned() {
+                    let mut turns = guard
+                        .agy_cached_turns
+                        .get(thread_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(live_turn) = guard
+                        .agy_live_collectors
+                        .get(thread_id)
+                        .and_then(|c| c.snapshot_turn(&active_turn_id, "inProgress", None, None))
+                    {
+                        turns.push(live_turn);
+                    }
+                    (guard.session.clone(), cwd, Some(turns))
+                } else {
+                    let collector = Arc::new(Mutex::new(AcpReplayCollector::new()));
+                    guard
+                        .agy_replay_collectors
+                        .insert(thread_id.to_string(), collector);
+                    (guard.session.clone(), cwd, None)
+                }
             };
+
+            if let Some(turns) = active_snapshot {
+                return Ok(json!({
+                    "thread": {
+                        "id": thread_id,
+                        "cwd": cwd,
+                        "turns": turns,
+                        "status": { "type": "active" }
+                    }
+                }));
+            }
 
             let load_res = session
                 .request(
@@ -851,6 +887,16 @@ impl EnvironmentManager {
             } else {
                 Vec::new()
             };
+
+            // 更新空闲历史缓存，供后续任务运行期间多端实时只读快照拼接
+            {
+                let mut guard = rt.lock().await;
+                if !guard.agy_active_turns.contains_key(thread_id) {
+                    guard
+                        .agy_cached_turns
+                        .insert(thread_id.to_string(), turns.clone());
+                }
+            }
 
             return Ok(json!({
                 "thread": {
@@ -990,6 +1036,9 @@ impl EnvironmentManager {
                 guard
                     .agy_session_cwds
                     .insert(session_id.clone(), effective_cwd.clone());
+                guard
+                    .agy_cached_turns
+                    .insert(session_id.clone(), Vec::new());
             }
 
             let now = chrono::Utc::now().timestamp();
@@ -1043,11 +1092,46 @@ impl EnvironmentManager {
             let explicit_full_auto =
                 approval_policy == "never" && sandbox_type == "dangerFullAccess";
 
+            // 拼接 ACP prompt 数组并提取文本用于回显用户消息
+            let mut prompt_blocks = Vec::new();
+            let mut display_text_parts = Vec::new();
+            for item in &input {
+                match item.get("type").and_then(|v| v.as_str()) {
+                    Some("text") => {
+                        if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                            prompt_blocks.push(json!({ "type": "text", "text": t }));
+                            display_text_parts.push(t.to_string());
+                        }
+                    }
+                    Some("mention") => {
+                        if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                            prompt_blocks.push(json!({
+                                "type": "resource_link",
+                                "uri": format!("file://{}", p),
+                                "name": item.get("name").and_then(|v| v.as_str()).unwrap_or(p)
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let display_text = display_text_parts.join("\n");
+
             let session = {
                 let mut guard = rt.lock().await;
                 guard
                     .agy_active_turns
                     .insert(thread_id.to_string(), turn_id.clone());
+                let mut live = AcpReplayCollector::new();
+                if !display_text.is_empty() {
+                    live.push_update(&json!({
+                        "sessionUpdate": "user_message_chunk",
+                        "content": { "type": "text", "text": display_text }
+                    }));
+                }
+                guard
+                    .agy_live_collectors
+                    .insert(thread_id.to_string(), live);
                 guard
                     .agy_auto_approve_sessions
                     .insert(thread_id.to_string(), explicit_full_auto);
@@ -1074,30 +1158,6 @@ impl EnvironmentManager {
                     .await;
             }
 
-            // 拼接 ACP prompt 数组并提取文本用于回显用户消息
-            let mut prompt_blocks = Vec::new();
-            let mut display_text_parts = Vec::new();
-            for item in &input {
-                match item.get("type").and_then(|v| v.as_str()) {
-                    Some("text") => {
-                        if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
-                            prompt_blocks.push(json!({ "type": "text", "text": t }));
-                            display_text_parts.push(t.to_string());
-                        }
-                    }
-                    Some("mention") => {
-                        if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
-                            prompt_blocks.push(json!({
-                                "type": "resource_link",
-                                "uri": format!("file://{}", p),
-                                "name": item.get("name").and_then(|v| v.as_str()).unwrap_or(p)
-                            }));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
             // 立即推送 turn/started 与用户消息给前端（非阻塞）
             self.emit(AppEvent::Notification {
                 env_id: env_id.to_string(),
@@ -1118,7 +1178,7 @@ impl EnvironmentManager {
                     "item": {
                         "id": format!("u-{}", turn_id),
                         "type": "userMessage",
-                        "content": [{ "type": "text", "text": display_text_parts.join("\n") }]
+                        "content": [{ "type": "text", "text": display_text }]
                     }
                 }),
             })
@@ -1143,25 +1203,45 @@ impl EnvironmentManager {
                     )
                     .await;
 
-                {
-                    let mut guard = rt_bg.lock().await;
-                    if guard.agy_active_turns.get(&tid_bg) == Some(&turn_bg) {
-                        guard.agy_active_turns.remove(&tid_bg);
-                    }
-                }
-
                 let duration_ms = start_instant.elapsed().as_millis() as u64;
-                match res {
+                let (final_status, err_msg): (&str, Option<String>) = match &res {
                     Ok(val) => {
                         let stop = val
                             .get("stopReason")
                             .and_then(|v| v.as_str())
                             .unwrap_or("end_turn");
-                        let status = if stop == "cancelled" {
-                            "interrupted"
+                        if stop == "cancelled" {
+                            ("interrupted", None)
                         } else {
-                            "completed"
-                        };
+                            ("completed", None)
+                        }
+                    }
+                    Err(e) => ("failed", Some(e.message.clone())),
+                };
+
+                {
+                    let mut guard = rt_bg.lock().await;
+                    if guard.agy_active_turns.get(&tid_bg) == Some(&turn_bg) {
+                        guard.agy_active_turns.remove(&tid_bg);
+                        if let Some(live) = guard.agy_live_collectors.remove(&tid_bg) {
+                            if let Some(done_turn) = live.snapshot_turn(
+                                &turn_bg,
+                                final_status,
+                                Some(duration_ms),
+                                err_msg.as_deref(),
+                            ) {
+                                guard
+                                    .agy_cached_turns
+                                    .entry(tid_bg.clone())
+                                    .or_default()
+                                    .push(done_turn);
+                            }
+                        }
+                    }
+                }
+
+                match res {
+                    Ok(_) => {
                         mgr.emit(AppEvent::Notification {
                             env_id: env_bg,
                             method: "turn/completed".to_string(),
@@ -1169,7 +1249,7 @@ impl EnvironmentManager {
                                 "threadId": tid_bg,
                                 "turn": {
                                     "id": turn_bg,
-                                    "status": status,
+                                    "status": final_status,
                                     "durationMs": duration_ms
                                 }
                             }),
@@ -1373,17 +1453,25 @@ async fn handle_agy_notification(
         return;
     }
 
-    // 若当前正在执行 session/load 回放，先收入回放收集器而不重复发流式 delta
+    // 若当前正在执行 session/load 回放，先收入回放收集器而不重复发流式 delta；
+    // 否则同时写入运行中实时快照收集器，供多端只读同步且无需触发 session/load。
     let (collector_opt, active_turn_id) = {
-        let guard = runtime.lock().await;
-        (
-            guard.agy_replay_collectors.get(&session_id).cloned(),
-            guard
-                .agy_active_turns
-                .get(&session_id)
-                .cloned()
-                .unwrap_or_else(|| "agy-live".to_string()),
-        )
+        let mut guard = runtime.lock().await;
+        if let Some(collector) = guard.agy_replay_collectors.get(&session_id).cloned() {
+            (Some(collector), String::new())
+        } else {
+            if let Some(live) = guard.agy_live_collectors.get_mut(&session_id) {
+                live.push_update(update);
+            }
+            (
+                None,
+                guard
+                    .agy_active_turns
+                    .get(&session_id)
+                    .cloned()
+                    .unwrap_or_else(|| "agy-live".to_string()),
+            )
+        }
     };
 
     if let Some(collector) = collector_opt {
