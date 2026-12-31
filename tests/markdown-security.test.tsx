@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   extractFileHrefPath,
   isSafeHref,
+  MarkdownMediaProvider,
   MarkdownRenderer,
   stabilizeStreamingMarkdown,
 } from "@/components/MarkdownRenderer";
@@ -46,6 +47,51 @@ describe("Markdown 渲染与安全防护测试", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("script")).toBeNull();
     expect(screen.getByText(/已阻止外部图片自动加载/)).toBeInTheDocument();
+  });
+
+  it("应支持 sandbox:/、file:/ 等常见文件协议链接点击，不再变灰不可点", () => {
+    const onFileClick = vi.fn();
+    const md = [
+      "[下载完整文档包（含图片）](sandbox:/home/momo/docs/short_drama_docs.zip)",
+      "[研发自测指南.md](file:/home/momo/.gemini/antigravity-cli/brain/id/研发自测指南.md)",
+      "[接口与配置手册.md](artifact:///home/momo/docs/接口与配置手册.md)",
+    ].join("\n\n");
+    render(<MarkdownRenderer content={md} onFileClick={onFileClick} />);
+    fireEvent.click(screen.getByRole("button", { name: /下载完整文档包/ }));
+    expect(onFileClick).toHaveBeenCalledWith("/home/momo/docs/short_drama_docs.zip");
+    fireEvent.click(screen.getByRole("button", { name: /研发自测指南\.md/ }));
+    expect(onFileClick).toHaveBeenCalledWith(
+      "/home/momo/.gemini/antigravity-cli/brain/id/研发自测指南.md"
+    );
+    fireEvent.click(screen.getByRole("button", { name: /接口与配置手册\.md/ }));
+    expect(onFileClick).toHaveBeenCalledWith("/home/momo/docs/接口与配置手册.md");
+  });
+
+  it("在应用上下文中应直接展示工作区/产物本地图片与外链图片，且严格模式下可一键加载外链图片", async () => {
+    const resolveLocalImage = vi.fn().mockResolvedValue("data:image/png;base64,iVBORw0KGgo=");
+    const md =
+      "![IM 冷启推广配置](/home/momo/docs/im_config.png)\n\n![在线图](https://img.example.com/a.png)";
+    const { container } = render(
+      <MarkdownMediaProvider value={{ resolveLocalImage, allowExternalImages: true }}>
+        <MarkdownRenderer content={md} />
+      </MarkdownMediaProvider>
+    );
+    await waitFor(() => {
+      expect(resolveLocalImage).toHaveBeenCalledWith("/home/momo/docs/im_config.png");
+      const imgs = container.querySelectorAll("img");
+      expect(imgs).toHaveLength(2);
+      expect(imgs[0].getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+      expect(imgs[1].getAttribute("src")).toBe("https://img.example.com/a.png");
+      expect(imgs[1].getAttribute("referrerpolicy")).toBe("no-referrer");
+    });
+
+    // 严格模式（默认未开启自动加载外链图）点击「加载图片」后应立即展示
+    const strict = render(<MarkdownRenderer content="![后台图](https://img.example.com/b.png)" />);
+    expect(strict.container.querySelector("img")).toBeNull();
+    fireEvent.click(strict.getByRole("button", { name: "加载图片" }));
+    expect(strict.container.querySelector("img")?.getAttribute("src")).toBe(
+      "https://img.example.com/b.png"
+    );
   });
 
   it("应正确渲染 GFM 表格、重点 Callout 提示块与代码块复制按钮", () => {

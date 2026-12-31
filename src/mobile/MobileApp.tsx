@@ -5,6 +5,10 @@ import { reconcileThreads, upsertSummary } from "./threadList";
 import { useThreadDraft } from "@/hooks/useThreadDraft";
 import { NewChatGreeting, ProjectLabel } from "@/features/chat/NewChatGreeting";
 import { AgentIcon } from "@/components/AgentIcon";
+import {
+  MarkdownMediaProvider,
+  type MarkdownMediaContextValue,
+} from "@/components/MarkdownRenderer";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -237,6 +241,7 @@ export const MobileApp: React.FC = () => {
   const [fileSheetError, setFileSheetError] = useState<string | null>(null);
   const [fileSheetData, setFileSheetData] = useState<MobileFilePreviewData | null>(null);
   const [fileSheetRawUrl, setFileSheetRawUrl] = useState<string | null>(null);
+  const mobileImageCacheRef = useRef<Map<string, string>>(new Map());
   const draftKey = JSON.stringify([activeEnvId, activeThreadId]);
   const [draft, setDraft, resetDrafts] = useThreadDraft<string>(draftKey, "");
   const [sending, setSending] = useState(false);
@@ -1396,6 +1401,40 @@ export const MobileApp: React.FC = () => {
     resetQuotes();
   };
 
+  const mobileMarkdownMedia = useMemo<MarkdownMediaContextValue>(
+    () => ({
+      allowExternalImages: true,
+      resolveLocalImage:
+        activeEnvId && isConnected
+          ? async (target: string) => {
+              const root = projectPath || "/";
+              const full = target.startsWith("/")
+                ? target
+                : `${root.replace(/\/$/, "")}/${target}`;
+              const cacheKey = `${activeEnvId}:${full}`;
+              const cached = mobileImageCacheRef.current.get(cacheKey);
+              if (cached) return cached;
+              try {
+                const res = await companionApi.readFile(activeEnvId, root, full);
+                if (res.fileKind === "image" && res.dataBase64) {
+                  const dataUrl = `data:${res.mimeType || "image/png"};base64,${res.dataBase64}`;
+                  mobileImageCacheRef.current.set(cacheKey, dataUrl);
+                  if (mobileImageCacheRef.current.size > 40) {
+                    const oldest = mobileImageCacheRef.current.keys().next().value;
+                    if (oldest) mobileImageCacheRef.current.delete(oldest);
+                  }
+                  return dataUrl;
+                }
+              } catch {
+                // ignore
+              }
+              return null;
+            }
+          : undefined,
+    }),
+    [activeEnvId, isConnected, projectPath]
+  );
+
   if (booting) {
     return (
       <div className="flex h-[100dvh] items-center justify-center bg-background text-xs text-muted">
@@ -1478,6 +1517,7 @@ export const MobileApp: React.FC = () => {
   })();
 
   return (
+    <MarkdownMediaProvider value={mobileMarkdownMedia}>
     <div ref={viewportRef} className={`relative flex h-[100dvh] w-full max-w-[100vw] flex-col bg-background text-foreground ${isNewChat ? "overflow-y-auto" : "overflow-hidden"}`}>
       {/* 极简原生感顶栏 */}
       <header
@@ -1947,5 +1987,6 @@ export const MobileApp: React.FC = () => {
         }}
       />
     </div>
+    </MarkdownMediaProvider>
   );
 };

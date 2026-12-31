@@ -526,6 +526,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                           <div className="flex-1 overflow-auto px-4 py-3 text-foreground">
                             <MarkdownRenderer
                               content={previewFile.content}
+                              baseDir={
+                                previewFile.path.includes("/")
+                                  ? previewFile.path.slice(0, previewFile.path.lastIndexOf("/"))
+                                  : cwd
+                              }
                               onFileClick={(p) => void onOpenFile(p)}
                             />
                           </div>

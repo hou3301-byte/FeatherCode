@@ -518,7 +518,15 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
             </div>
           ) : isMarkdown && !mdRawMode ? (
             <div className="min-w-0 overflow-x-hidden pb-6 text-[14.5px] leading-relaxed text-foreground">
-              <MarkdownRenderer content={file.content} onFileClick={onOpenPath} />
+              <MarkdownRenderer
+                content={file.content}
+                baseDir={
+                  file.path.includes("/")
+                    ? file.path.slice(0, file.path.lastIndexOf("/"))
+                    : null
+                }
+                onFileClick={onOpenPath}
+              />
               {file.truncated && (
                 <div className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-[11px] text-warning">
                   文件较大，当前仅预览前 256 KB，可点击右上角外链查看完整原文。

@@ -3,6 +3,7 @@ import { AgentIcon } from "@/components/AgentIcon";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AlertCircle,
   ChevronRight,
@@ -32,6 +33,10 @@ import { RightInspector } from "@/features/diff/RightInspector";
 import { SettingsModal } from "@/features/settings/SettingsModal";
 import { CommandPalette } from "@/app/CommandPalette";
 import { SelectionActionPopover } from "@/components/SelectionActionPopover";
+import {
+  MarkdownMediaProvider,
+  type MarkdownMediaContextValue,
+} from "@/components/MarkdownRenderer";
 import type { ContentWidthMode, TurnRecord } from "@/types/codex";
 
 function buildThreadMarkdownExport(title: string, cwd: string, turns: TurnRecord[]): string {
@@ -152,6 +157,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [preferredDiffFilePath, setPreferredDiffFilePath] = useState<string | null>(null);
   const [sessionFilesDockOpen, setSessionFilesDockOpen] = useState(false);
+  const imageCacheRef = useRef<Map<string, string>>(new Map());
   const draftKey = JSON.stringify([activeEnvId, activeThreadId]);
   const [mainQuotedSnippets, setMainQuotedSnippets] = useThreadDraft<
     Array<{ id: number; text: string; source?: string; turnId?: string }>
@@ -196,6 +202,48 @@ export const App: React.FC = () => {
       : contentWidth === "wide"
         ? "max-w-5xl"
         : "max-w-3xl";
+
+  const markdownMediaValue = useMemo<MarkdownMediaContextValue>(
+    () => ({
+      allowExternalImages: true,
+      openExternalUrl: (url: string) => {
+        if (isTauriRuntime()) {
+          void openUrl(url).catch(() => {
+            window.open(url, "_blank", "noopener,noreferrer");
+          });
+        } else {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }
+      },
+      resolveLocalImage:
+        activeEnvId && effectiveCwd && isTauriRuntime()
+          ? async (target: string) => {
+              const full = target.startsWith("/")
+                ? target
+                : `${effectiveCwd.replace(/\/$/, "")}/${target}`;
+              const cacheKey = `${activeEnvId}:${full}`;
+              const cached = imageCacheRef.current.get(cacheKey);
+              if (cached) return cached;
+              try {
+                const res = await codexService.workspaceReadFile(activeEnvId, effectiveCwd, full);
+                if (res.fileKind === "image" && res.dataBase64) {
+                  const dataUrl = `data:${res.mimeType || "image/png"};base64,${res.dataBase64}`;
+                  imageCacheRef.current.set(cacheKey, dataUrl);
+                  if (imageCacheRef.current.size > 60) {
+                    const oldest = imageCacheRef.current.keys().next().value;
+                    if (oldest) imageCacheRef.current.delete(oldest);
+                  }
+                  return dataUrl;
+                }
+              } catch {
+                // ignore
+              }
+              return null;
+            }
+          : undefined,
+    }),
+    [activeEnvId, effectiveCwd]
+  );
 
   const activePendingRequests = useMemo(() => {
     const all = activeEnvState?.pendingRequests ?? [];
@@ -323,6 +371,7 @@ export const App: React.FC = () => {
     : "新会话";
 
   return (
+    <MarkdownMediaProvider value={markdownMediaValue}>
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
       {/* 最左侧极细 Agent 轨道栏（常驻可见，1-click / ⌘1~⌘9 瞬切） */}
       <AgentRail
@@ -955,5 +1004,6 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </MarkdownMediaProvider>
   );
 };

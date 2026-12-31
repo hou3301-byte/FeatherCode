@@ -55,13 +55,16 @@
 - [x] **v0.3.6 跨项目变更隔离与 AGY 风格文件修改提示框**：
   - **前后端双重项目路径隔离与合并去重**：Rust 后端 `agy_adapter` 与前端 `diffParser`/`fileChangesSummary` 统一校验路径归属（仅保留当前项目 `cwd` 与本会话 `brain/<sessionId>/` 产物，阻断同进程多项目并发串入），自动转为相对路径并合并同文件多次编辑。
   - **AGY 风格变更展示与直跳交互**：精准分离「Agent 本轮修改」「Agent 本会话修改」「工作区原有修改」；单轮回答结尾新增可展开修改文件卡（≤ 5 文件默认展开、点击文件直跳右侧对应 Diff），输入框正上方常驻「本会话已修改文件」停靠提示条，移动端同步升级。
+- [x] **v0.3.7 Markdown 图片内联直显与全协议文件链接支持**：
+  - **工作区/产物与网络图片直显**：新增 `MarkdownMediaProvider` 与 `MarkdownImage`，双端自动安全读取并内联展示本机/远程工作区、AGY 会话产物图片及 `http/https` 图片（`no-referrer` + 点击灯箱放大），更新双端 CSP 放行网络图片。
+  - **全协议文件链接可点与子目录交付包**：放行 `sandbox:/`、`file:/`、`artifact://`、`attachment://`、`vscode://file` 等文件链接协议，桌面外链接入系统默认浏览器打开，Markdown 预览支持基于当前文档目录解析相对图片与链接，后端 `artifacts.rs` 支持 AGY 会话子目录与 `.zip`/`.svg`/`.html` 等交付文件。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.6_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.7_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`
