@@ -13,26 +13,26 @@
       property="og:description"
       content="在 Mac 上使用 Codex 和 AGY，随时从回答分支到新聊天，也能用 iPhone 接着处理任务。"
     />
-    <meta property="og:image" content="https://hou3301-byte.github.io/FeatherCode/assets/screenshot-new-chat.png" />
+    <meta property="og:image" content="https://hou3301-byte.github.io/FeatherCode/assets/screenshot-workspace-codex.png" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://hou3301-byte.github.io/FeatherCode/" />
     <link rel="icon" type="image/svg+xml" href="./assets/logo.svg" />
     <style>
       :root {
-        --bg: #fdfdfc;
-        --bg-subtle: #f6f6f5;
+        --bg: #faf9f5;
+        --bg-subtle: #f3f1ec;
         --surface: #ffffff;
-        --surface-elevated: #f3f3f2;
-        --surface-hover: #ececeb;
-        --border: #e6e6e4;
-        --border-strong: #d3d3d1;
-        --fg: #262625;
-        --muted: #60605f;
-        --subtle: #737371;
-        --accent: #b55339;
-        --accent-hover: #a54630;
+        --surface-elevated: #f1efe9;
+        --surface-hover: #eae7df;
+        --border: #e6e3db;
+        --border-strong: #d5d0c5;
+        --fg: #1f1e1b;
+        --muted: #5c5851;
+        --subtle: #8b857b;
+        --accent: #d97757;
+        --accent-hover: #c96646;
         --accent-fg: #ffffff;
-        --accent-subtle: rgba(181, 83, 57, 0.09);
+        --accent-subtle: rgba(217, 119, 87, 0.11);
         --codex: #2b6b7c;
         --codex-subtle: rgba(43, 107, 124, 0.11);
         --success: #2f7d4c;
@@ -41,37 +41,37 @@
         --danger-subtle: rgba(200, 64, 50, 0.09);
         --shadow-window: 0 24px 60px rgba(31, 30, 27, 0.10), 0 4px 16px rgba(31, 30, 27, 0.05);
         --shadow-card: 0 2px 10px rgba(31, 30, 27, 0.035);
-        --nav-bg: rgba(253, 253, 252, 0.84);
+        --nav-bg: rgba(250, 249, 245, 0.84);
         --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
         --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", sans-serif;
-        --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", "PingFang SC", serif;
+        --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", serif;
         --font-mono: "SF Mono", Menlo, Monaco, ui-monospace, monospace;
       }
 
       :root.dark {
-        --bg: #292929;
-        --bg-subtle: #232323;
-        --surface: #323232;
-        --surface-elevated: #383838;
-        --surface-hover: #424242;
-        --border: #414141;
-        --border-strong: #565656;
-        --fg: #f1f1f0;
-        --muted: #c4c4c2;
-        --subtle: #a9a9a7;
-        --accent: #ee967d;
-        --accent-hover: #f4a790;
-        --accent-fg: #271e1b;
-        --accent-subtle: rgba(238, 150, 125, 0.12);
+        --bg: #1d1c1a;
+        --bg-subtle: #161513;
+        --surface: #252421;
+        --surface-elevated: #2c2a27;
+        --surface-hover: #34322e;
+        --border: #33312c;
+        --border-strong: #45423b;
+        --fg: #eceae4;
+        --muted: #aba59c;
+        --subtle: #89837a;
+        --accent: #e08262;
+        --accent-hover: #ea9173;
+        --accent-fg: #1b1512;
+        --accent-subtle: rgba(224, 130, 98, 0.16);
         --codex: #64b0c4;
-        --codex-subtle: rgba(100, 176, 196, 0.16);
+        --codex-subtle: rgba(100, 176, 196, 0.15);
         --success: #5cc181;
         --success-subtle: rgba(92, 193, 129, 0.13);
         --danger: #e97567;
         --danger-subtle: rgba(233, 117, 103, 0.13);
         --shadow-window: 0 28px 72px rgba(0, 0, 0, 0.52), 0 6px 20px rgba(0, 0, 0, 0.34);
         --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.22);
-        --nav-bg: rgba(41, 41, 41, 0.84);
+        --nav-bg: rgba(29, 28, 26, 0.84);
       }
 
       * {
@@ -876,7 +876,23 @@
         .topbar .btn-primary { padding-inline: 10px; }
         .btn-primary.btn-lg { padding-inline: 14px; font-size: 14px; }
         .nav-actions a.icon-btn, .stage-hint, #themeLabel { display: none; }
-        .seg-btn { padding: 6px 9px; }
+        .hero h1 { font-size: clamp(23px, 7.7vw, 40px); line-height: 1.2; }
+        .eyebrow { font-size: clamp(11px, 3.1vw, 12.5px); padding-inline: 9px; }
+        .hero-sub { font-size: 15px; text-wrap: balance; }
+        .hero-sub code { white-space: nowrap; }
+        .hero-meta { text-wrap: balance; }
+        .hero-cta { gap: 10px; }
+        .hero-cta a { width: min(100%, 286px); }
+        .hero-meta span { display: inline-block; }
+        .stage-wrap { margin-top: 32px; }
+        .segmented { width: 100%; justify-content: space-between; }
+        .seg-btn { flex: auto; justify-content: center; font-size: clamp(12px, 3.3vw, 13px); padding: 8px 3px; }
+        .seg-btn span { display: none; }
+        .mac-titlebar { padding-inline: 10px; }
+        .traffic-lights { gap: 4px; }
+        .tl { width: 9px; height: 9px; }
+        .mac-title-label { font-size: clamp(10px, 2.9vw, 12px); }
+        .stage-caption { line-height: 1.7; text-wrap: pretty; }
         .feature-grid,
         .docs-grid,
         .metrics-grid {
@@ -947,14 +963,16 @@
           <div class="hero-head">
             <div class="eyebrow">
               <span class="eyebrow-dot"></span>
-              <span>v0.3.2 · macOS 13+ · iOS 与移动网页</span>
+              <span>v0.3.2 发布 · 会话迁移与文档预览 · macOS 13+</span>
             </div>
             <h1>
-              在 Mac 上使用<br />
-              <span class="accent-word">Codex 与 AGY</span>
+              轻如羽翼的 macOS<br />
+              <span class="accent-word">Codex &amp; AGY</span> 桌面工作台
             </h1>
             <p class="hero-sub">
-              在同一个工作台管理本机与 SSH 项目。新会话沿用当前项目，点击链接就能预览 AGY 生成的文档。想换个思路，可以从回答分支，也可以用手机继续。
+              基于 Tauri 2 与 Rust 构建，直连 <code>codex app-server</code> 与 <code>agy acp</code>。
+              在本机与多台 SSH 主机间切换，划词追问、从回答分支，边聊边审查代码。
+              离开 Mac 后，<strong>手机扫码就能接着聊</strong>，消息端到端加密。
             </p>
             <div class="hero-cta">
               <a
@@ -973,35 +991,22 @@
               </a>
             </div>
             <div class="hero-meta">
-              Apple Silicon · 复用已登录的官方 CLI · 零遥测
+              <span>Apple Silicon · 无需 Electron</span> · <span>零遥测 · 复用已登录的官方 CLI</span>
             </div>
           </div>
 
           <!-- Interactive Product Showcase -->
           <div class="stage-wrap">
             <div class="stage-controls">
-              <div class="segmented" role="tablist" aria-label="桌面界面预览">
-                <button
-                  id="tabLight"
-                  class="seg-btn active"
-                  type="button"
-                  role="tab"
-                  aria-selected="true"
-                >
-                  新会话
+              <div class="segmented" role="group" aria-label="桌面界面预览">
+                <button data-scene="light" class="seg-btn active" type="button" aria-pressed="true">
+                  <span>浅色 · </span>Codex 审查
                 </button>
-                <button
-                  id="tabDark"
-                  class="seg-btn"
-                  type="button"
-                  role="tab"
-                  aria-selected="false"
-                >
-                  对话与分支
+                <button data-scene="dark" class="seg-btn" type="button" aria-pressed="false">
+                  <span>深色 · </span>AGY 过程
                 </button>
-                <button id="tabProcess" class="seg-btn" type="button" role="tab" aria-selected="false">
-                  展开过程
-                </button>
+                <button data-scene="branch" class="seg-btn" type="button" aria-pressed="false">对话分支</button>
+                <button data-scene="start" class="seg-btn" type="button" aria-pressed="false">新会话</button>
               </div>
               <span class="stage-hint">演示数据 · 点击图片放大</span>
             </div>
@@ -1014,7 +1019,7 @@
                   <span class="tl green"></span>
                 </div>
                 <div id="windowTitle" class="mac-title-label">
-                  FeatherCode · 新会话
+                  FeatherCode · Codex 与代码审查
                 </div>
                 <div style="width: 44px"></div>
               </div>
@@ -1027,13 +1032,13 @@
                 <img
                   id="stageImg"
                   class="stage-img"
-                  src="./assets/screenshot-new-chat.png"
-                  alt="FeatherCode 浅色新会话与居中输入框"
+                  src="./assets/screenshot-workspace-codex.png"
+                  alt="FeatherCode 浅色三栏工作台，左侧项目列表、中间 Codex 对话和右侧代码差异"
                 />
               </button>
             </div>
             <p id="stageCaption" class="stage-caption">
-              新聊天沿用当前会话的工作目录。点输入框下方的路径可切换项目，发送第一条消息时才创建会话。
+              左侧切换本机与 SSH 项目，中间查看回答，右侧对照本轮修改、会话修改与工作区原有改动。
             </p>
           </div>
         </div>
@@ -1333,9 +1338,7 @@ bash scripts/package-macos.sh</code></pre>
         const root = document.documentElement;
         const themeToggle = document.getElementById("themeToggle");
         const themeLabel = document.getElementById("themeLabel");
-        const tabLight = document.getElementById("tabLight");
-        const tabDark = document.getElementById("tabDark");
-        const tabProcess = document.getElementById("tabProcess");
+        const sceneButtons = document.querySelectorAll(".seg-btn[data-scene]");
         const stageImg = document.getElementById("stageImg");
         const windowTitle = document.getElementById("windowTitle");
         const stageCaption = document.getElementById("stageCaption");
@@ -1345,22 +1348,28 @@ bash scripts/package-macos.sh</code></pre>
 
         const scenes = {
           light: {
+            src: "./assets/screenshot-workspace-codex.png",
+            alt: "FeatherCode 浅色三栏工作台，左侧项目列表、中间 Codex 对话和右侧代码差异",
+            title: "FeatherCode · Codex 与代码审查",
+            caption: "左侧切换本机与 SSH 项目，中间查看回答，右侧对照本轮修改、会话修改与工作区原有改动。",
+          },
+          dark: {
+            src: "./assets/screenshot-workspace-agy.png",
+            alt: "FeatherCode 深色 AGY 工作台，展开的执行过程、命令和代码差异",
+            title: "FeatherCode · AGY 执行过程",
+            caption: "回答完成后自动收起执行过程。点开「思考过程」可回看进度、摘要和工具调用，点击文档链接可预览 AGY 生成的文件。",
+          },
+          start: {
             src: "./assets/screenshot-new-chat.png",
             alt: "FeatherCode 浅色新会话与居中输入框",
             title: "FeatherCode · 新会话",
             caption: "新聊天沿用当前会话的工作目录。点输入框下方的路径可切换项目，发送第一条消息时才创建会话。",
           },
-          dark: {
+          branch: {
             src: "./assets/screenshot-chat-dark.png",
             alt: "FeatherCode 深色对话与回答下方的分支操作",
             title: "FeatherCode · 对话与分支",
             caption: "点击回答下方的「分支」，在新聊天里沿用之前的上下文。原对话会保留。",
-          },
-          process: {
-            src: "./assets/screenshot-process.png",
-            alt: "展开后的进度消息、思考摘要和工具调用",
-            title: "FeatherCode · 执行过程",
-            caption: "想知道 Agent 做了哪些检查？展开「思考过程」，按顺序查看进度、摘要和工具调用。",
           },
         };
 
@@ -1373,12 +1382,11 @@ bash scripts/package-macos.sh</code></pre>
           stageImg.alt = cfg.alt;
           windowTitle.textContent = cfg.title;
           stageCaption.textContent = cfg.caption;
-          tabLight.classList.toggle("active", mode === "light");
-          tabLight.setAttribute("aria-selected", String(mode === "light"));
-          tabDark.classList.toggle("active", mode === "dark");
-          tabDark.setAttribute("aria-selected", String(mode === "dark"));
-          tabProcess.classList.toggle("active", mode === "process");
-          tabProcess.setAttribute("aria-selected", String(mode === "process"));
+          sceneButtons.forEach((button) => {
+            const active = button.dataset.scene === mode;
+            button.classList.toggle("active", active);
+            button.setAttribute("aria-pressed", String(active));
+          });
         }
 
         function setTheme(dark, syncPreview) {
@@ -1401,17 +1409,12 @@ bash scripts/package-macos.sh</code></pre>
           setTheme(!root.classList.contains("dark"), true);
         });
 
-        tabLight.addEventListener("click", function () {
-          setTheme(false, true);
-        });
-
-        tabDark.addEventListener("click", function () {
-          setTheme(true, true);
-        });
-
-        tabProcess.addEventListener("click", function () {
-          setTheme(false, false);
-          applyScene("process");
+        sceneButtons.forEach((button) => {
+          button.addEventListener("click", () => {
+            const mode = button.dataset.scene;
+            setTheme(mode === "dark" || mode === "branch", false);
+            applyScene(mode);
+          });
         });
 
         stageOpenBtn.addEventListener("click", function () {
