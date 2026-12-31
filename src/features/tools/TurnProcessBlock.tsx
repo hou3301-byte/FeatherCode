@@ -13,7 +13,8 @@ interface Props {
 export function TurnProcessBlock({ process, onOpenFile, onOpenDiff }: Props) {
   const [expanded, setExpanded] = useState(false);
   const toolCount = process.parts.reduce(
-    (sum, part) => sum + (part.kind === "activityRun" ? part.totalCount : 0), 0
+    (sum, part) => sum + (part.kind === "activityRun" ? part.totalCount : 0),
+    0
   );
   const hasFailure = process.parts.some(
     (part) => part.kind === "activityRun" && part.groups.some((group) => group.hasFailed)
@@ -32,34 +33,53 @@ export function TurnProcessBlock({ process, onOpenFile, onOpenDiff }: Props) {
           className={`size-3.5 shrink-0 motion-safe:transition-transform ${expanded ? "rotate-90" : ""}`}
         />
         <span>{process.parts.every((p) => p.kind === "activityRun") ? "执行过程" : "思考过程"}</span>
-        {toolCount > 0 && <span className="text-[12px] text-subtle">· {toolCount} 次工具调用</span>}
+        {toolCount > 0 && (
+          <span className="text-[12px] tabular-nums text-subtle">· {toolCount} 次工具调用</span>
+        )}
         {hasFailure && <span className="text-xs text-warning">部分调用未完成</span>}
       </button>
       {expanded && (
-        <div className="fc-process my-2 ml-1.5 space-y-2.5 border-l border-border-strong pl-4 text-[13px] leading-relaxed">
-          {process.parts.map((part) => {
-            if (part.kind === "activityRun") {
+        <div className="fc-process my-1.5 max-h-[300px] overflow-y-auto rounded-xl border border-border/75 bg-surface-elevated/40 px-3 py-2.5 text-[12.5px] leading-relaxed">
+          <div className="space-y-2">
+            {process.parts.map((part) => {
+              if (part.kind === "activityRun") {
+                return (
+                  <ToolActivityBlock
+                    key={part.id}
+                    groups={part.groups}
+                    totalCount={part.totalCount}
+                    hasRunning={false}
+                    defaultExpanded={part.totalCount <= 4}
+                    flat
+                    onOpenFile={onOpenFile}
+                    onOpenDiff={onOpenDiff}
+                  />
+                );
+              }
+              if (part.kind === "agentMessage") {
+                return (
+                  <div
+                    key={part.item.id}
+                    className="border-l border-border-strong/70 pl-3 text-muted"
+                  >
+                    <MarkdownRenderer content={part.item.text ?? ""} onFileClick={onOpenFile} />
+                  </div>
+                );
+              }
               return (
-                <ToolActivityBlock
+                <div
                   key={part.id}
-                  groups={part.groups}
-                  totalCount={part.totalCount}
-                  hasRunning={false}
-                  defaultExpanded
-                  onOpenFile={onOpenFile}
-                  onOpenDiff={onOpenDiff}
-                />
+                  className="space-y-1.5 border-l border-border-strong/70 pl-3 text-muted"
+                >
+                  {part.items.map((item) => (
+                    <p key={item.id} className="whitespace-pre-wrap break-words">
+                      {item.summary?.join("\n\n")}
+                    </p>
+                  ))}
+                </div>
               );
-            }
-            if (part.kind === "agentMessage") {
-              return <MarkdownRenderer key={part.item.id} content={part.item.text ?? ""} onFileClick={onOpenFile} />;
-            }
-            return part.items.map((item) => (
-              <p key={item.id} className="whitespace-pre-wrap break-words">
-                {item.summary?.join("\n\n")}
-              </p>
-            ));
-          })}
+            })}
+          </div>
         </div>
       )}
     </div>

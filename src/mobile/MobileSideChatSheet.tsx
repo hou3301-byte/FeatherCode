@@ -11,9 +11,8 @@ import {
   X,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
-import { ThoughtBlock, ToolActivityBlock } from "@/features/tools/ToolActivityBlock";
-import { TurnProcessBlock } from "@/features/tools/TurnProcessBlock";
-import { buildDisplayTimeline } from "@/features/tools/toolAggregator";
+import { TurnExecutionPanel } from "@/features/tools/TurnExecutionPanel";
+import { buildTurnRenderBlocks } from "@/features/tools/toolAggregator";
 import type { AgentKind, TurnRecord } from "@/types/codex";
 
 export interface MobileQuoteItem {
@@ -256,58 +255,55 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
             </div>
           ) : (
             turns.map((turn, tIdx) => {
-              const segs = buildDisplayTimeline(turn, agentKind);
+              const { blocks, hasFinalAnswer } = buildTurnRenderBlocks(turn, agentKind);
               const turnRunning = turn.status === "inProgress";
               const isLast = tIdx === turns.length - 1;
+              const collapsibleSummary =
+                turn.status === "completed" && !turn.error && hasFinalAnswer;
               return (
-                <div key={`${sideThreadId}:${turn.id}`} className="min-w-0 max-w-full space-y-2.5 overflow-x-hidden">
-                  {segs.map((seg, sIdx) => {
-                    if (seg.kind === "userMessage") {
-                      const txt = (seg.item.content ?? [])
+                <div
+                  key={`${sideThreadId}:${turn.id}`}
+                  className="min-w-0 max-w-full space-y-2 overflow-x-hidden"
+                >
+                  {blocks.map((block) => {
+                    if (block.kind === "userMessage") {
+                      const txt = (block.item.content ?? [])
                         .filter((c) => c.type === "text" && c.text)
                         .map((c) => c.text ?? "")
                         .join("\n")
                         .trim();
                       if (!txt) return null;
                       return (
-                        <div key={seg.item.id || sIdx} className="flex justify-end">
+                        <div key={block.key} className="flex justify-end">
                           <div className="max-w-[90%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-border/70 bg-user-bubble px-3.5 py-2 text-[14px] leading-relaxed text-foreground">
                             {txt}
                           </div>
                         </div>
                       );
                     }
-                    if (seg.kind === "process") {
-                      return <TurnProcessBlock key={seg.id} process={seg} onOpenFile={onOpenFile} />;
-                    }
-                    if (seg.kind === "thought") {
+                    if (block.kind === "execution") {
                       return (
-                        <ThoughtBlock
-                          key={seg.id}
-                          items={seg.items}
-                          isRunning={turnRunning && seg.isRunning}
-                        />
-                      );
-                    }
-                    if (seg.kind === "activityRun") {
-                      return (
-                        <ToolActivityBlock
-                          key={seg.id}
-                          groups={seg.groups}
-                          totalCount={seg.totalCount}
-                          hasRunning={turnRunning && seg.hasRunning}
+                        <TurnExecutionPanel
+                          key={block.key}
+                          plan={block.plan}
+                          processSegments={block.segments}
+                          isRunning={turnRunning && block.isPrimary}
+                          collapsibleSummary={collapsibleSummary}
+                          variant="mobile"
+                          agentKind={agentKind}
+                          durationMs={turn.durationMs}
                           onOpenFile={onOpenFile}
                         />
                       );
                     }
-                    if (seg.kind === "agentMessage" && seg.item.text) {
+                    if (block.kind === "answer" && block.item.text) {
                       return (
                         <div
-                          key={seg.item.id || sIdx}
+                          key={block.key}
                           className="min-w-0 max-w-full overflow-x-hidden text-[14.5px] leading-[1.7] text-foreground"
                         >
                           <MarkdownRenderer
-                            content={seg.item.text}
+                            content={block.item.text}
                             isStreaming={turnRunning && isLast}
                             onFileClick={onOpenFile}
                           />
@@ -328,13 +324,6 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
                 isStreaming
                 onFileClick={onOpenFile}
               />
-            </div>
-          )}
-
-          {isRunning && (
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-xs text-accent">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>正在思考与回答…</span>
             </div>
           )}
         </div>

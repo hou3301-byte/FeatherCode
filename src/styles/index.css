@@ -157,6 +157,29 @@ button:focus-visible {
   background: color-mix(in srgb, var(--fc-subtle) 65%, transparent);
 }
 
+/* 运行中轻柔呼吸点（遵循减弱动态效果偏好） */
+@keyframes fc-dot-breathe {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.fc-pulse-dot {
+  animation: fc-dot-breathe 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fc-pulse-dot {
+    animation: none;
+    opacity: 1;
+  }
+}
+
 /* 顶部 macOS Overlay 标题栏拖拽区域 */
 [data-tauri-drag-region] {
   -webkit-app-region: drag;

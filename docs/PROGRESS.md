@@ -48,13 +48,17 @@
 - [x] **v0.3.4 运行中追加指令容错与精准排队出队**：
   - **AGY 运行中自动排队**：区分 Codex (`turn/steer`) 与 AGY 引擎，AGY 运行中直接切换为「排队」并在任务完成后自动续发，不再误发 `turn/steer` 报错。
   - **Codex 追加状态同步与防丢消息兜底**：`turn/steer` 失败时自动同步服务端轮次状态（已结束则无缝转 `startTurn`，ID 变更则重试，暂不支持追加则自动入队保留文字与图片），同时绑定原 `envId`/`threadId` 防止切会话出队串发。
+- [x] **v0.3.5 双端执行过程与回答展示重构**：
+  - **步骤固定在提问下方、过程独立滚动**：新增桌面端与 iOS 端共用的 `TurnExecutionPanel`（`src/features/tools/TurnExecutionPanel.tsx`）与 `buildTurnRenderBlocks`；彻底修复 iOS 端步骤卡曾渲染在用户提问上方的错位，实现「本轮提问 → 顶部固定步骤列表（带细进度条与折叠）→ 下方独立过程滚动视口（自动跟底、不带动步骤列表、边缘自然衔接整页滚动）→ 最终回答」的清晰结构；答复完成后自动柔和收起为单行摘要条且支持原地展开回看。
+  - **根除跨轮次步骤残留与移动端流式重影**：`eventReducer` 的 `planByThread` 升级按 `turnId` 严格绑定并在新轮次 `turn/started` 时清理旧轮次状态，`MessageList` 改为 Turn 级语义块严格校验步骤归属；后端 AGY 无活跃轮次时忽略孤立更新不再产生幽灵轮次；移动端 `MobileApp` 直接复用 `reduceAppEvent` 实时归约步骤、思考、工具与回答，消除双份流式重影并补齐移动端用户图片附件与芯片展示。
+  - **去框套框与细节质感打磨**：扁平化执行区内部工具时间线（告别多层嵌套边框），补齐 MCP 工具结果展示与命令/输出一键复制，优化每轮错误/中断归属、间距节奏与触控微反馈。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.0_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.5_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

@@ -1667,22 +1667,15 @@ async fn handle_agy_notification(
 
     // 若当前正在执行 session/load 回放，先收入回放收集器而不重复发流式 delta；
     // 否则同时写入运行中实时快照收集器，供多端只读同步且无需触发 session/load。
-    let (collector_opt, active_turn_id) = {
+    let (collector_opt, active_turn_id_opt) = {
         let mut guard = runtime.lock().await;
         if let Some(collector) = guard.agy_replay_collectors.get(&session_id).cloned() {
-            (Some(collector), String::new())
+            (Some(collector), None)
         } else {
             if let Some(live) = guard.agy_live_collectors.get_mut(&session_id) {
                 live.push_update(update);
             }
-            (
-                None,
-                guard
-                    .agy_active_turns
-                    .get(&session_id)
-                    .cloned()
-                    .unwrap_or_else(|| "agy-live".to_string()),
-            )
+            (None, guard.agy_active_turns.get(&session_id).cloned())
         }
     };
 
@@ -1695,6 +1688,13 @@ async fn handle_agy_notification(
         .get("sessionUpdate")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+
+    // 若当前没有活跃轮次，仅允许 usage_update 透传；忽略孤立的迟到步骤/思考/消息碎片，避免生成无提问的幽灵轮次
+    let active_turn_id = match active_turn_id_opt {
+        Some(tid) => tid,
+        None if kind == "usage_update" => String::new(),
+        None => return,
+    };
 
     match kind {
         "agent_message_chunk" => {

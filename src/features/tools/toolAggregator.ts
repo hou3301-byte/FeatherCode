@@ -260,6 +260,164 @@ export interface TurnProcess {
 
 export type DisplaySegment = TimelineSegment | TurnProcess;
 
+export type TurnRenderBlock =
+  | { kind: "userMessage"; key: string; item: ThreadItem }
+  | {
+      kind: "execution";
+      key: string;
+      /** 仅本轮首个执行块携带本轮专属步骤计划（固定在提问下方、回答顶部） */
+      plan: { explanation: string | null; steps: import("@/types/codex").TurnPlanStep[] } | null;
+      segments: Array<
+        Extract<DisplaySegment, { kind: "thought" | "activityRun" | "agentMessage" | "process" }>
+      >;
+      isPrimary: boolean;
+    }
+  | { kind: "planDoc"; key: string; item: ThreadItem }
+  | { kind: "compaction"; key: string; item: ThreadItem }
+  | { kind: "answer"; key: string; item: ThreadItem; isLastAnswer: boolean };
+
+/**
+ * 将单个 Turn 的时间线组织为清晰的渲染块：
+ * 1. 本轮开头的用户提问永远在最上方；
+ * 2. 紧接在本次提问下方，放置本轮主执行工作区（固定步骤列表 + 独立过程滚动区）；
+ * 3. 中间若出现追加提问、计划文档或上下文压缩，严格保持时序；
+ * 4. 最终正文回答清晰呈现于执行工作区下方。
+ */
+export function buildTurnRenderBlocks(
+  turn: TurnRecord,
+  agentKind?: AgentKind,
+  boundPlan?: { explanation: string | null; steps: import("@/types/codex").TurnPlanStep[] } | null
+): { blocks: TurnRenderBlock[]; hasFinalAnswer: boolean } {
+  const displaySegments = buildDisplayTimeline(turn, agentKind);
+  const plan =
+    boundPlan && boundPlan.steps.length > 0
+      ? boundPlan
+      : turn.plan && turn.plan.steps.length > 0
+        ? turn.plan
+        : null;
+
+  const isCompletedClean = turn.status === "completed" && !turn.error;
+
+  // 找出最后一条非 userMessage 的位置，以及最后一个过程项（thought / activityRun / process）的位置
+  let lastProcessLikeIdx = -1;
+  let lastAnswerIdx = -1;
+  displaySegments.forEach((seg, idx) => {
+    if (seg.kind === "thought" || seg.kind === "activityRun" || seg.kind === "process") {
+      lastProcessLikeIdx = idx;
+    }
+    if (seg.kind === "agentMessage" && seg.item.text?.trim() && seg.item.phase !== "commentary") {
+      lastAnswerIdx = idx;
+    }
+  });
+
+  const isFinalAnswerSegment = (seg: DisplaySegment, idx: number): boolean => {
+    if (seg.kind !== "agentMessage") return false;
+    if (!seg.item.text?.trim()) return false;
+    if (seg.item.phase === "commentary") return false;
+    if (isCompletedClean) {
+      // buildDisplayTimeline 已将非最终答复折叠进 process，剩余顶层 agentMessage 均为正式答复
+      return true;
+    }
+    // 执行中 / 失败 / 中断：显式 final_answer 或位于全部过程项之后的非 commentary 消息作为正文答复
+    if (agentKind !== "agy" && seg.item.phase === "final_answer") return true;
+    return idx > lastProcessLikeIdx && idx === lastAnswerIdx;
+  };
+
+  const blocks: TurnRenderBlock[] = [];
+  let primaryInserted = false;
+  let pendingProcess: Array<
+    Extract<DisplaySegment, { kind: "thought" | "activityRun" | "agentMessage" | "process" }>
+  > = [];
+
+  const flushPendingProcess = (forcePrimary: boolean) => {
+    if (pendingProcess.length === 0 && !(forcePrimary && !primaryInserted && (plan || turn.status === "inProgress"))) {
+      return;
+    }
+    const isPrimary = !primaryInserted;
+    if (isPrimary) primaryInserted = true;
+    blocks.push({
+      kind: "execution",
+      key: `${turn.id}-exec-${blocks.length}`,
+      plan: isPrimary ? plan : null,
+      segments: pendingProcess,
+      isPrimary,
+    });
+    pendingProcess = [];
+  };
+
+  // 先处理开头连续的用户消息（确保提问永远在步骤与过程上方）
+  let startIdx = 0;
+  while (startIdx < displaySegments.length && displaySegments[startIdx].kind === "userMessage") {
+    const seg = displaySegments[startIdx];
+    if (seg.kind === "userMessage") {
+      blocks.push({
+        kind: "userMessage",
+        key: `${turn.id}-u-${startIdx}-${seg.item.id}`,
+        item: seg.item,
+      });
+    }
+    startIdx += 1;
+  }
+
+  for (let i = startIdx; i < displaySegments.length; i += 1) {
+    const seg = displaySegments[i];
+    if (seg.kind === "userMessage") {
+      flushPendingProcess(true);
+      blocks.push({
+        kind: "userMessage",
+        key: `${turn.id}-u-${i}-${seg.item.id}`,
+        item: seg.item,
+      });
+      continue;
+    }
+    if (seg.kind === "plan") {
+      flushPendingProcess(true);
+      blocks.push({
+        kind: "planDoc",
+        key: `${turn.id}-plandoc-${i}-${seg.item.id}`,
+        item: seg.item,
+      });
+      continue;
+    }
+    if (seg.kind === "compaction") {
+      flushPendingProcess(true);
+      blocks.push({
+        kind: "compaction",
+        key: `${turn.id}-compact-${i}-${seg.item.id}`,
+        item: seg.item,
+      });
+      continue;
+    }
+    if (isFinalAnswerSegment(seg, i) && seg.kind === "agentMessage") {
+      flushPendingProcess(true);
+      blocks.push({
+        kind: "answer",
+        key: `${turn.id}-ans-${i}-${seg.item.id}`,
+        item: seg.item,
+        isLastAnswer: i === lastAnswerIdx,
+      });
+      continue;
+    }
+    if (seg.kind === "agentMessage" && !seg.item.text?.trim()) {
+      continue;
+    }
+    if (
+      seg.kind === "thought" ||
+      seg.kind === "activityRun" ||
+      seg.kind === "agentMessage" ||
+      seg.kind === "process"
+    ) {
+      pendingProcess.push(seg);
+    }
+  }
+
+  // 兜底冲刷剩余过程块（如果本轮仅发了提问 + plan 或正在启动中，也在此插入主执行区，位于提问正下方）
+  flushPendingProcess(true);
+
+  const hasFinalAnswer = blocks.some((b) => b.kind === "answer");
+  return { blocks, hasFinalAnswer };
+}
+
 // 仅在展示层收起已答复的过程。保留原始 items，供回放、导出和 Diff 审查使用。
 export function buildDisplayTimeline(turn: TurnRecord, agentKind?: AgentKind): DisplaySegment[] {
   const segments = buildTurnTimelineSegments(turn.id, turn.items ?? []);

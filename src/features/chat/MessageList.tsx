@@ -4,11 +4,9 @@ import {
   AlertCircle,
   ArrowDown,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Circle,
   Copy,
   Feather,
   FileCode2,
@@ -17,7 +15,6 @@ import {
   Minimize2,
   RefreshCw,
   Settings,
-  XCircle,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import {
@@ -25,9 +22,8 @@ import {
   PromptJumpRail,
   type PromptAnchorItem,
 } from "@/components/PromptJumpRail";
-import { ThoughtBlock, ToolActivityBlock } from "@/features/tools/ToolActivityBlock";
-import { TurnProcessBlock } from "@/features/tools/TurnProcessBlock";
-import { buildDisplayTimeline, type DisplaySegment } from "@/features/tools/toolAggregator";
+import { TurnExecutionPanel } from "@/features/tools/TurnExecutionPanel";
+import { buildTurnRenderBlocks } from "@/features/tools/toolAggregator";
 import { parseUnifiedDiff } from "@/features/diff/diffParser";
 import type {
   ConnectionState,
@@ -46,7 +42,7 @@ interface MessageListProps {
   connectionDetail: string | null;
   lastExitEvent: TransportExitEvent | null;
   turns: TurnRecord[];
-  activePlan: { explanation: string | null; steps: TurnPlanStep[] } | null;
+  activePlan: { turnId?: string | null; explanation: string | null; steps: TurnPlanStep[] } | null;
   compactedAt: number | null;
   cwd: string | null;
   contentWidth?: ContentWidthMode;
@@ -71,32 +67,6 @@ interface TurnFileSummary {
   totalRemoved: number;
   diffText: string;
 }
-
-type FlatRow =
-  | {
-      kind: "segment";
-      key: string;
-      turnId: string;
-      turnStatus: string;
-      turnDurationMs?: number | null;
-      canFork: boolean;
-      segment: DisplaySegment;
-      isLastTurn: boolean;
-      isCommentary: boolean;
-    }
-  | {
-      kind: "turnSteps";
-      key: string;
-      turnId: string;
-      plan: { explanation: string | null; steps: TurnPlanStep[] };
-      isRunning: boolean;
-    }
-  | {
-      kind: "turnFileSummary";
-      key: string;
-      turnId: string;
-      summary: TurnFileSummary;
-    };
 
 function countDiffLines(diff: string): { added: number; removed: number } {
   let added = 0;
@@ -143,7 +113,6 @@ function summarizeTurnFileChanges(turn: TurnRecord): TurnFileSummary | null {
       const normKey = ch.path.replace(/^\/+/, "");
       const existing = byPath.get(ch.path) ?? byPath.get(normKey);
       if (existing) {
-        // 用真实绝对路径覆盖 diff header 剥离掉前导斜杠的路径，便于点击预览
         if (ch.path.startsWith("/") && !existing.path.startsWith("/")) {
           byPath.delete(existing.path);
           existing.path = ch.path;
@@ -179,68 +148,17 @@ function summarizeTurnFileChanges(turn: TurnRecord): TurnFileSummary | null {
   };
 }
 
-const TurnStepsCard: React.FC<{
-  plan: { explanation: string | null; steps: TurnPlanStep[] };
-  isRunning: boolean;
-}> = ({ plan, isRunning }) => {
-  const doneCount = plan.steps.filter((s) => s.status === "completed").length;
-  const totalCount = plan.steps.length;
-  const allDone = totalCount > 0 && doneCount === totalCount;
-  const [expanded, setExpanded] = useState(isRunning || !allDone);
-
-  return (
-    <div className="my-2.5">
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] text-muted transition-colors hover:bg-surface-hover"
-      >
-        {isRunning && !allDone ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-        ) : allDone ? (
-          <CheckCircle2 className="h-3.5 w-3.5 text-success" />
-        ) : (
-          <Circle className="h-3.5 w-3.5 text-muted" />
-        )}
-        <span className="tabular-nums">
-          已完成 {doneCount}/{totalCount} 步
-        </span>
-        {expanded ? (
-          <ChevronDown className="h-3 w-3 text-subtle" />
-        ) : (
-          <ChevronRight className="h-3 w-3 text-subtle" />
-        )}
-      </button>
-
-      {expanded && (
-        <div className="mt-2 rounded-2xl border border-border/80 bg-surface-elevated/55 px-4 py-3">
-          {plan.explanation && (
-            <p className="mb-2 text-xs text-muted">{plan.explanation}</p>
-          )}
-          <ul className="space-y-1.5">
-            {plan.steps.map((st, idx) => (
-              <li key={idx} className="flex items-start gap-2.5 text-[13px] leading-snug">
-                {st.status === "completed" ? (
-                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-                ) : st.status === "inProgress" ? (
-                  <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-                ) : st.status === "failed" ? (
-                  <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
-                ) : (
-                  <Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-border-strong" />
-                )}
-                <span className={st.status === "completed" ? "text-foreground/85" : "text-foreground"}>
-                  {st.step}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
-};
+function getRunningPhaseText(turn: TurnRecord, agentKind?: "codex" | "agy"): string {
+  const engine = agentKind === "agy" ? "AGY" : "Codex";
+  const lastItem = turn.items[turn.items.length - 1];
+  if (!lastItem) return `${engine} 正在思考中…`;
+  if (lastItem.type === "reasoning") return `${engine} 正在深度思考…`;
+  if (lastItem.type === "commandExecution") return `${engine} 正在执行命令或检索…`;
+  if (lastItem.type === "mcpToolCall") return `${engine} 正在调用 MCP 工具…`;
+  if (lastItem.type === "fileChange") return `${engine} 正在写入文件改动…`;
+  if (lastItem.type === "agentMessage") return `${engine} 正在生成回复…`;
+  return `${engine} 正在执行任务…`;
+}
 
 const TurnFileChangesBar: React.FC<{
   summary: TurnFileSummary;
@@ -250,8 +168,8 @@ const TurnFileChangesBar: React.FC<{
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-2xl border border-border/90 bg-surface-elevated/60">
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs">
+    <div className="my-2.5 overflow-hidden rounded-xl border border-border/80 bg-surface-elevated/50">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
@@ -262,12 +180,12 @@ const TurnFileChangesBar: React.FC<{
             已更改 {summary.files.length} 个文件
           </span>
           {summary.totalAdded > 0 && (
-            <span className="font-mono text-[11.5px] font-medium text-success">
+            <span className="font-mono text-[11.5px] font-medium tabular-nums text-success">
               +{summary.totalAdded}
             </span>
           )}
           {summary.totalRemoved > 0 && (
-            <span className="font-mono text-[11.5px] font-medium text-danger">
+            <span className="font-mono text-[11.5px] font-medium tabular-nums text-danger">
               -{summary.totalRemoved}
             </span>
           )}
@@ -280,7 +198,7 @@ const TurnFileChangesBar: React.FC<{
         <button
           type="button"
           onClick={() => onOpenDiff(summary.diffText || undefined)}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-border bg-surface px-2.5 py-1 text-[11.5px] font-medium text-foreground shadow-2xs transition-colors hover:border-border-strong hover:bg-surface-hover"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11.5px] font-medium text-foreground shadow-2xs transition-colors hover:border-border-strong hover:bg-surface-hover active:scale-[0.98]"
         >
           <FileDiff className="h-3.5 w-3.5 text-accent" />
           <span>审查</span>
@@ -288,13 +206,13 @@ const TurnFileChangesBar: React.FC<{
       </div>
 
       {expanded && (
-        <div className="border-t border-border/75 bg-surface/70 px-2 py-1.5">
+        <div className="border-t border-border/70 bg-surface/65 px-2 py-1.5">
           {summary.files.map((f) => {
             const fileName = f.path.split("/").pop() || f.path;
             return (
               <div
                 key={f.path}
-                className="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-xs transition-colors hover:bg-surface-hover/80"
+                className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors hover:bg-surface-hover/80"
               >
                 <button
                   type="button"
@@ -310,7 +228,7 @@ const TurnFileChangesBar: React.FC<{
                     {f.path}
                   </span>
                 </button>
-                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
                   {f.status === "added" && (
                     <span className="rounded bg-success/12 px-1.5 py-0.5 text-[10px] text-success">
                       新增
@@ -354,7 +272,7 @@ function extractUserContent(item: ThreadItem): {
 
 const LONG_MSG_THRESHOLD = 1200;
 
-const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
+const UserMessageRow: React.FC<{ item: ThreadItem; anchorId?: string }> = ({ item, anchorId }) => {
   const { text, chips, images } = useMemo(() => extractUserContent(item), [item]);
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(text.length <= LONG_MSG_THRESHOLD);
@@ -373,8 +291,8 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
   };
 
   return (
-    <div className="group flex justify-end pt-5 pb-4">
-      <div className="relative max-w-[82%] rounded-2xl bg-user-bubble px-4 py-2.5 text-foreground">
+    <div data-prompt-anchor={anchorId} className="group flex justify-end pb-3 pt-1">
+      <div className="relative max-w-[82%] rounded-2xl rounded-br-md bg-user-bubble px-4 py-2.5 text-foreground">
         {images.length > 0 && (
           <div className={`flex flex-wrap gap-2 ${text || chips.length > 0 ? "mb-2" : ""}`}>
             {images.map((src, idx) => (
@@ -382,7 +300,7 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
                 key={idx}
                 type="button"
                 onClick={() => setPreviewImg(src)}
-                className="overflow-hidden rounded-xl border border-border/80 bg-surface transition-opacity hover:opacity-90 cursor-zoom-in"
+                className="cursor-zoom-in overflow-hidden rounded-xl border border-border/80 bg-surface transition-opacity hover:opacity-90"
                 title="点击放大查看图片"
               >
                 <img
@@ -399,7 +317,7 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
             {chips.map((c, idx) => (
               <span
                 key={idx}
-                className="rounded-full bg-accent-subtle px-2 py-0.5 font-mono text-[11px] text-accent"
+                className="rounded-md bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] text-accent"
               >
                 {c}
               </span>
@@ -416,7 +334,7 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="inline-flex items-center gap-0.5 text-[11px] text-muted hover:text-foreground"
+              className="mt-1 inline-flex items-center gap-0.5 text-[11px] text-muted hover:text-foreground"
             >
               {expanded ? (
                 <>
@@ -435,7 +353,7 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
               onClick={handleCopy}
               title={copied ? "已复制" : "复制问题"}
               aria-label={copied ? "已复制" : "复制问题"}
-              className="absolute top-1/2 right-full mr-1 -translate-y-1/2 rounded-lg p-1.5 text-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+              className="absolute top-1/2 right-full mr-1.5 -translate-y-1/2 rounded-lg p-1.5 text-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
             >
               {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="size-3.5" />}
             </button>
@@ -463,14 +381,13 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
   );
 };
 
-const AgentMessageRow: React.FC<{
+const AgentAnswerRow: React.FC<{
   item: ThreadItem;
   isStreaming: boolean;
-  isCommentary: boolean;
   durationMs?: number | null;
   onFork?: () => Promise<void>;
   onOpenFile: (path: string) => void;
-}> = ({ item, isStreaming, isCommentary, durationMs, onFork, onOpenFile }) => {
+}> = ({ item, isStreaming, durationMs, onFork, onOpenFile }) => {
   const [copied, setCopied] = useState(false);
   const text = item.text ?? "";
 
@@ -484,40 +401,166 @@ const AgentMessageRow: React.FC<{
     }
   };
 
-  // 中间过程解说（Codex commentary）：轻盈次级时间线样式，不与最终回答抢视觉重点
-  if (isCommentary) {
-    return (
-      <div className="my-1.5 border-l-2 border-border-strong/70 pl-3 text-[13px] leading-relaxed text-muted">
-        <MarkdownRenderer content={text} isStreaming={isStreaming} onFileClick={onOpenFile} />
-      </div>
-    );
-  }
-
   return (
-    <div className="py-2.5">
+    <div className="py-2">
       <div className="text-foreground">
         <MarkdownRenderer content={text} isStreaming={isStreaming} onFileClick={onOpenFile} />
       </div>
       {!isStreaming && text.trim() && (
-        <div className="mt-2 flex items-center gap-2 text-[12px] text-subtle">
+        <div className="mt-2.5 flex items-center gap-2 text-[12px] text-subtle">
           <button
             type="button"
             onClick={handleCopy}
             title={copied ? "已复制" : "复制回复"}
             aria-label={copied ? "已复制" : "复制回复"}
-            className="-ml-1 inline-flex items-center rounded-md p-1 transition-colors hover:bg-surface-hover hover:text-foreground"
+            className="-ml-1 inline-flex items-center rounded-md p-1 transition-colors hover:bg-surface-hover hover:text-foreground active:scale-[0.96]"
           >
-            {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="size-3.5" />}
+            {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="size-3.5" />}
           </button>
           {onFork && <ForkChatButton onFork={onFork} />}
           {durationMs != null && durationMs > 0 && (
-            <span className="tabular-nums">用时 {(durationMs / 1000).toFixed(1)} 秒</span>
+            <span className="font-mono text-[11.5px] tabular-nums text-subtle/90">
+              用时 {(durationMs / 1000).toFixed(1)} 秒
+            </span>
           )}
         </div>
       )}
     </div>
   );
 };
+
+const DesktopTurnSection: React.FC<{
+  turn: TurnRecord;
+  isLastTurn: boolean;
+  agentKind?: "codex" | "agy";
+  boundPlan: { explanation: string | null; steps: TurnPlanStep[] } | null;
+  elapsedSec: number;
+  onOpenDiff: (diffText?: string) => void;
+  onOpenFile: (path: string) => void;
+  onSyncThread?: () => void;
+  onForkTurn?: (turnId: string) => Promise<void>;
+}> = React.memo(
+  ({
+    turn,
+    isLastTurn,
+    agentKind,
+    boundPlan,
+    elapsedSec,
+    onOpenDiff,
+    onOpenFile,
+    onSyncThread,
+    onForkTurn,
+  }) => {
+    const isRunning = turn.status === "inProgress";
+    const { blocks, hasFinalAnswer } = useMemo(
+      () => buildTurnRenderBlocks(turn, agentKind, boundPlan),
+      [turn, agentKind, boundPlan]
+    );
+    const fileSummary = useMemo(() => summarizeTurnFileChanges(turn), [turn]);
+    const runningPhaseText = useMemo(
+      () => (isRunning ? getRunningPhaseText(turn, agentKind) : ""),
+      [isRunning, turn, agentKind]
+    );
+    const collapsibleSummary = turn.status === "completed" && !turn.error && hasFinalAnswer;
+    const canForkBase =
+      turn.status === "completed" && !turn.error && (agentKind !== "agy" || isLastTurn);
+
+    return (
+      <article
+        data-turn-id={turn.id}
+        className="w-full py-3 first:pt-2"
+      >
+        {blocks.map((block) => {
+          if (block.kind === "userMessage") {
+            return <UserMessageRow key={block.key} item={block.item} anchorId={block.key} />;
+          }
+          if (block.kind === "execution") {
+            return (
+              <TurnExecutionPanel
+                key={block.key}
+                plan={block.plan}
+                processSegments={block.segments}
+                isRunning={isRunning && block.isPrimary}
+                collapsibleSummary={collapsibleSummary}
+                variant="desktop"
+                agentKind={agentKind}
+                durationMs={turn.durationMs}
+                elapsedSec={elapsedSec}
+                runningPhaseText={runningPhaseText}
+                onSyncThread={isRunning && block.isPrimary ? onSyncThread : undefined}
+                onOpenFile={onOpenFile}
+                onOpenDiff={() => onOpenDiff()}
+              />
+            );
+          }
+          if (block.kind === "planDoc") {
+            return (
+              <div
+                key={block.key}
+                className="my-2.5 rounded-2xl border border-border/80 bg-surface p-4"
+              >
+                <div className="mb-2 text-xs font-semibold text-foreground">执行计划</div>
+                <MarkdownRenderer
+                  content={block.item.text ?? ""}
+                  isStreaming={isRunning && isLastTurn}
+                  onFileClick={onOpenFile}
+                />
+              </div>
+            );
+          }
+          if (block.kind === "compaction") {
+            return (
+              <div
+                key={block.key}
+                className="my-3 flex items-center justify-center gap-1.5 py-1 text-[11px] text-subtle"
+              >
+                <Minimize2 className="h-3 w-3" />
+                <span>已执行上下文压缩</span>
+              </div>
+            );
+          }
+          if (block.kind === "answer") {
+            return (
+              <AgentAnswerRow
+                key={block.key}
+                item={block.item}
+                isStreaming={isRunning && isLastTurn}
+                durationMs={block.isLastAnswer ? turn.durationMs : null}
+                onFork={
+                  block.isLastAnswer && canForkBase && onForkTurn
+                    ? () => onForkTurn(turn.id)
+                    : undefined
+                }
+                onOpenFile={onOpenFile}
+              />
+            );
+          }
+          return null;
+        })}
+
+        {fileSummary && (
+          <TurnFileChangesBar
+            summary={fileSummary}
+            onOpenDiff={onOpenDiff}
+            onOpenFile={onOpenFile}
+          />
+        )}
+
+        {turn.error?.message && (
+          <div className="mt-2 flex items-start gap-2 rounded-xl border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{turn.error.message}</span>
+          </div>
+        )}
+
+        {turn.status === "interrupted" && (
+          <div className="mt-1.5 text-xs text-subtle">本轮任务已由用户中断。</div>
+        )}
+      </article>
+    );
+  }
+);
+DesktopTurnSection.displayName = "DesktopTurnSection";
 
 export const MessageList: React.FC<MessageListProps> = ({
   viewKey = "default",
@@ -543,8 +586,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   const [autoScroll, setAutoScroll] = useState(true);
   const [scrollSignal, setScrollSignal] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
-  // 超长会话默认渲染最新 120 行，用户可向上点击展开更早记录；始终使用浏览器原生文档流，杜绝任何定位重叠
-  const [visibleLimit, setVisibleLimit] = useState(120);
+  const [visibleTurnLimit, setVisibleTurnLimit] = useState(60);
 
   const widthClass =
     contentWidth === "full"
@@ -553,110 +595,42 @@ export const MessageList: React.FC<MessageListProps> = ({
         ? "max-w-5xl"
         : "max-w-3xl";
 
-  const flatRows = useMemo<FlatRow[]>(() => {
-    const out: FlatRow[] = [];
-    turns.forEach((turn, tIdx) => {
-      const isLastTurn = tIdx === turns.length - 1;
-      const segs = buildDisplayTimeline(turn, profile?.agentKind);
-      const turnPlan =
-        turn.plan && turn.plan.steps.length > 0
-          ? turn.plan
-          : isLastTurn && activePlan && activePlan.steps.length > 0
-            ? activePlan
-            : null;
-      const fileSummary = summarizeTurnFileChanges(turn);
-
-      // 找到本轮最后一条 agentMessage，用于区分过程解说与最终答复
-      let lastAgentIdx = -1;
-      let insertedPlan = false;
-      segs.forEach((s, i) => {
-        if (s.kind === "agentMessage") lastAgentIdx = i;
-      });
-      segs.forEach((segment, sIdx) => {
-        // 将本轮步骤卡紧接在用户消息之后、过程与回答之前展示
-        if (turnPlan && !insertedPlan && segment.kind !== "userMessage") {
-          out.push({
-            kind: "turnSteps",
-            key: `${turn.id}-steps`,
-            turnId: turn.id,
-            plan: turnPlan,
-            isRunning: turn.status === "inProgress",
-          });
-          insertedPlan = true;
-        }
-        const isCommentary =
-          segment.kind === "agentMessage" &&
-          (segment.item.phase === "commentary" ||
-            (sIdx !== lastAgentIdx && segment.item.phase !== "final_answer"));
-        out.push({
-          kind: "segment",
-          key: `${turn.id}-${sIdx}-${"id" in segment ? segment.id : segment.item.id}`,
-          turnId: turn.id,
-          turnStatus: turn.status,
-          turnDurationMs: turn.durationMs,
-          canFork: sIdx === lastAgentIdx && turn.status === "completed" && !turn.error &&
-            (profile?.agentKind !== "agy" || isLastTurn),
-          segment,
-          isLastTurn,
-          isCommentary,
-        });
-      });
-
-      if (turnPlan && !insertedPlan) {
-        out.push({
-          kind: "turnSteps",
-          key: `${turn.id}-steps`,
-          turnId: turn.id,
-          plan: turnPlan,
-          isRunning: turn.status === "inProgress",
-        });
-      }
-
-      if (fileSummary) {
-        out.push({
-          kind: "turnFileSummary",
-          key: `${turn.id}-files`,
-          turnId: turn.id,
-          summary: fileSummary,
-        });
-      }
-    });
-    return out;
-  }, [turns, activePlan, profile?.agentKind]);
-
-  const hiddenCount = Math.max(0, flatRows.length - visibleLimit);
-  const visibleRows = useMemo(
-    () => (hiddenCount > 0 ? flatRows.slice(hiddenCount) : flatRows),
-    [flatRows, hiddenCount]
+  const hiddenTurnCount = Math.max(0, turns.length - visibleTurnLimit);
+  const visibleTurns = useMemo(
+    () => (hiddenTurnCount > 0 ? turns.slice(hiddenTurnCount) : turns),
+    [turns, hiddenTurnCount]
   );
 
-  // 提取全部用户提问锚点，供右侧圆点导航快速跳转（支持自动展开更早折叠消息）
+  // 提取全部用户提问锚点（按 Turn 内部 userMessage block key 生成），供右侧圆点导航快速跳转
   const promptAnchors = useMemo<PromptAnchorItem[]>(() => {
     const items: PromptAnchorItem[] = [];
-    for (const row of flatRows) {
-      if (row.kind !== "segment" || row.segment.kind !== "userMessage") continue;
-      const text = extractUserMessageText(row.segment.item);
-      if (!text) continue;
-      const singleLine = text.replace(/\s+/g, " ").trim();
-      items.push({
-        anchorId: row.key,
-        index: items.length + 1,
-        preview: singleLine.length > 96 ? `${singleLine.slice(0, 96)}…` : singleLine,
-        isLong: text.length >= 60 || text.includes("\n"),
-      });
+    for (const turn of turns) {
+      const { blocks } = buildTurnRenderBlocks(turn, profile?.agentKind);
+      for (const block of blocks) {
+        if (block.kind !== "userMessage") continue;
+        const text = extractUserMessageText(block.item);
+        if (!text) continue;
+        const singleLine = text.replace(/\s+/g, " ").trim();
+        items.push({
+          anchorId: block.key,
+          index: items.length + 1,
+          preview: singleLine.length > 96 ? `${singleLine.slice(0, 96)}…` : singleLine,
+          isLong: text.length >= 60 || text.includes("\n"),
+        });
+      }
     }
     return items;
-  }, [flatRows]);
+  }, [turns, profile?.agentKind]);
 
   const handleBeforePromptJump = (anchorId: string) => {
     setAutoScroll(false);
-    const targetIdx = flatRows.findIndex((r) => r.key === anchorId);
-    if (targetIdx >= 0 && targetIdx < hiddenCount) {
-      setVisibleLimit(flatRows.length - targetIdx + 20);
+    const targetTurnIdx = turns.findIndex((t) => anchorId.startsWith(`${t.id}-u-`));
+    if (targetTurnIdx >= 0 && targetTurnIdx < hiddenTurnCount) {
+      setVisibleTurnLimit(turns.length - targetTurnIdx + 10);
     }
   };
 
-  // 监测用户主动向上翻阅：仅当 scrollTop 主动减小且离开底部 > 80px 时暂停自动跟随
+  // 监测用户主动向上翻阅：仅当 scrollTop 主动减小且离开底部时暂停自动跟随
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -677,21 +651,24 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
   };
 
-  // 流式输出或新增消息时自动滚动到底部（含思考摘要长度，避免流式思考时丢失跟随）
-  const lastTurnTextLen = useMemo(() => {
+  // 流式输出或新增消息时自动滚动主会话到底部
+  const lastTurnFootprint = useMemo(() => {
     const last = turns[turns.length - 1];
     if (!last) return 0;
-    return last.items.reduce(
-      (acc, it) =>
-        acc +
-        (it.text?.length ?? 0) +
-        (it.aggregatedOutput?.length ?? 0) +
-        (Array.isArray(it.summary) ? it.summary.join("").length : 0),
-      0
+    const planStepsLen = last.plan?.steps?.length ?? 0;
+    return (
+      planStepsLen +
+      last.items.reduce(
+        (acc, it) =>
+          acc +
+          (it.text?.length ?? 0) +
+          (it.aggregatedOutput?.length ?? 0) +
+          (Array.isArray(it.summary) ? it.summary.join("").length : 0),
+        0
+      )
     );
   }, [turns]);
 
-  // 每次进入/切换会话或 Agent 时：强制恢复自动跟随并稳稳贴底
   useEffect(() => {
     setAutoScroll(true);
     const snapBottom = () => {
@@ -710,12 +687,12 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, [viewKey]);
 
   useEffect(() => {
-    if (!autoScroll || flatRows.length === 0) return;
+    if (!autoScroll || turns.length === 0) return;
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
     lastScrollTopRef.current = el.scrollTop;
-  }, [autoScroll, flatRows.length, lastTurnTextLen]);
+  }, [autoScroll, turns.length, lastTurnFootprint]);
 
   const scrollToBottom = () => {
     setAutoScroll(true);
@@ -730,9 +707,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     () => [...turns].reverse().find((t) => t.status === "inProgress") ?? null,
     [turns]
   );
-  const isRunning = Boolean(runningTurn);
 
-  // 实时执行耗时秒表（清晰反馈后台仍在工作而非假死）
   useEffect(() => {
     if (!runningTurn) {
       setElapsedSec(0);
@@ -744,19 +719,6 @@ export const MessageList: React.FC<MessageListProps> = ({
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
   }, [runningTurn]);
-
-  const runningPhaseText = useMemo(() => {
-    if (!runningTurn) return "";
-    const engine = profile?.agentKind === "agy" ? "AGY" : "Codex";
-    const lastItem = runningTurn.items[runningTurn.items.length - 1];
-    if (!lastItem) return `${engine} 正在思考中…`;
-    if (lastItem.type === "reasoning") return `${engine} 正在深度思考…`;
-    if (lastItem.type === "commandExecution") return `${engine} 正在执行命令或检索…`;
-    if (lastItem.type === "mcpToolCall") return `${engine} 正在调用 MCP 工具…`;
-    if (lastItem.type === "fileChange") return `${engine} 正在写入文件改动…`;
-    if (lastItem.type === "agentMessage") return `${engine} 正在生成回复…`;
-    return `${engine} 正在执行任务…`;
-  }, [runningTurn, profile?.agentKind]);
 
   // 连接错误态或空白首页
   if (turns.length === 0) {
@@ -816,7 +778,8 @@ export const MessageList: React.FC<MessageListProps> = ({
                 今天想一起构建什么？
               </h2>
               <p className="truncate text-[13px] text-muted" title={cwd ?? undefined}>
-                {profile?.name ?? "未选择环境"}{cwd && ` · ${cwd}`}
+                {profile?.name ?? "未选择环境"}
+                {cwd && ` · ${cwd}`}
               </p>
             </div>
           )}
@@ -831,158 +794,56 @@ export const MessageList: React.FC<MessageListProps> = ({
         ref={scrollRef}
         onScroll={handleScroll}
         data-selection-quote-zone="对话内容"
-        className="h-full overflow-y-auto px-7 py-3"
+        className="h-full overflow-y-auto px-7 py-4"
       >
-        <div className={`mx-auto w-full ${widthClass}`}>
-          {hiddenCount > 0 && (
-            <div className="mb-3 flex justify-center">
+        <div className={`mx-auto w-full ${widthClass} pb-4`}>
+          {hiddenTurnCount > 0 && (
+            <div className="mb-4 flex justify-center">
               <button
                 type="button"
-                onClick={() => setVisibleLimit((n) => n + 120)}
+                onClick={() => setVisibleTurnLimit((n) => n + 40)}
                 className="rounded-full border border-border bg-surface px-3.5 py-1 text-xs text-muted shadow-2xs transition-colors hover:bg-surface-hover hover:text-foreground"
               >
-                加载更早消息（还有 {hiddenCount} 条）
+                加载更早轮次（还有 {hiddenTurnCount} 轮）
               </button>
             </div>
           )}
 
-          {/* 原生文档流消息列表（零 position:absolute，物理级杜绝动态高度/折行/缩放引起的重叠错位） */}
-          <div className="flex flex-col">
-            {visibleRows.map((row) => (
-              <div
-                key={row.key}
-                data-turn-id={row.turnId}
-                data-prompt-anchor={
-                  row.kind === "segment" && row.segment.kind === "userMessage"
-                    ? row.key
-                    : undefined
-                }
-                className="w-full"
-              >
-                  {row.kind === "turnSteps" && (
-                    <TurnStepsCard key={String(row.isRunning)} plan={row.plan} isRunning={row.isRunning} />
-                  )}
-                  {row.kind === "turnFileSummary" && (
-                    <TurnFileChangesBar
-                      summary={row.summary}
-                      onOpenDiff={onOpenDiff}
-                      onOpenFile={onOpenFile}
-                    />
-                  )}
-                  {row.kind === "segment" && (
-                    <>
-                      {row.segment.kind === "userMessage" && (
-                        <UserMessageRow item={row.segment.item} />
-                      )}
-                      {row.segment.kind === "agentMessage" && (
-                        <AgentMessageRow
-                          item={row.segment.item}
-                          isStreaming={row.turnStatus === "inProgress" && row.isLastTurn}
-                          isCommentary={row.isCommentary}
-                          durationMs={row.turnDurationMs}
-                          onFork={row.canFork && onForkTurn ? () => onForkTurn(row.turnId) : undefined}
-                          onOpenFile={onOpenFile}
-                        />
-                      )}
-                      {row.segment.kind === "process" && (
-                        <TurnProcessBlock
-                          process={row.segment}
-                          onOpenFile={onOpenFile}
-                          onOpenDiff={() => onOpenDiff()}
-                        />
-                      )}
-                      {row.segment.kind === "thought" && (
-                        <ThoughtBlock
-                          items={row.segment.items}
-                          isRunning={row.segment.isRunning && row.turnStatus === "inProgress"}
-                        />
-                      )}
-                      {row.segment.kind === "activityRun" && (
-                        <ToolActivityBlock
-                          groups={row.segment.groups}
-                          totalCount={row.segment.totalCount}
-                          hasRunning={row.segment.hasRunning && row.turnStatus === "inProgress"}
-                          defaultExpanded={false}
-                          onOpenDiff={() => onOpenDiff()}
-                          onOpenFile={onOpenFile}
-                        />
-                      )}
-                      {row.segment.kind === "plan" && (
-                        <div className="my-2 rounded-2xl border border-border bg-surface p-3.5">
-                          <div className="mb-1.5 text-xs font-semibold text-foreground">
-                            执行计划
-                          </div>
-                          <MarkdownRenderer
-                            content={row.segment.item.text ?? ""}
-                            isStreaming={row.turnStatus === "inProgress" && row.isLastTurn}
-                            onFileClick={onOpenFile}
-                          />
-                        </div>
-                      )}
-                      {row.segment.kind === "compaction" && (
-                        <div className="my-2 flex items-center justify-center gap-1.5 py-1 text-[11px] text-subtle">
-                          <Minimize2 className="h-3 w-3" />
-                          <span>已执行上下文压缩</span>
-                        </div>
-                      )}
-                    </>
-                  )}
-              </div>
-            ))}
+          {/* 以 Turn 为语义单元的文档流，彻底杜绝步骤错位与跨轮次串扰 */}
+          <div className="flex flex-col divide-y divide-border/35">
+            {visibleTurns.map((turn, idx) => {
+              const isLastTurn = hiddenTurnCount + idx === turns.length - 1;
+              // 严格校验 plan 归属：只使用本轮自己的 turn.plan，或 turnId 精确匹配的 activePlan（杜绝旧提问步骤在后续提问中残留）
+              const boundPlan =
+                turn.plan && turn.plan.steps.length > 0
+                  ? turn.plan
+                  : activePlan &&
+                      activePlan.steps.length > 0 &&
+                      (activePlan.turnId === turn.id ||
+                        (!activePlan.turnId && isLastTurn && turn.status === "inProgress"))
+                    ? { explanation: activePlan.explanation, steps: activePlan.steps }
+                    : null;
+
+              return (
+                <DesktopTurnSection
+                  key={turn.id}
+                  turn={turn}
+                  isLastTurn={isLastTurn}
+                  agentKind={profile?.agentKind}
+                  boundPlan={boundPlan}
+                  elapsedSec={turn.status === "inProgress" ? elapsedSec : 0}
+                  onOpenDiff={onOpenDiff}
+                  onOpenFile={onOpenFile}
+                  onSyncThread={onSyncThread}
+                  onForkTurn={onForkTurn}
+                />
+              );
+            })}
           </div>
 
-          {/* 轮次错误提示 */}
-          {turns.length > 0 && (() => {
-            const last = turns[turns.length - 1];
-            return (
-              <div className="space-y-2 pb-4">
-                {last.error?.message && (
-                  <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{last.error.message}</span>
-                  </div>
-                )}
-                {last.status === "interrupted" && (
-                  <div className="text-xs text-subtle">本轮任务已由用户中断。</div>
-                )}
-              </div>
-            );
-          })()}
-
           {compactedAt && (
-            <div className="pb-2 text-center text-[11px] text-subtle">
+            <div className="pt-2 text-center text-[11px] text-subtle">
               上下文已于 {new Date(compactedAt).toLocaleTimeString()} 完成压缩
-            </div>
-          )}
-
-          {isRunning && (
-            <div className="flex items-center justify-between gap-2 pb-4 pt-1 text-xs text-muted">
-              <div className="flex items-center gap-2">
-                <Loader2
-                  className={`h-3.5 w-3.5 animate-spin ${
-                    profile?.agentKind === "agy" ? "text-accent" : "text-codex"
-                  }`}
-                />
-                <span className="font-medium text-foreground/85">{runningPhaseText}</span>
-                {elapsedSec > 0 && (
-                  <span className="font-mono text-[11px] text-subtle">
-                    {elapsedSec >= 60
-                      ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s`
-                      : `${elapsedSec}s`}
-                  </span>
-                )}
-              </div>
-              {onSyncThread && (
-                <button
-                  type="button"
-                  onClick={onSyncThread}
-                  title="从服务端同步当前会话最新状态"
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  <span>同步状态</span>
-                </button>
-              )}
             </div>
           )}
         </div>
@@ -1002,8 +863,15 @@ export const MessageList: React.FC<MessageListProps> = ({
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute right-10 bottom-4 inline-flex items-center gap-1 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground shadow-md transition-colors hover:bg-surface-hover"
+          className="absolute right-10 bottom-4 inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-xs transition-colors hover:bg-surface-hover active:scale-[0.98]"
         >
+          {runningTurn && (
+            <span
+              className={`fc-pulse-dot h-1.5 w-1.5 rounded-full ${
+                profile?.agentKind === "agy" ? "bg-accent" : "bg-codex"
+              }`}
+            />
+          )}
           <ArrowDown className="h-3.5 w-3.5" />
           <span>回到最新消息</span>
         </button>

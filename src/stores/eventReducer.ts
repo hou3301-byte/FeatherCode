@@ -29,7 +29,10 @@ export interface EnvRuntimeState {
   activeThreadId: string | null;
   turnsByThread: Record<string, TurnRecord[]>;
   tokenUsageByThread: Record<string, ThreadTokenUsage>;
-  planByThread: Record<string, { explanation: string | null; steps: TurnPlanStep[] }>;
+  planByThread: Record<
+    string,
+    { turnId: string | null; explanation: string | null; steps: TurnPlanStep[] }
+  >;
   compactedNoticeByThread: Record<string, number>;
   pendingRequests: PendingServerRequest[];
   unknownEventCounts: Record<string, number>;
@@ -336,9 +339,18 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
         idx === -1
           ? [...existing, { ...turn, items: turn.items ?? [], status: "inProgress" }]
           : existing.map((t, i) => (i === idx ? { ...t, ...turn, status: "inProgress" } : t));
+      // 新轮次开启时，清除上一轮遗留的线程级步骤计划，彻底杜绝旧步骤在后续提问中残留显示
+      let nextPlanByThread = state.planByThread;
+      const existingPlan = state.planByThread[threadId];
+      if (existingPlan && existingPlan.turnId !== turn.id) {
+        const rest = { ...state.planByThread };
+        delete rest[threadId];
+        nextPlanByThread = rest;
+      }
       return {
         ...state,
         turnsByThread: { ...state.turnsByThread, [threadId]: nextList },
+        planByThread: nextPlanByThread,
         threads: state.threads.map((t) =>
           t.id === threadId
             ? { ...t, status: { type: "active" }, updatedAt: Math.floor(Date.now() / 1000) }
@@ -409,13 +421,19 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
     }
     case "turn/plan/updated": {
       const threadId = String(params.threadId ?? "");
-      const turnId = String(params.turnId ?? "");
+      const rawTurnId = typeof params.turnId === "string" ? params.turnId.trim() : "";
       const explanation = (params.explanation as string | null) ?? null;
       const steps = Array.isArray(params.plan) ? (params.plan as TurnPlanStep[]) : [];
       if (!threadId) return state;
+
+      // 若服务端未携带 turnId，仅归属到当前正在执行的 inProgress 轮次，绝不误挂到历史已完成轮次
+      const existingTurns = state.turnsByThread[threadId] ?? [];
+      const runningTurn = [...existingTurns].reverse().find((t) => t.status === "inProgress");
+      const targetTurnId = rawTurnId || runningTurn?.id || "";
+
       let nextTurns = state.turnsByThread;
-      if (turnId) {
-        const { map, turnIndex } = ensureTurn(state.turnsByThread, threadId, turnId);
+      if (targetTurnId) {
+        const { map, turnIndex } = ensureTurn(state.turnsByThread, threadId, targetTurnId);
         const turns = [...map[threadId]];
         turns[turnIndex] = { ...turns[turnIndex], plan: { explanation, steps } };
         nextTurns = { ...map, [threadId]: turns };
@@ -423,7 +441,10 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
       return {
         ...state,
         turnsByThread: nextTurns,
-        planByThread: { ...state.planByThread, [threadId]: { explanation, steps } },
+        planByThread: {
+          ...state.planByThread,
+          [threadId]: { turnId: targetTurnId || null, explanation, steps },
+        },
       };
     }
     case "item/started":

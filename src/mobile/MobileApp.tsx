@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { deriveThreadTitle } from "@/i18n/zhCN";
+import { createEmptyEnvRuntimeState, reduceAppEvent } from "@/stores/eventReducer";
 import type {
   AppEvent,
   EnvConnectionSnapshot,
@@ -105,6 +106,41 @@ function findSelectionTurnId(node: Node | null): string | undefined {
   const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
   if (!el) return undefined;
   return el.closest<HTMLElement>("[data-turn-id]")?.getAttribute("data-turn-id") || undefined;
+}
+
+const LIVE_THREAD_EVENTS = new Set([
+  "turn/started",
+  "turn/completed",
+  "turn/plan/updated",
+  "turn/diff/updated",
+  "item/started",
+  "item/completed",
+  "item/agentMessage/delta",
+  "item/plan/delta",
+  "item/commandExecution/outputDelta",
+  "item/reasoning/summaryTextDelta",
+]);
+
+/** 复用桌面端纯函数事件归约器，将实时通知即时应用到当前展示的移动端 ThreadSummary */
+function applyLiveEventToThread(
+  thread: ThreadSummary | null,
+  ev: AppEvent
+): ThreadSummary | null {
+  if (!thread || ev.kind !== "notification" || !LIVE_THREAD_EVENTS.has(ev.method)) {
+    return thread;
+  }
+  const base = createEmptyEnvRuntimeState(ev.envId);
+  base.turnsByThread = { [thread.id]: thread.turns ?? [] };
+  const next = reduceAppEvent(base, ev);
+  const nextTurns = next.turnsByThread[thread.id];
+  if (!nextTurns || nextTurns === thread.turns) return thread;
+  const hasActive = nextTurns.some((t) => t.status === "inProgress");
+  return {
+    ...thread,
+    turns: nextTurns,
+    status: { type: hasActive ? "active" : "idle" },
+    updatedAt: Math.floor(Date.now() / 1000),
+  };
 }
 
 export const MobileApp: React.FC = () => {
@@ -489,6 +525,7 @@ export const MobileApp: React.FC = () => {
           if (!opts?.initialPage) trackRead(envId, mergedThread);
         }
         setActiveThread(mergedThread);
+        setStreamingDelta("");
         setThreadPagination(pagination);
         setThreadTailLimit(targetTail);
       } catch (err) {
@@ -607,20 +644,35 @@ export const MobileApp: React.FC = () => {
           }
         }
         if (ev.envId === activeEnvIdRef.current && tid && tid === activeThreadIdRef.current) {
-          if (ev.method === "item/agentMessage/delta" && typeof ev.params?.delta === "string") {
-            setStreamingDelta((prev) => prev + String(ev.params.delta));
-          } else if (
+          // 实时事件即时归约到 activeThread，步骤、思考、工具与回答毫秒级响应且彻底杜绝双份重影
+          if (LIVE_THREAD_EVENTS.has(ev.method)) {
+            let applied = false;
+            setActiveThread((prev) => {
+              if (!prev || prev.id !== tid) return prev;
+              const next = applyLiveEventToThread(prev, ev);
+              if (next && next !== prev) applied = true;
+              return next;
+            });
+            if (
+              ev.method === "item/agentMessage/delta" &&
+              typeof ev.params?.delta === "string" &&
+              !ev.params?.turnId &&
+              !applied
+            ) {
+              setStreamingDelta((prev) => prev + String(ev.params.delta));
+            }
+          }
+          if (
             ev.method === "turn/completed" ||
             ev.method === "turn/started" ||
-            ev.method === "item/completed" ||
-            ev.method === "turn/plan/updated"
+            ev.method === "turn/diff/updated"
           ) {
             if (ev.method === "turn/completed") {
               setStreamingDelta("");
             }
-            // 防抖 650ms 合并高频工具完成事件，避免长会话被重复全量拉取
+            // 关键节点同步服务端权威快照，避免高频工具事件反复全量拉取造成界面抖动
             if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
-            const delay = ev.method === "turn/completed" ? 120 : 650;
+            const delay = ev.method === "turn/completed" ? 150 : 900;
             refreshTimerRef.current = window.setTimeout(() => {
               refreshTimerRef.current = null;
               if (activeEnvIdRef.current === ev.envId && activeThreadIdRef.current === tid) {
@@ -631,19 +683,29 @@ export const MobileApp: React.FC = () => {
         }
         // 同步处理移动端「侧边追问」会话的实时流式输出与刷新，不干扰主对话
         if (ev.envId === activeEnvIdRef.current && tid && tid === sideThreadIdRef.current) {
-          if (ev.method === "item/agentMessage/delta" && typeof ev.params?.delta === "string") {
-            setSideStreamingDelta((prev) => prev + String(ev.params.delta));
-          } else if (
-            ev.method === "turn/completed" ||
-            ev.method === "turn/started" ||
-            ev.method === "item/completed" ||
-            ev.method === "turn/plan/updated"
-          ) {
+          if (LIVE_THREAD_EVENTS.has(ev.method)) {
+            let applied = false;
+            setSideThread((prev) => {
+              if (!prev || prev.id !== tid) return prev;
+              const next = applyLiveEventToThread(prev, ev);
+              if (next && next !== prev) applied = true;
+              return next;
+            });
+            if (
+              ev.method === "item/agentMessage/delta" &&
+              typeof ev.params?.delta === "string" &&
+              !ev.params?.turnId &&
+              !applied
+            ) {
+              setSideStreamingDelta((prev) => prev + String(ev.params.delta));
+            }
+          }
+          if (ev.method === "turn/completed" || ev.method === "turn/started") {
             if (ev.method === "turn/completed") {
               setSideStreamingDelta("");
             }
             if (sideRefreshTimerRef.current) window.clearTimeout(sideRefreshTimerRef.current);
-            const delay = ev.method === "turn/completed" ? 120 : 500;
+            const delay = ev.method === "turn/completed" ? 150 : 750;
             sideRefreshTimerRef.current = window.setTimeout(() => {
               sideRefreshTimerRef.current = null;
               if (activeEnvIdRef.current === ev.envId && sideThreadIdRef.current === tid) {
