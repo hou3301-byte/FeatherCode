@@ -64,13 +64,15 @@
 - [x] **v0.3.9 修复流式工具执行滚动回弹与左侧 Agent 选中态边框混淆**：
   - **对话流稳定贴底不回弹（桌面 + iOS）**：对话主滚动区与执行过程视口禁用 `overflow-anchor`，补全 `lastTurnFootprint`（覆盖新增工具、命令、文件改动、状态变化），新增 `ResizeObserver` 贴底保护并修复平滑滚底误关 `autoScroll` 的竞态，`PromptJumpRail` 不再调用可能影响外层的 `scrollIntoView`。
   - **左侧 Agent 轨道栏清晰区分选中与后台运行**：移除后台运行图标的双层外框，当前选中环境采用左侧激活指示条 + 柔和微边框，运行中状态改用右下角呼吸脉冲点。
+- [x] **v0.3.10 修复进入会话后首次上滑卡顿与被自动贴底拉回**：
+  - **向上滚动第 0ms 无条件释放贴底（桌面 + 过程区 + iOS）**：移除 `handleWheel` 的底部距离门槛与 `handleScroll` 不分方向重新锁底的误判，向上滚动立即取消挂起补帧与 `ResizeObserver` 拉回，仅在明确向下滚回底部（≤ 24px / 移动端 ≤ 32px）且超过 250ms 防抖窗口时才恢复贴底。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.9_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.10_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

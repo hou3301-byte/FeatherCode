@@ -1,6 +1,6 @@
 [package]
 name = "feathercode"
-version = "0.3.9"
+version = "0.3.10"
 description = "FeatherCode - 轻量级个人专属 Codex macOS 桌面客户端"
 authors = ["FeatherCode"]
 edition = "2021"

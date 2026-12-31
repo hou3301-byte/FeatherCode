@@ -388,6 +388,22 @@ describe("轮次过程折叠", () => {
     view.rerender(<MessageList {...baseProps} turns={[prevTurn, runningTurn2]} />);
     expect(scroller.scrollTop).toBe(1100);
     expect(view.queryByText("回到最新消息")).toBeNull();
+
+    // 在最底部立刻向上滚轮 20px（仍在距底部 60px 内），必须 0ms 解除贴底，不再被后续内容拽回底部
+    fireEvent.wheel(scroller, { deltaY: -20 });
+    scroller.scrollTop = 1075;
+    fireEvent.scroll(scroller);
+
+    mockScrollHeight = 1900;
+    const runningTurn3: TurnRecord = {
+      ...runningTurn2,
+      items: [
+        ...runningTurn2.items,
+        { id: "cmd-new-2", type: "commandExecution", command: "echo done", aggregatedOutput: "done" },
+      ],
+    };
+    view.rerender(<MessageList {...baseProps} turns={[prevTurn, runningTurn3]} />);
+    expect(scroller.scrollTop).toBe(1075);
   });
 
   it("AgentRail 后台运行中的非选中环境不显示选中外框，选中态严格归属当前激活环境", () => {

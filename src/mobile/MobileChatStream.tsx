@@ -503,6 +503,8 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   const lastScrollTopRef = useRef(0);
   const lastScrollHeightRef = useRef(0);
   const programmaticUntilRef = useRef(0);
+  const userUpAtRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
 
   const pinMobileToBottom = (smooth = false) => {
     const el = scrollRef.current;
@@ -522,7 +524,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
     pinnedRef.current = true;
     setShowJumpBottom(false);
     requestAnimationFrame(() => {
-      pinMobileToBottom(false);
+      if (pinnedRef.current) pinMobileToBottom(false);
     });
   }, [threadId]);
 
@@ -545,6 +547,22 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
     return () => ro.disconnect();
   }, [threadId]);
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const startY = touchStartYRef.current;
+    const curY = e.touches[0]?.clientY;
+    if (startY === null || curY === undefined) return;
+    // 手指向下拖动（页面向上看更早内容）时立刻解除贴底，不与手指抢滚动
+    if (curY - startY > 4) {
+      userUpAtRef.current = Date.now();
+      programmaticUntilRef.current = 0;
+      pinnedRef.current = false;
+    }
+  };
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -555,17 +573,20 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
     lastScrollTopRef.current = curTop;
     lastScrollHeightRef.current = curHeight;
 
+    const now = Date.now();
     const dist = curHeight - curTop - el.clientHeight;
-    if (dist < 80) {
+    if (now > programmaticUntilRef.current && curHeight >= prevHeight - 2 && curTop < prevTop - 1) {
+      userUpAtRef.current = now;
+      pinnedRef.current = false;
+    } else if (dist <= 32 && curTop > prevTop && now - userUpAtRef.current > 250) {
       pinnedRef.current = true;
       setShowJumpBottom(false);
-    } else if (
-      Date.now() > programmaticUntilRef.current &&
-      curHeight >= prevHeight - 2 &&
-      curTop < prevTop - 4
-    ) {
-      pinnedRef.current = false;
+    }
+
+    if (!pinnedRef.current && dist > 100) {
       setShowJumpBottom(true);
+    } else if (dist <= 32) {
+      setShowJumpBottom(false);
     }
     if (!scrollSignalRafRef.current) {
       scrollSignalRafRef.current = requestAnimationFrame(() => {
@@ -586,6 +607,8 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
         data-selection-quote-zone="对话内容"
         className={`h-full w-full overflow-y-auto overflow-x-hidden overscroll-contain py-4 pl-4 [overflow-anchor:none] ${
           promptAnchors.length >= 2 ? "pr-6" : "pr-4"

@@ -551,9 +551,11 @@ export const MessageList: React.FC<MessageListProps> = ({
   const lastScrollHeightRef = useRef(0);
   const autoScrollRef = useRef(true);
   const programmaticScrollUntilRef = useRef(0);
+  const userScrolledUpAtRef = useRef(0);
   const scrollSignalRafRef = useRef(0);
   const pinRafRef = useRef(0);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [scrollSignal, setScrollSignal] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [visibleTurnLimit, setVisibleTurnLimit] = useState(60);
@@ -561,13 +563,26 @@ export const MessageList: React.FC<MessageListProps> = ({
   const setAutoScrollSafe = (next: boolean) => {
     autoScrollRef.current = next;
     setAutoScroll((prev) => (prev === next ? prev : next));
+    if (next) {
+      setShowJumpBottom(false);
+    }
+  };
+
+  const releaseAutoScroll = () => {
+    userScrolledUpAtRef.current = Date.now();
+    programmaticScrollUntilRef.current = 0;
+    if (pinRafRef.current) {
+      cancelAnimationFrame(pinRafRef.current);
+      pinRafRef.current = 0;
+    }
+    setAutoScrollSafe(false);
   };
 
   const pinScrollToBottom = (smooth = false) => {
     const el = scrollRef.current;
     if (!el) return;
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    programmaticScrollUntilRef.current = Date.now() + (smooth ? 480 : 120);
+    programmaticScrollUntilRef.current = Date.now() + (smooth ? 480 : 80);
     if (smooth && typeof el.scrollTo === "function") {
       el.scrollTo({ top: maxTop, behavior: "smooth" });
     } else {
@@ -612,29 +627,36 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, [turns, profile?.agentKind]);
 
   const handleBeforePromptJump = (anchorId: string) => {
-    setAutoScrollSafe(false);
+    releaseAutoScroll();
     const targetTurnIdx = turns.findIndex((t) => anchorId.startsWith(`${t.id}-u-`));
     if (targetTurnIdx >= 0 && targetTurnIdx < hiddenTurnCount) {
       setVisibleTurnLimit(turns.length - targetTurnIdx + 10);
     }
   };
 
-  // 用户在主对话区主动向上滚轮时立即解除贴底，不与用户抢滚动权
+  // 用户在主对话区主动向上滚轮时第 0ms 无条件解除贴底；仅在明确向下滚到底部时恢复贴底
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.deltaY >= -2) return;
-    // 若滚轮发生在内部独立过程滚动区且该过程区仍可向上滚，不误关外层主对话贴底
     const target = e.target as HTMLElement | null;
     const innerProcess = target?.closest?.("[data-process-scroll-area='true']") as HTMLElement | null;
-    if (innerProcess && innerProcess.scrollTop > 0) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom > 12) {
-      setAutoScrollSafe(false);
+
+    if (e.deltaY < 0) {
+      // 若滚轮发生在内部独立过程滚动区且该过程区仍可向上滚，不误关外层主对话贴底
+      if (innerProcess && innerProcess.scrollTop > 0) return;
+      releaseAutoScroll();
+      return;
+    }
+
+    if (e.deltaY > 0) {
+      const el = scrollRef.current;
+      if (!el) return;
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distanceFromBottom <= 24) {
+        setAutoScrollSafe(true);
+      }
     }
   };
 
-  // 监测用户主动向上翻阅：严格排除程序贴底与 DOM 高度变化导致的浏览器钳制回弹
+  // 监测滚动：向上翻阅立即解除贴底（不论距底部多近），仅明确向下滑回底部（<= 24px）才恢复贴底
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -645,16 +667,26 @@ export const MessageList: React.FC<MessageListProps> = ({
     lastScrollTopRef.current = curTop;
     lastScrollHeightRef.current = curHeight;
 
+    const now = Date.now();
     const distanceFromBottom = curHeight - curTop - el.clientHeight;
-    if (distanceFromBottom < 60) {
-      setAutoScrollSafe(true);
+    const inProgrammatic = now <= programmaticScrollUntilRef.current;
+
+    if (!inProgrammatic && curHeight >= prevHeight - 2 && curTop < prevTop - 1) {
+      releaseAutoScroll();
     } else if (
-      Date.now() > programmaticScrollUntilRef.current &&
-      curHeight >= prevHeight - 2 &&
-      curTop < prevTop - 4
+      distanceFromBottom <= 24 &&
+      curTop > prevTop &&
+      now - userScrolledUpAtRef.current > 250
     ) {
-      setAutoScrollSafe(false);
+      setAutoScrollSafe(true);
     }
+
+    if (!autoScrollRef.current && distanceFromBottom > 100) {
+      setShowJumpBottom(true);
+    } else if (distanceFromBottom <= 24) {
+      setShowJumpBottom(false);
+    }
+
     if (!scrollSignalRafRef.current) {
       scrollSignalRafRef.current = requestAnimationFrame(() => {
         scrollSignalRafRef.current = 0;
@@ -895,7 +927,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       />
 
       {/* 向上阅读时浮现“回到底部”按钮 */}
-      {!autoScroll && (
+      {!autoScroll && showJumpBottom && (
         <button
           type="button"
           onClick={scrollToBottom}

@@ -143,6 +143,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   const lastProcessScrollTopRef = useRef(0);
   const lastProcessScrollHeightRef = useRef(0);
   const processProgrammaticUntilRef = useRef(0);
+  const processUserUpAtRef = useRef(0);
 
   // 当轮次从「执行中」平滑切换到「已完成且有最终答复」时，自动收起整个执行区把焦点让给回答
   useEffect(() => {
@@ -203,6 +204,21 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
     return () => ro.disconnect();
   }, [panelExpanded, isRunning, hasProcess]);
 
+  const handleProcessWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) {
+      processUserUpAtRef.current = Date.now();
+      processProgrammaticUntilRef.current = 0;
+      followProcessBottomRef.current = false;
+      setFollowProcessBottom(false);
+    } else if (e.deltaY > 0) {
+      const el = processScrollRef.current;
+      if (el && el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
+        followProcessBottomRef.current = true;
+        setFollowProcessBottom(true);
+      }
+    }
+  };
+
   const handleProcessScroll = () => {
     const el = processScrollRef.current;
     if (!el) return;
@@ -212,17 +228,15 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
     const curHeight = el.scrollHeight;
     lastProcessScrollTopRef.current = curTop;
     lastProcessScrollHeightRef.current = curHeight;
+    const now = Date.now();
     const distanceFromBottom = curHeight - curTop - el.clientHeight;
-    if (distanceFromBottom <= 28) {
-      followProcessBottomRef.current = true;
-      setFollowProcessBottom(true);
-    } else if (
-      Date.now() > processProgrammaticUntilRef.current &&
-      curHeight >= prevHeight - 2 &&
-      curTop < prevTop - 3
-    ) {
+    if (now > processProgrammaticUntilRef.current && curHeight >= prevHeight - 2 && curTop < prevTop - 1) {
+      processUserUpAtRef.current = now;
       followProcessBottomRef.current = false;
       setFollowProcessBottom(false);
+    } else if (distanceFromBottom <= 24 && curTop > prevTop && now - processUserUpAtRef.current > 250) {
+      followProcessBottomRef.current = true;
+      setFollowProcessBottom(true);
     }
   };
 
@@ -511,6 +525,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
           <div
             ref={processScrollRef}
             onScroll={handleProcessScroll}
+            onWheel={handleProcessWheel}
             data-process-scroll-area="true"
             className={`fc-process ${processMaxHeightClass} min-w-0 overflow-y-auto overflow-x-hidden px-3 py-2.5 text-[12.5px] leading-relaxed [overflow-anchor:none]`}
             style={{ WebkitOverflowScrolling: "touch" }}
