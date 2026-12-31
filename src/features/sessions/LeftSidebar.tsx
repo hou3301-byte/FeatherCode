@@ -1,3 +1,4 @@
+import { MoveThreadButton } from "@/features/sessions/MoveThreadButton";
 import { AgentIcon } from "@/components/AgentIcon";
 import React, { useEffect, useMemo, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -50,6 +51,7 @@ interface LeftSidebarProps {
   onToggleArchived: () => void;
   onRefreshThreads: () => void;
   onNewThread: (cwd?: string | null) => void;
+  onMoveThread?: (threadId: string, cwd: string) => Promise<void>;
   onSelectThread: (threadId: string) => void;
   onRenameThread: (threadId: string, name: string) => Promise<void>;
   onArchiveThread: (threadId: string, archived: boolean) => Promise<void>;
@@ -90,6 +92,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onToggleArchived,
   onRefreshThreads,
   onNewThread,
+  onMoveThread,
   onSelectThread,
   onRenameThread,
   onArchiveThread,
@@ -292,7 +295,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       >
         <button
           type="button"
-          onClick={() => onNewThread(selectedProjectPath)}
+          onClick={() => onNewThread()}
           disabled={connState !== "connected"}
           className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-40"
           title="新建会话 (⌘N)"
@@ -579,7 +582,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         onClick={(e) => {
                           e.stopPropagation();
                           if (collapsed) toggleProjectCollapse(group.cwd);
-                          onSelectProject(group.cwd);
                           onNewThread(group.cwd);
                         }}
                         className="rounded-lg p-1 text-subtle transition-all hover:bg-surface hover:text-accent disabled:opacity-30"
@@ -674,6 +676,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               </button>
 
                               <div className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
+                                {onMoveThread && !isRunning && !waitingApproval && (
+                                  <MoveThreadButton thread={t} projects={projects.filter((p) => !hiddenProjectPaths.includes(p.path))}
+                                    onMove={async (id, path) => {
+                                      await onMoveThread(id, path);
+                                      if (isProjectCollapsed(path)) toggleProjectCollapse(path);
+                                    }} />
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {

@@ -11,7 +11,6 @@ use crate::diagnostics::DiagnosticsStore;
 use crate::git::inspect_git_workspace;
 use crate::security::{validate_safe_path, validate_ssh_host};
 use crate::storage::LocalStore;
-use crate::workspace::ensure_safe_preview_path;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -647,6 +646,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/envs/{env_id}/projects", post(projects::save_project))
         .route("/api/envs/{env_id}/threads", get(api_list_threads).post(api_start_thread))
         .route("/api/envs/{env_id}/threads/{thread_id}", get(api_read_thread))
+        .route("/api/envs/{env_id}/threads/{thread_id}/project", post(api_move_thread_project))
         .route("/api/envs/{env_id}/threads/{thread_id}/fork", post(api_fork_thread))
         .route("/api/envs/{env_id}/threads/{thread_id}/turn", post(api_send_turn))
         .route(
@@ -949,6 +949,7 @@ async fn api_bootstrap(
         "snapshots": snapshots,
         "projectsByEnv": projects_by_env,
         "supportsProjectManagement": true,
+        "supportsThreadMove": true,
         "pendingApprovals": pending_approvals,
     }))
 }
@@ -1164,6 +1165,26 @@ fn compact_thread_response_for_mobile(
         );
     }
     val
+}
+
+#[derive(Deserialize)]
+struct MoveThreadBody {
+    cwd: String,
+}
+
+async fn api_move_thread_project(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+    Json(body): Json<MoveThreadBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    match state.manager.move_thread_project(&env_id, &thread_id, &body.cwd).await {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 async fn api_read_thread(
@@ -1476,13 +1497,16 @@ async fn api_read_file_raw(
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
     let root = q.workspace_root.as_deref().unwrap_or("/");
-    let checked = match ensure_safe_preview_path(root, &q.path) {
+    let (checked, artifact) = match state.manager.preview_target(&env_id, root, &q.path).await {
         Ok(p) => p,
         Err(e) => return json_err(StatusCode::FORBIDDEN, e),
     };
-    let bytes = match state.manager.read_file_bytes(&env_id, &checked).await {
-        Ok(b) => b,
-        Err(e) => return json_err(StatusCode::BAD_GATEWAY, e),
+    let bytes = match artifact {
+        Some(bytes) => bytes,
+        None => match state.manager.read_file_bytes(&env_id, &checked).await {
+            Ok(b) => b,
+            Err(e) => return json_err(StatusCode::BAD_GATEWAY, e),
+        },
     };
     if bytes.len() > 25 * 1024 * 1024 {
         return json_err(StatusCode::PAYLOAD_TOO_LARGE, "文件超过 25MB 预览限制");
@@ -1624,7 +1648,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fc-companion-test-{}", Uuid::new_v4()));
         let store = Arc::new(LocalStore::open(&dir.join("test.db")).unwrap());
         let diag = Arc::new(DiagnosticsStore::new());
-        let mgr = Arc::new(EnvironmentManager::new(diag.clone()));
+        let mgr = Arc::new(EnvironmentManager::new(diag.clone(), store.clone()));
         let gw = CompanionGateway::new(store, mgr, diag);
 
         for _ in 0..4 {

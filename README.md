@@ -15,7 +15,7 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.1-B55339?style=flat-square" alt="Release v0.3.1" /></a>
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.2-B55339?style=flat-square" alt="Release v0.3.2" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Mobile%20PWA%20%C2%B7%20iOS-1D1C1A?style=flat-square" alt="macOS 13+ / Mobile" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
   <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
@@ -29,11 +29,13 @@
 
 ---
 
-## v0.3.1 界面预览
+## v0.3.2 界面预览
 
 ### 从新会话开始
 
-输入框居中显示，项目、模型和权限在下方一目了然。发出第一条消息后，输入框回到底部。浅色主题采用柔白背景，深色主题改用石墨灰。
+打开一条历史会话，再点击「新会话」或按 `⌘N`，新聊天会沿用当前会话的工作目录。也可以直接点项目旁的 `+`。发送前，点居中输入框下方的完整路径即可切换目录。发送第一条消息时才会创建会话。
+
+如果会话归错了项目，在侧栏找到这条会话，点「移动到其他项目」，核对目标路径后确认。只能移到当前环境中已保存的项目。后续任务使用新目录，历史消息保留，磁盘上的文件和 Git 变更都留在原处。
 
 ![桌面新会话，中央是欢迎语和输入框，下方显示项目与模型设置](./docs/assets/screenshot-new-chat.png)
 
@@ -45,9 +47,13 @@
 
 ![深色对话中的过程折叠入口和回答下方的分支操作](./docs/assets/screenshot-chat-dark.png)
 
+### 预览 AGY 生成的文件
+
+点击回答中的文件链接或变更列表里的文件名，可以直接预览 AGY 在会话目录中生成的 Markdown、图片、PDF 等文件。Mac 端会核对环境、项目和会话，单个文件上限为 15 MiB。SSH 主机需要安装 Python 3。隐藏配置、符号链接和硬链接不开放预览。
+
 ### 在手机上继续
 
-手机发出第一条消息后，新会话会出现在侧栏，所属项目按最近活动排序。点输入框下方的项目名可以切换目录，也可以浏览 Mac 或 SSH 主机上的目录、添加已有项目或新建文件夹。请把 Mac 端同步更新到 0.3.1。
+手机发出第一条消息后，新会话会出现在侧栏，所属项目按最近活动排序。点输入框下方的路径可以浏览 Mac 或 SSH 主机上的目录、添加已有项目或新建文件夹。将 Mac 和手机同步更新到 0.3.2 后，可以在手机侧栏移动会话。
 
 输入框内可切换模型。当前模型支持自定义思考深度时，旁边会列出该模型实际提供的选项。
 
@@ -56,7 +62,7 @@ iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛�
 <p align="center">
   <img src="./docs/assets/screenshot-mobile-new.png" width="30%" alt="手机新会话、模型与思考深度选择" />
   &nbsp;&nbsp;
-  <img src="./docs/assets/screenshot-mobile-create.png" width="30%" alt="选择父目录并新建项目" />
+  <img src="./docs/assets/screenshot-mobile-move.png" width="30%" alt="手机侧栏移动会话，确认目标目录" />
   &nbsp;&nbsp;
   <img src="./docs/assets/screenshot-mobile-chat.png" width="30%" alt="手机对话中的过程折叠、引用、侧边追问和分支" />
 </p>
@@ -99,7 +105,7 @@ iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛�
 
 ### 方式一：直接下载安装包（推荐）
 
-[下载 FeatherCode 0.3.1 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.1/FeatherCode_0.3.1_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.1) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
+[下载 FeatherCode 0.3.2 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.2/FeatherCode_0.3.2_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.2) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 此包使用本地临时签名，未经 Apple Developer ID 签名或公证。建议先对照发行说明核对 DMG 的 SHA-256。首次启动若遇系统提示，请在确认来源后前往「系统设置 → 隐私与安全性」处理。

@@ -42,6 +42,51 @@ afterEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
+describe("桌面项目归属", () => {
+  it("打开另一个项目的会话后全局新建继承当前目录，首条消息前切换项目不会创建空会话", async () => {
+    initStore();
+    useAppStore.setState({ selectedProjectPathByEnv: { local: "/old" } });
+    const store = useAppStore.getState();
+    const start = vi.spyOn(codexService, "startThread").mockImplementation(async ({cwd}) => ({
+      thread: { ...branch, cwd, turns: [] },
+    }));
+    const send = vi.spyOn(codexService, "startTurn").mockResolvedValue({});
+    await store.selectThread("local", original.id);
+    expect(useAppStore.getState().selectedProjectPathByEnv.local).toBe(original.cwd);
+    store.beginNewThread("local");
+    expect(useAppStore.getState().selectedProjectPathByEnv.local).toBe(original.cwd);
+    expect(useAppStore.getState().envStates.local.activeThreadId).toBeNull();
+    store.beginNewThread("local", "/selected");
+    expect(start).not.toHaveBeenCalled();
+    store.updateThreadSettings("local", null, {approvalPolicy:"never"});
+    await store.sendUserMessage({text:"first"});
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({cwd:"/selected"}));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({threadId:branch.id, cwd:"/selected",approvalPolicy:"never"}));
+    expect(store.getThreadSettings("local", null).approvalPolicy).toBe("default");
+  });
+
+  it("移动保留历史和草稿，列表刷新旧响应不能回滚新目录", async () => {
+    initStore();
+    const store = useAppStore.getState();
+    await store.saveThreadDraft("local", original.id, "保留我");
+    let finish!: () => void;
+    vi.spyOn(codexService, "listThreads").mockImplementation(() => new Promise((resolve) => {
+      finish = () => resolve({ data: [original] });
+    }));
+    const loading = store.refreshThreads("local");
+    const move = vi.spyOn(codexService, "moveThreadProject").mockResolvedValue(undefined);
+    await store.moveThreadProject("local", original.id, "/new");
+    finish();
+    await loading;
+    const current = useAppStore.getState();
+    expect(move).toHaveBeenCalledWith("local", original.id, "/new");
+    expect(current.envStates.local.threads[0].cwd).toBe("/new");
+    expect(current.selectedProjectPathByEnv.local).toBe("/new");
+    expect(current.envStates.local.turnsByThread.original).toEqual(turns);
+    expect(current.threadMetaByEnv.local.original.draft).toBe("保留我");
+  });
+});
+
 describe("分支到新聊天", () => {
   it("桌面从首轮创建分支，保留原会话和草稿，不发消息", async () => {
     initStore();

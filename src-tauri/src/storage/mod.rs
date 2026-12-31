@@ -1,5 +1,5 @@
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
@@ -114,6 +114,12 @@ impl LocalStore {
                 draft TEXT NOT NULL DEFAULT '',
                 custom_label TEXT,
                 updated_at INTEGER NOT NULL,
+                PRIMARY KEY (env_id, thread_id)
+            );
+            CREATE TABLE IF NOT EXISTS thread_projects (
+                env_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                cwd TEXT NOT NULL,
                 PRIMARY KEY (env_id, thread_id)
             );
             CREATE TABLE IF NOT EXISTS app_preferences (
@@ -280,6 +286,8 @@ impl LocalStore {
             .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM workspace_projects WHERE env_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM thread_projects WHERE env_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM thread_local_meta WHERE env_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -343,6 +351,33 @@ impl LocalStore {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    // 与草稿和已读状态分开写入，旧客户端保存会话元数据不会清掉项目归属。
+    pub fn set_thread_project(&self, env: &str, thread: &str, cwd: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常")?;
+        conn.execute(
+            "INSERT INTO thread_projects (env_id, thread_id, cwd) VALUES (?1, ?2, ?3)
+             ON CONFLICT(env_id, thread_id) DO UPDATE SET cwd = excluded.cwd",
+            params![env, thread, cwd],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn thread_project(&self, env: &str, thread: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常")?;
+        conn.query_row(
+            "SELECT cwd FROM thread_projects WHERE env_id = ?1 AND thread_id = ?2",
+            params![env, thread], |row| row.get(0),
+        ).optional().map_err(|e| e.to_string())
+    }
+
+    pub fn thread_projects(&self, env: &str) -> Result<std::collections::HashMap<String, String>, String> {
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常")?;
+        let mut stmt = conn.prepare("SELECT thread_id, cwd FROM thread_projects WHERE env_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([env], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
     pub fn list_thread_meta(&self, env_id: &str) -> Result<Vec<ThreadLocalMeta>, String> {

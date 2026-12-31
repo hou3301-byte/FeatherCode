@@ -259,7 +259,7 @@ export const App: React.FC = () => {
         handleOpenNewWindow();
       } else if (k === "n" && !e.shiftKey) {
         e.preventDefault();
-        if (activeEnvId) void store.createNewThread(activeEnvId);
+        if (activeEnvId) void store.beginNewThread(activeEnvId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -295,7 +295,7 @@ export const App: React.FC = () => {
     window.addEventListener("mouseup", onUp);
   };
 
-  const [newChatDraft, setNewChatDraft] = useThreadDraft<string>(draftKey, "");
+  const [newChatDraft, setNewChatDraft] = useThreadDraft<string>(JSON.stringify([activeEnvId, null]), "");
   const currentDraft =
     activeEnvId && activeThreadId
       ? (threadMetaByEnv[activeEnvId]?.[activeThreadId]?.draft ?? "")
@@ -355,8 +355,9 @@ export const App: React.FC = () => {
               if (activeEnvId) void store.refreshThreads(activeEnvId, { archived: next });
             }}
             onRefreshThreads={() => activeEnvId && void store.refreshThreads(activeEnvId)}
-            onNewThread={(cwd) => activeEnvId && void store.createNewThread(activeEnvId, cwd)}
+            onNewThread={(cwd) => activeEnvId && void store.beginNewThread(activeEnvId, cwd)}
             onSelectThread={(tid) => activeEnvId && void store.selectThread(activeEnvId, tid)}
+            onMoveThread={(id, path) => store.moveThreadProject(activeEnvId!, id, path)}
             onRenameThread={(tid, name) =>
               activeEnvId ? store.renameThread(activeEnvId, tid, name) : Promise.resolve()
             }
@@ -599,6 +600,13 @@ export const App: React.FC = () => {
 
         <ChatComposer
           centered={isNewChat}
+          projectPaths={activeEnvId ? (store.projectsByEnv[activeEnvId] ?? [])
+            .map((p) => p.path).filter((p) => !store.hiddenProjectsByEnv[activeEnvId]?.includes(p)) : []}
+          onChooseProject={(path) => {
+            if (!activeEnvId) return;
+            if (activeThreadId) setNewChatDraft(currentDraft);
+            store.beginNewThread(activeEnvId, path);
+          }}
           draftKey={draftKey}
           envId={activeEnvId}
           profile={activeProfile}
@@ -635,7 +643,7 @@ export const App: React.FC = () => {
           }
           onSlashAction={(action) => {
             if (action === "compact") void store.compactActiveThread();
-            else if (action === "newThread" && activeEnvId) void store.createNewThread(activeEnvId);
+            else if (action === "newThread" && activeEnvId) void store.beginNewThread(activeEnvId);
             else if (action === "openDiff") store.setRightPanelTab("diff", true);
             else if (action === "openMcp") store.setRightPanelTab("mcp", true);
             else if (action === "openContext") store.setRightPanelTab("context", true);
@@ -758,7 +766,7 @@ export const App: React.FC = () => {
         onOpenChange={(v) => store.setCommandPaletteOpen(v)}
         profiles={envProfiles}
         threads={activeEnvState?.threads ?? []}
-        onNewThread={() => activeEnvId && void store.createNewThread(activeEnvId)}
+        onNewThread={() => activeEnvId && void store.beginNewThread(activeEnvId)}
         onSelectThread={(id) => activeEnvId && void store.selectThread(activeEnvId, id)}
         onSwitchEnv={(id) => void store.switchEnv(id)}
         onOpenRightTab={(tab) => store.setRightPanelTab(tab, true)}

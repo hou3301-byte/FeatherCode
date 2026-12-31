@@ -38,7 +38,7 @@ pub fn run() {
             let store = Arc::new(LocalStore::open(&db_path)?);
             let diagnostics = Arc::new(DiagnosticsStore::new());
             diagnostics.info("app", None, "FeatherCode 后端初始化完成（零遥测模式）");
-            let manager = Arc::new(EnvironmentManager::new(diagnostics.clone()));
+            let manager = Arc::new(EnvironmentManager::new(diagnostics.clone(), store.clone()));
             let terminals = Arc::new(TerminalManager::new());
             let companion = CompanionGateway::new(
                 store.clone(),
@@ -87,6 +87,7 @@ pub fn run() {
             commands::read_codex_config,
             commands::list_threads,
             commands::read_thread,
+            commands::move_thread_project,
             commands::start_thread,
             commands::resume_thread,
             commands::fork_thread,

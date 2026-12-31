@@ -175,6 +175,7 @@ interface AppStoreState {
   projectsByEnv: Record<string, WorkspaceProject[]>;
   hiddenProjectsByEnv: Record<string, string[]>;
   selectedProjectPathByEnv: Record<string, string | null>;
+  draftSettingsByEnv: Record<string, ThreadRuntimeSettings>;
   threadMetaByEnv: Record<string, Record<string, ThreadLocalMeta>>;
   threadSettingsByKey: Record<string, ThreadRuntimeSettings>;
   queuedMessagesByThread: Record<string, QueuedMessage[]>;
@@ -243,6 +244,8 @@ interface AppStoreState {
   refreshThreads: (envId: string, opts?: { searchTerm?: string; archived?: boolean }) => Promise<void>;
   selectThread: (envId: string, threadId: string) => Promise<void>;
   syncThreadState: (envId: string, threadId: string) => Promise<void>;
+  beginNewThread: (envId: string, cwd?: string | null) => void;
+  moveThreadProject: (envId: string, threadId: string, cwd: string) => Promise<void>;
   createNewThread: (envId: string, cwd?: string | null) => Promise<string | null>;
   renameThread: (envId: string, threadId: string, name: string) => Promise<void>;
   archiveThread: (envId: string, threadId: string, archived: boolean) => Promise<void>;
@@ -332,12 +335,29 @@ function buildSandboxPolicy(mode: SandboxModeOption, cwd: string | null) {
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => {
+  const listRequests = new Map<string, number>();
+  const projectChanged = (envId: string, threadId: string, cwd: string) => {
+    listRequests.set(envId, (listRequests.get(envId) ?? 0) + 1);
+    const cur = get().envStates[envId];
+    const thread = cur?.threads.find((t) => t.id === threadId);
+    if (!thread || thread.cwd === cwd) return;
+    set((s) => ({ envStates: { ...s.envStates, [envId]: {
+      ...cur, threads: cur.threads.map((t) => t.id === threadId ? { ...t, cwd } : t),
+    } } }));
+    if (cur.activeThreadId === threadId) void get().selectProject(envId, cwd);
+  };
   const flushEvents = () => {
     flushScheduled = false;
     if (eventBuffer.length === 0) return;
     const batch = eventBuffer;
     eventBuffer = [];
 
+    for (const ev of batch) {
+      if (ev.kind === "notification" && ev.method === "feathercode/threadProjectChanged" &&
+          typeof ev.params.cwd === "string" && typeof ev.params.threadId === "string") {
+        projectChanged(ev.envId, ev.params.threadId, ev.params.cwd);
+      }
+    }
     const prevState = get();
     let nextEnvStates = { ...prevState.envStates };
     let shouldOpenDiff = false;
@@ -458,6 +478,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     projectsByEnv: {},
     hiddenProjectsByEnv: loadHiddenProjectsByEnv(),
     selectedProjectPathByEnv: {},
+    draftSettingsByEnv: {},
     threadMetaByEnv: {},
     threadSettingsByKey: {},
     queuedMessagesByThread: {},
@@ -908,6 +929,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     refreshThreads: async (envId, opts) => {
       if (get().envStates[envId]?.connectionState !== "connected") return;
+      const request = (listRequests.get(envId) ?? 0) + 1;
+      listRequests.set(envId, request);
       const wantArchived = opts?.archived ?? get().showArchived;
       const isAgy = get().envProfiles.find((p) => p.id === envId)?.agentKind === "agy";
       const localArchivedSet = new Set(loadLocalArchivedByEnv()[envId] ?? []);
@@ -918,6 +941,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           archived: wantArchived,
           limit: 80,
         });
+        if (listRequests.get(envId) !== request) return;
         const rawList = (res.data ?? []) as ThreadSummary[];
         const sideThreadSet = new Set(get().sideChatThreadIdsByEnv[envId] ?? []);
         const list = wantArchived
@@ -940,6 +964,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           set((s) => ({ projectsByEnv: { ...s.projectsByEnv, [envId]: updatedProjects } }));
         }
 
+        if (listRequests.get(envId) !== request) return;
         set((s) => {
           const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
           // 保留内存中正在执行任务（inProgress）的会话活跃状态，避免被服务端静态快照覆盖回 idle
@@ -1005,9 +1030,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (!envState || envState.connectionState !== "connected") return;
 
       const summary = envState.threads.find((t) => t.id === threadId);
-      if (summary?.cwd) {
-        void get().refreshGitWorkspace(envId, summary.cwd);
-      }
+      if (summary?.cwd) void get().selectProject(envId, summary.cwd);
 
       // 若内存中还没有该会话的 turns，读取完整历史
       if (!envState.turnsByThread[threadId]) {
@@ -1039,7 +1062,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                       ...cur.agentModifiedPathsByThread,
                       [threadId]: Array.from(modPaths),
                     },
-                    threads: cur.threads.map((t) => (t.id === threadId ? { ...t, ...full } : t)),
+                    threads: cur.threads.map((t) => (t.id === threadId ? { ...t, ...full, cwd: t.cwd || full.cwd } : t)),
                   },
                 },
               };
@@ -1086,7 +1109,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                   ...cur.agentModifiedPathsByThread,
                   [threadId]: Array.from(modPaths),
                 },
-                threads: cur.threads.map((t) => (t.id === threadId ? { ...t, ...full } : t)),
+                threads: cur.threads.map((t) => (t.id === threadId ? { ...t, ...full, cwd: t.cwd || full.cwd } : t)),
               },
             },
           };
@@ -1096,6 +1119,25 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
+    // 点击新建只切到草稿。直到首条消息发出才创建引擎会话，目录可以随时重选。
+    beginNewThread: (envId, cwd) => {
+      const cur = get().envStates[envId];
+      if (cur?.connectionState !== "connected") {
+        get().showToast("error", "请先连接当前环境再新建会话");
+        return;
+      }
+      const path = cwd || cur.threads.find((t) => t.id === cur.activeThreadId)?.cwd ||
+        get().selectedProjectPathByEnv[envId] ||
+        get().envProfiles.find((p) => p.id === envId)?.defaultCwd || null;
+      if (path !== get().selectedProjectPathByEnv[envId]) void get().selectProject(envId, path);
+      set((s) => ({ envStates: { ...s.envStates, [envId]: { ...cur, activeThreadId: null } } }));
+    },
+
+    moveThreadProject: async (envId, threadId, cwd) => {
+      await codexService.moveThreadProject(envId, threadId, cwd);
+      projectChanged(envId, threadId, cwd);
+    },
+
     createNewThread: async (envId, cwd) => {
       const envState = get().envStates[envId];
       if (!envState || envState.connectionState !== "connected") {
@@ -1103,8 +1145,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return null;
       }
       const profile = get().envProfiles.find((p) => p.id === envId);
-      const effectiveCwd =
-        cwd ?? get().selectedProjectPathByEnv[envId] ?? profile?.defaultCwd ?? null;
+      const selected = get().selectedProjectPathByEnv[envId];
+      const effectiveCwd = cwd || envState.threads.find((t) => t.id === envState.activeThreadId)?.cwd ||
+        selected || profile?.defaultCwd || null;
       const settings = get().getThreadSettings(envId, null);
 
       try {
@@ -1118,22 +1161,37 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         });
         const thread = res.thread as ThreadSummary | undefined;
         if (!thread?.id) return null;
-
+        listRequests.set(envId, (listRequests.get(envId) ?? 0) + 1);
+        const focus = get().activeEnvId === envId &&
+          get().envStates[envId]?.activeThreadId === envState.activeThreadId &&
+          get().selectedProjectPathByEnv[envId] === selected;
         set((s) => {
           const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
-          const exists = cur.threads.some((t) => t.id === thread.id);
           return {
             envStates: {
               ...s.envStates,
               [envId]: {
                 ...cur,
-                activeThreadId: thread.id,
-                threads: exists ? cur.threads : [thread, ...cur.threads],
+                activeThreadId: focus ? thread.id : cur.activeThreadId,
+                threads: [thread, ...cur.threads.filter((t) => t.id !== thread.id)],
                 turnsByThread: { ...cur.turnsByThread, [thread.id]: [] },
               },
             },
           };
         });
+        if (settings.approvalPolicy !== "default" || settings.sandboxMode !== "default") {
+          get().updateThreadSettings(envId, thread.id, {
+            approvalPolicy: settings.approvalPolicy, sandboxMode: settings.sandboxMode,
+          });
+        }
+        set((s) => {
+          const drafts = { ...s.draftSettingsByEnv };
+          delete drafts[envId];
+          return { draftSettingsByEnv: drafts };
+        });
+        if (focus && thread.cwd && thread.cwd !== get().selectedProjectPathByEnv[envId]) {
+          void get().selectProject(envId, thread.cwd);
+        }
         return thread.id;
       } catch (e) {
         get().showToast("error", `新建会话失败：${e instanceof Error ? e.message : String(e)}`);
@@ -1275,7 +1333,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         sandboxMode: "default",
       };
       const envDefault = get().threadSettingsByKey[`${envId}:__default__`];
-      const saved = threadId ? get().threadSettingsByKey[`${envId}:${threadId}`] : envDefault;
+      const saved = threadId ? get().threadSettingsByKey[`${envId}:${threadId}`] : get().draftSettingsByEnv[envId];
       if (saved) {
         return {
           ...fallback,
@@ -1290,7 +1348,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         };
       }
       if (envDefault) {
-        return { ...fallback, ...envDefault };
+        return { ...fallback, ...envDefault, approvalPolicy: "default", sandboxMode: "default" };
       }
       return fallback;
     },
@@ -1299,9 +1357,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const key = `${envId}:${threadId ?? "__default__"}`;
       const current = get().getThreadSettings(envId, threadId);
       const nextThreadSetting: ThreadRuntimeSettings = { ...current, ...patch };
+      if (!threadId) {
+        set((s) => ({ draftSettingsByEnv: { ...s.draftSettingsByEnv, [envId]: nextThreadSetting } }));
+      }
       const nextMap: Record<string, ThreadRuntimeSettings> = {
         ...get().threadSettingsByKey,
-        [key]: nextThreadSetting,
+        [key]: threadId ? nextThreadSetting : {
+          ...nextThreadSetting, approvalPolicy: "default", sandboxMode: "default",
+        },
       };
       // 在具体会话中调整模型/思考强度/速度档位时，同步记为该环境的默认偏好（重启进首页或新会话时保持一致；
       // 权限与沙箱模式仍按原会话独立隔离，不自动扩大为全局默认）
@@ -1310,9 +1373,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         ("model" in patch || "effort" in patch || "serviceTier" in patch)
       ) {
         const defaultKey = `${envId}:__default__`;
-        const curDefault = get().getThreadSettings(envId, null);
+        const curDefault = nextMap[defaultKey] ?? get().getThreadSettings(envId, null);
         nextMap[defaultKey] = {
-          ...curDefault,
+          ...curDefault, approvalPolicy: "default", sandboxMode: "default",
           ...("model" in patch ? { model: patch.model ?? curDefault.model } : {}),
           ...("effort" in patch ? { effort: patch.effort ?? null } : {}),
           ...("serviceTier" in patch ? { serviceTier: patch.serviceTier ?? null } : {}),

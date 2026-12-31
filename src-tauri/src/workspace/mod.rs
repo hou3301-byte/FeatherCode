@@ -111,6 +111,7 @@ fn is_sensitive_preview_path(path: &str) -> bool {
     }
     let blocked_segments = [
         "/.codex/",
+        "/.gemini/",
         "/.ssh/",
         "/.aws/",
         "/.gnupg/",

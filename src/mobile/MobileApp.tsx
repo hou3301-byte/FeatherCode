@@ -185,6 +185,7 @@ export const MobileApp: React.FC = () => {
 
   // UI 抽屉/弹窗与输入状态
   const [projectPicker, setProjectPicker] = useState(false);
+  const [canMoveThreads, setCanMoveThreads] = useState(false);
   const [canSaveProjects, setCanSaveProjects] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Record<string, string>>({});
   const [choices, setChoices] = useState<Record<string, ModelChoice>>({});
@@ -360,6 +361,22 @@ export const MobileApp: React.FC = () => {
     }));
   }, []);
 
+  const projectChanged = useCallback((envId: string, threadId: string, cwd: string) => {
+    listRequests.current.set(envId, (listRequests.current.get(envId) ?? 0) + 1);
+    threadCacheRef.current.delete(`${envId}:${threadId}`);
+    setThreadsByEnv((prev) => ({
+      ...prev, [envId]: (prev[envId] ?? []).map((t) => t.id === threadId ? { ...t, cwd } : t),
+    }));
+    if (activeEnvIdRef.current === envId) {
+      setLoadingThreads(false);
+      if (activeThreadIdRef.current === threadId) {
+        setActiveThread((t) => t?.id === threadId ? { ...t, cwd } : t);
+        setSelectedPaths((prev) => ({ ...prev, [envId]: cwd }));
+        setGitSnapshot(null);
+      }
+    }
+  }, []);
+
   const openThread = useCallback(
     async (
       envId: string,
@@ -373,17 +390,20 @@ export const MobileApp: React.FC = () => {
     ) => {
       const seq = ++openThreadSeqRef.current;
       const cacheKey = `${envId}:${threadId}`;
-      const cached = threadCacheRef.current.get(cacheKey);
+      const previous = threadCacheRef.current.get(cacheKey);
       const isSwitching = activeThreadIdRef.current !== threadId;
-      const targetTail = opts?.tail ?? (cached ? cached.tailLimit : isSwitching ? 12 : threadTailLimit);
 
       const summary = (threadsByEnvRef.current[envId] ?? []).find((t) => t.id === threadId);
+      const cached = summary?.cwd && previous?.thread.cwd !== summary.cwd ? undefined : previous;
+      const targetTail = opts?.tail ?? (cached ? cached.tailLimit : isSwitching ? 12 : threadTailLimit);
       const summaryUpdatedAt = summary?.updatedAt ?? null;
       const summaryStatus =
         typeof summary?.status === "string" ? summary.status : summary?.status?.type;
       const isSummaryActive = summaryStatus === "active";
 
       setActiveThreadId(threadId);
+      const path = summary?.cwd || cached?.thread.cwd;
+      if (path) setSelectedPaths((prev) => ({ ...prev, [envId]: path }));
       if (isSwitching) {
         setStreamingDelta("");
       }
@@ -427,6 +447,8 @@ export const MobileApp: React.FC = () => {
           tail: targetTail,
           compact: true,
         });
+        if (openThreadSeqRef.current !== seq || activeEnvIdRef.current !== envId) return;
+        const latest = threadsByEnvRef.current[envId]?.find((t) => t.id === threadId);
         // 合并列表项中已有的 name / preview（部分引擎 readThread 详情体不含标题字段）
         const mergedThread: ThreadSummary | null = thread
           ? {
@@ -442,7 +464,7 @@ export const MobileApp: React.FC = () => {
                 : summary?.preview?.trim()
                   ? summary.preview
                   : thread.preview,
-              cwd: thread.cwd || summary?.cwd || "",
+              cwd: latest?.cwd || thread.cwd || summary?.cwd || "",
               updatedAt: thread.updatedAt || summary?.updatedAt || 0,
             }
           : null;
@@ -461,8 +483,8 @@ export const MobileApp: React.FC = () => {
             if (oldestKey) threadCacheRef.current.delete(oldestKey);
           }
         }
-        if (openThreadSeqRef.current !== seq || activeEnvIdRef.current !== envId) return;
         if (mergedThread) {
+          if (mergedThread.cwd) setSelectedPaths((prev) => ({ ...prev, [envId]: mergedThread.cwd }));
           recordThread(envId, mergedThread);
           if (!opts?.initialPage) trackRead(envId, mergedThread);
         }
@@ -495,6 +517,7 @@ export const MobileApp: React.FC = () => {
     setProfiles(data.profiles);
     setSnapshots(data.snapshots);
     setProjectsByEnv(data.projectsByEnv);
+    setCanMoveThreads(data.supportsThreadMove === true);
     setCanSaveProjects(data.supportsProjectManagement === true);
     setPendingApprovals(data.pendingApprovals);
 
@@ -547,6 +570,10 @@ export const MobileApp: React.FC = () => {
         }
 
         const tid = typeof ev.params?.threadId === "string" ? ev.params.threadId : null;
+        if (tid && ev.method === "feathercode/threadProjectChanged" && typeof ev.params.cwd === "string") {
+          projectChanged(ev.envId, tid, ev.params.cwd);
+          return;
+        }
         if (ev.method === "thread/started") {
           const thread = ev.params?.thread as ThreadSummary | undefined;
           if (thread?.id) recordThread(ev.envId, { ...thread, updatedAt: Date.now() });
@@ -627,7 +654,7 @@ export const MobileApp: React.FC = () => {
         }
       }
     },
-    [loadBootstrap, loadSideThread, openThread, loadThreads, recordThread, trackEvent]
+    [loadBootstrap, loadSideThread, openThread, loadThreads, recordThread, trackEvent, projectChanged]
   );
 
   const connectWs = useCallback(() => {
@@ -863,7 +890,7 @@ export const MobileApp: React.FC = () => {
   const activeThreadSummary = activeThreadId && activeEnvId
     ? (threadsByEnv[activeEnvId] ?? []).find((t) => t.id === activeThreadId) ?? null
     : null;
-  const projectPath = activeThread?.cwd || activeThreadSummary?.cwd ||
+  const projectPath = activeThreadSummary?.cwd || activeThread?.cwd ||
     (activeEnvId && (selectedPaths[activeEnvId] || projectsByEnv[activeEnvId]?.[0]?.path)) ||
     activeProfile?.defaultCwd || null;
   const selection = resolveModelChoice(activeSnap, activeThread ?? activeThreadSummary, choices[draftKey]);
@@ -948,7 +975,7 @@ export const MobileApp: React.FC = () => {
         (isAgy && (target !== activeThread?.turns?.at(-1) || streamingDelta))) return;
     try {
       const fork = await companionApi.forkThread(
-        activeEnvId, activeThreadId, activeThread?.cwd || activeProfile.defaultCwd,
+        activeEnvId, activeThreadId, projectPath,
         isAgy ? undefined : turnId
       );
       if (!fork?.id || fork.id === activeThreadId) throw new Error("未返回独立的新会话");
@@ -972,7 +999,7 @@ export const MobileApp: React.FC = () => {
       setToast(err instanceof Error ? err.message : "分支到新聊天失败");
     }
   }, [activeEnvId, activeThreadId, activeThread, activeProfile, isConnected, streamingDelta,
-    clearNativeSelection, openThread, recordThread]);
+    clearNativeSelection, openThread, recordThread, projectPath]);
 
   const handleSend = async () => {
     const trimmedDraft = draft.trim();
@@ -992,7 +1019,7 @@ export const MobileApp: React.FC = () => {
       }
       const threadId = activeThreadId ?? target?.id;
       if (!threadId) throw new Error("未找到当前会话");
-      const cwd = target?.cwd || projectPath;
+      const cwd = activeThreadId ? projectPath : target?.cwd || projectPath;
       await companionApi.sendTurn(envId, threadId, {
         text, cwd, activeTurnId,
         ...(activeTurnId ? {} : { model: modelId, effort }),
@@ -1687,7 +1714,7 @@ export const MobileApp: React.FC = () => {
                 className="inline-flex min-h-10 min-w-0 items-center gap-1 rounded-lg px-1.5 active:bg-surface-hover"
                 onClick={() => setProjectPicker(true)}
               >
-                {projectPath ? <ProjectLabel cwd={projectPath} /> : <><FolderPlus className="size-4" />选择项目</>}
+                {projectPath ? <ProjectLabel cwd={projectPath} showPath /> : <><FolderPlus className="size-4" />选择项目</>}
                 <ChevronDown className="size-3.5 shrink-0" />
               </button>
             )}
@@ -1764,6 +1791,10 @@ export const MobileApp: React.FC = () => {
             setToast(err instanceof Error ? err.message : "连接环境失败");
           }
         }}
+        onMoveThread={canMoveThreads && activeEnvId && isConnected ? async (tid, path) => {
+          await companionApi.moveThreadProject(activeEnvId, tid, path);
+          projectChanged(activeEnvId, tid, path);
+        } : undefined}
         onSelectThread={(tid) => {
           if (activeEnvId) void openThread(activeEnvId, tid);
         }}

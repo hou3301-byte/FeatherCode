@@ -1,4 +1,5 @@
 pub mod agy_adapter;
+mod artifacts;
 
 use crate::codex::agy_adapter::{
     extract_acp_plan_steps, extract_acp_text, is_acp_meta_tool, map_acp_sessions_to_threads,
@@ -12,7 +13,7 @@ use crate::protocol::{
 };
 use crate::security::{mask_email, validate_codex_binary_path, validate_safe_path};
 use crate::ssh::{probe_local_agent, probe_ssh_agent, run_profile_command, EnvironmentProbeResult};
-use crate::storage::{AgentKind, EnvKind, EnvProfile};
+use crate::storage::{AgentKind, EnvKind, EnvProfile, LocalStore};
 use crate::transport::StdioTransport;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,7 @@ pub struct EnvConnectionSnapshot {
 }
 
 struct EnvRuntime {
+    home: Option<String>,
     profile: EnvProfile,
     session: Arc<JsonRpcSession>,
     resolved_codex_path: String,
@@ -66,12 +68,14 @@ struct EnvRuntime {
     // AGY 内存历史缓存与运行中实时快照收集器：任务执行期间供多端只读查询，严禁发送 session/load 打断运行中任务
     agy_cached_turns: HashMap<String, Vec<Value>>,
     agy_live_collectors: HashMap<String, AcpReplayCollector>,
+    thread_locks: HashMap<String, Arc<Mutex<()>>>,
     agy_session_cwds: HashMap<String, String>,
     // 仅当用户在该会话显式同时选择「自动放行 (never) + 完全访问 (danger-full-access)」时为 true
     agy_auto_approve_sessions: HashMap<String, bool>,
 }
 
 pub struct EnvironmentManager {
+    store: Arc<LocalStore>,
     runtimes: RwLock<HashMap<String, Arc<Mutex<EnvRuntime>>>>,
     event_channel: RwLock<Option<Channel<AppEvent>>>,
     event_tx: broadcast::Sender<AppEvent>,
@@ -80,9 +84,10 @@ pub struct EnvironmentManager {
 }
 
 impl EnvironmentManager {
-    pub fn new(diagnostics: Arc<DiagnosticsStore>) -> Self {
+    pub fn new(diagnostics: Arc<DiagnosticsStore>, store: Arc<LocalStore>) -> Self {
         let (event_tx, _) = broadcast::channel(512);
         Self {
+            store,
             runtimes: RwLock::new(HashMap::new()),
             event_channel: RwLock::new(None),
             event_tx,
@@ -431,6 +436,7 @@ impl EnvironmentManager {
         };
 
         let runtime = Arc::new(Mutex::new(EnvRuntime {
+            home: probe.remote_home.clone(),
             profile: profile.clone(),
             session: session.clone(),
             resolved_codex_path: resolved_path.clone(),
@@ -445,6 +451,7 @@ impl EnvironmentManager {
             agy_replay_collectors: HashMap::new(),
             agy_cached_turns: HashMap::new(),
             agy_live_collectors: HashMap::new(),
+            thread_locks: HashMap::new(),
             agy_session_cwds: HashMap::new(),
             agy_auto_approve_sessions: HashMap::new(),
         }));
@@ -467,7 +474,7 @@ impl EnvironmentManager {
                 }
 
                 let method = notif.method;
-                let params = if method == "account/updated" {
+                let mut params = if method == "account/updated" {
                     sanitize_account_payload(notif.params)
                 } else {
                     notif.params
@@ -494,6 +501,11 @@ impl EnvironmentManager {
                     }
                 }
 
+                if method == "thread/started" {
+                    if let Some(thread) = params.get_mut("thread") {
+                        let _ = mgr_n.apply_project(&env_n, thread);
+                    }
+                }
                 if !is_known_notification(&method) {
                     mgr_n.diagnostics.info(
                         "protocol",
@@ -787,27 +799,109 @@ impl EnvironmentManager {
         env_id: &str,
         params: Value,
     ) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        let agy = self.get_agent_kind(env_id).await? == AgentKind::Agy;
+        let mut result = if agy {
             let res = self.rpc_call(env_id, "session/list", Some(json!({})), 20).await?;
-            let mut mapped = map_acp_sessions_to_threads(&res);
-            // 缓存各会话 cwd，并同步标记正在运行中的会话为 active
-            if let Some(arr) = mapped.get_mut("data").and_then(|d| d.as_array_mut()) {
-                let rt = self.get_runtime(env_id).await?;
-                let mut guard = rt.lock().await;
-                for item in arr.iter_mut() {
-                    if let Some(id) = item.get("id").and_then(|v| v.as_str()).map(str::to_string) {
-                        if let Some(cwd) = item.get("cwd").and_then(|v| v.as_str()) {
-                            guard.agy_session_cwds.insert(id.clone(), cwd.to_string());
-                        }
-                        if guard.agy_active_turns.contains_key(&id) {
-                            item["status"] = json!({ "type": "active" });
-                        }
+            map_acp_sessions_to_threads(&res)
+        } else {
+            self.rpc_call(env_id, "thread/list", Some(params), 20).await?
+        };
+        let rt = self.get_runtime(env_id).await?;
+        let mut guard = rt.lock().await;
+        let projects = self.store.thread_projects(env_id)?;
+        if let Some(arr) = result.get_mut("data").and_then(Value::as_array_mut) {
+            for item in arr {
+                let Some(id) = item["id"].as_str().map(str::to_owned) else { continue };
+                if let Some(path) = projects.get(&id) {
+                    item["cwd"] = json!(path);
+                }
+                if agy {
+                    if let Some(cwd) = item["cwd"].as_str().filter(|p| !p.is_empty()) {
+                        guard.agy_session_cwds.insert(id.clone(), cwd.to_owned());
+                    }
+                    if guard.agy_active_turns.contains_key(&id) {
+                        item["status"] = json!({ "type": "active" });
                     }
                 }
             }
-            return Ok(mapped);
         }
-        self.rpc_call(env_id, "thread/list", Some(params), 20).await
+        Ok(result)
+    }
+
+    fn apply_project(&self, env: &str, thread: &mut Value) -> Result<(), String> {
+        if let Some(id) = thread["id"].as_str() {
+            if let Some(path) = self.store.thread_project(env, id)? {
+                thread["cwd"] = json!(path);
+            }
+        }
+        Ok(())
+    }
+
+    // 同一会话的加载、移动和发起任务互斥，其他会话仍可并行。
+    async fn lock_thread(&self, env: &str, id: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let rt = self.get_runtime(env).await?;
+        let lock = rt.lock().await.thread_locks.entry(id.to_owned()).or_default().clone();
+        Ok(lock.lock_owned().await)
+    }
+
+    pub async fn resume_thread(&self, env: &str, id: &str, params: Value) -> Result<Value, String> {
+        let _lock = self.lock_thread(env, id).await?;
+        self.check_project(env, id, &params)?;
+        self.rpc_call(env, "thread/resume", Some(params), 25).await
+    }
+
+    fn check_project(&self, env: &str, id: &str, params: &Value) -> Result<(), String> {
+        if let Some(path) = self.store.thread_project(env, id)? {
+            if params.get("cwd").and_then(Value::as_str) != Some(path.as_str()) {
+                return Err("会话所属项目已改变，请刷新后确认目录再发送".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn move_thread_project(&self, env: &str, id: &str, cwd: &str) -> Result<(), String> {
+        let path = validate_safe_path(cwd).map_err(|e| e.to_string())?;
+        if id.trim().is_empty() || !path.starts_with('/') || path.split('/').any(|s| s == "..")
+            || !self.store.list_projects(env)?.iter().any(|p| p.path == path)
+        {
+            return Err("请选择当前环境中已保存的项目".into());
+        }
+        let _lock = self.lock_thread(env, id).await?;
+        let rt = self.get_runtime(env).await?;
+        let profile = rt.lock().await.profile.clone();
+        let (code, _, _) = run_profile_command(&profile, "pwd", &[], Some(&path)).await?;
+        if code != 0 {
+            return Err("目标目录不可访问".into());
+        }
+        if profile.agent_kind == AgentKind::Agy {
+            {
+                let guard = rt.lock().await;
+                if guard.agy_active_turns.contains_key(id) {
+                    return Err("请等待当前任务结束再移动会话".into());
+                }
+                if !guard.agy_session_cwds.contains_key(id) && self.store.thread_project(env, id)?.is_none() {
+                    return Err("未找到会话，请刷新列表后重试".into());
+                }
+            }
+            // ACP prompt 不携带 cwd，移动时须先在目标目录加载同一会话。
+            self.read_thread_locked(env, id, true, Some(path.clone())).await?;
+        } else {
+            let result = self.read_thread_locked(env, id, false, None).await?;
+            let thread = &result["thread"];
+            if thread["id"] != id || thread["status"]["type"] == "active" || thread["status"] == "active" {
+                return Err("会话不可用或正在执行，请稍后重试".into());
+            }
+        }
+        self.store.set_thread_project(env, id, &path)?;
+        if profile.agent_kind == AgentKind::Agy {
+            rt.lock().await.agy_session_cwds.insert(id.to_owned(), path.clone());
+        }
+        self.emit(AppEvent::Notification {
+            env_id: env.to_owned(),
+            method: "feathercode/threadProjectChanged".into(),
+            params: json!({"threadId": id, "cwd": path}),
+        }).await;
+        Ok(())
     }
 
     pub async fn read_thread_unified(
@@ -816,14 +910,23 @@ impl EnvironmentManager {
         thread_id: &str,
         include_turns: bool,
     ) -> Result<Value, String> {
+        let _lock = self.lock_thread(env_id, thread_id).await?;
+        self.read_thread_locked(env_id, thread_id, include_turns, None).await
+    }
+
+    async fn read_thread_locked(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+        include_turns: bool,
+        target: Option<String>,
+    ) -> Result<Value, String> {
         if self.get_agent_kind(env_id).await? == AgentKind::Agy {
             let rt = self.get_runtime(env_id).await?;
             let (session, cwd, active_snapshot) = {
                 let mut guard = rt.lock().await;
-                let cwd = guard
-                    .agy_session_cwds
-                    .get(thread_id)
-                    .cloned()
+                let cwd = target.or(self.store.thread_project(env_id, thread_id)?)
+                    .or_else(|| guard.agy_session_cwds.get(thread_id).cloned())
                     .or_else(|| guard.profile.default_cwd.clone())
                     .unwrap_or_else(|| "/".to_string());
 
@@ -908,7 +1011,7 @@ impl EnvironmentManager {
             }));
         }
 
-        self.rpc_call(
+        let mut result = self.rpc_call(
             env_id,
             "thread/read",
             Some(json!({
@@ -917,7 +1020,9 @@ impl EnvironmentManager {
             })),
             25,
         )
-        .await
+        .await?;
+        self.apply_project(env_id, &mut result["thread"])?;
+        Ok(result)
     }
 
     /// 桌面和伴侣共用。Codex 可从已完成的指定轮次分支，AGY 只支持当前完整会话。
@@ -930,6 +1035,13 @@ impl EnvironmentManager {
     ) -> Result<Value, String> {
         if thread_id.trim().is_empty() || last_turn_id.is_some_and(|id| id.trim().is_empty()) {
             return Err("分支缺少有效的会话或轮次 ID".into());
+        }
+        let _lock = self.lock_thread(env_id, thread_id).await?;
+        if let Some(cwd) = self.store.thread_project(env_id, thread_id)? {
+            if params.get("cwd").and_then(Value::as_str).is_some_and(|v| v != cwd) {
+                return Err("会话项目已更改，请刷新后再分支".into());
+            }
+            params.insert("cwd".into(), json!(cwd));
         }
         if self.get_agent_kind(env_id).await? == AgentKind::Agy {
             if last_turn_id.is_some() {
@@ -961,6 +1073,7 @@ impl EnvironmentManager {
             let id = res.get("sessionId").and_then(Value::as_str)
                 .filter(|id| !id.is_empty() && *id != thread_id)
                 .ok_or("AGY 未返回独立的分支会话 ID")?;
+            self.store.set_thread_project(env_id, id, &cwd)?;
             rt.lock().await.agy_session_cwds.insert(id.to_owned(), cwd.clone());
             // 通过正常的 session/load 读取新会话，避免把原会话缓存当作分支历史。
             let now = chrono::Utc::now().timestamp();
@@ -1031,6 +1144,7 @@ impl EnvironmentManager {
                     .await;
             }
 
+            self.store.set_thread_project(env_id, &session_id, &effective_cwd)?;
             {
                 let mut guard = rt.lock().await;
                 guard
@@ -1070,6 +1184,8 @@ impl EnvironmentManager {
         model: Option<String>,
         codex_params: Value,
     ) -> Result<Value, String> {
+        let _lock = self.lock_thread(env_id, thread_id).await?;
+        self.check_project(env_id, thread_id, &codex_params)?;
         if self.get_agent_kind(env_id).await? == AgentKind::Agy {
             let rt = self.get_runtime(env_id).await?;
             let turn_id = format!("agy-turn-{}", Uuid::new_v4());
@@ -1647,6 +1763,34 @@ fn verify_fork_boundary(result: &Value, expected: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_binding_survives_refresh_reopen_and_is_scoped_to_environment() {
+        let file = std::env::temp_dir().join(format!("projects-{}.db", Uuid::new_v4()));
+        {
+            let store = LocalStore::open(&file).unwrap();
+            store.set_thread_project("ssh", "a", "/old").unwrap();
+            store.set_thread_project("ssh", "a", "/linux/project").unwrap();
+            store.set_thread_project("local", "a", "/mac/project").unwrap();
+        }
+        {
+            let store = Arc::new(LocalStore::open(&file).unwrap());
+            let manager = EnvironmentManager::new(Arc::new(DiagnosticsStore::new()), store.clone());
+            let mut thread = json!({"id":"a","cwd":"/old","turns":[{"id":"one"}]});
+            manager.apply_project("ssh", &mut thread).unwrap();
+            assert_eq!(thread["cwd"], "/linux/project");
+            assert!(manager.check_project("ssh", "a", &json!({"cwd": "/old"})).is_err());
+            manager.check_project("ssh", "a", &thread).unwrap();
+            assert_eq!(thread["turns"][0]["id"], "one");
+            assert_eq!(store.thread_projects("ssh").unwrap()["a"], "/linux/project");
+            manager.apply_project("local", &mut thread).unwrap();
+            assert_eq!(thread["cwd"], "/mac/project");
+            store.delete_env_profile("ssh").unwrap();
+            assert!(store.thread_project("ssh","a").unwrap().is_none());
+            assert!(store.thread_project("local","a").unwrap().is_some());
+        }
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn fork_requires_the_selected_turn_at_the_end() {

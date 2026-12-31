@@ -66,6 +66,9 @@ export const codexService = {
   readThread: (envId: string, threadId: string, includeTurns = true) =>
     invoke<{ thread?: unknown }>("read_thread", { envId, threadId, includeTurns }),
 
+  moveThreadProject: (envId: string, threadId: string, cwd: string) =>
+    invoke<void>("move_thread_project", { envId, threadId, cwd }),
+
   startThread: (input: {
     envId: string;
     cwd?: string | null;

@@ -11,11 +11,11 @@ export function NewChatGreeting() {
   );
 }
 
-export function ProjectLabel({ cwd }: { cwd: string }) {
+export function ProjectLabel({ cwd, showPath = false }: { cwd: string; showPath?: boolean }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] text-muted" title={cwd}>
       <Folder className="size-4 shrink-0" />
-      <span className="truncate">{cwd.split("/").filter(Boolean).at(-1) || cwd}</span>
+      <span className="truncate">{showPath ? cwd : cwd.split("/").filter(Boolean).at(-1) || cwd}</span>
     </span>
   );
 }

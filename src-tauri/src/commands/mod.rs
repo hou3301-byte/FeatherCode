@@ -7,7 +7,7 @@ use crate::security::{validate_codex_binary_path, validate_safe_path, validate_s
 use crate::ssh::{list_ssh_config_hosts, EnvironmentProbeResult, SshHostEntry};
 use crate::storage::{AgentKind, EnvKind, EnvProfile, LocalStore, ThreadLocalMeta, WorkspaceProject};
 use crate::terminal::TerminalManager;
-use crate::workspace::{ensure_safe_preview_path, ensure_within_workspace};
+use crate::workspace::ensure_within_workspace;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::Utc;
 use serde::Deserialize;
@@ -333,6 +333,16 @@ pub struct ResumeThreadInput {
 }
 
 #[tauri::command]
+pub async fn move_thread_project(
+    state: State<'_, AppState>,
+    env_id: String,
+    thread_id: String,
+    cwd: String,
+) -> Result<(), String> {
+    state.manager.move_thread_project(&env_id, &thread_id, &cwd).await
+}
+
+#[tauri::command]
 pub async fn resume_thread(
     state: State<'_, AppState>,
     input: ResumeThreadInput,
@@ -357,7 +367,7 @@ pub async fn resume_thread(
     }
     state
         .manager
-        .rpc_call(&input.env_id, "thread/resume", Some(Value::Object(params)), 25)
+        .resume_thread(&input.env_id, &input.thread_id, Value::Object(params))
         .await
 }
 
@@ -645,12 +655,14 @@ pub async fn read_workspace_preview_inner(
     workspace_root: &str,
     target_path: &str,
 ) -> Result<Value, String> {
-    let checked = ensure_safe_preview_path(workspace_root, target_path)?;
+    let (checked, artifact) = manager.preview_target(env_id, workspace_root, target_path).await?;
 
     // 若目标路径指向目录（如交付报告目录链接），自动返回目录文件清单供直接浏览与点开
-    let looks_like_dir = target_path.trim().ends_with('/')
-        || std::path::Path::new(&checked).is_dir();
-    let bytes_res = if looks_like_dir {
+    let looks_like_dir = artifact.is_none() && (target_path.trim().ends_with('/') ||
+        std::path::Path::new(&checked).is_dir());
+    let bytes_res = if let Some(bytes) = artifact {
+        Ok(bytes)
+    } else if looks_like_dir {
         Err("EISDIR".to_string())
     } else {
         manager.read_file_bytes(env_id, &checked).await
@@ -782,7 +794,7 @@ pub async fn open_file_in_system(
     workspace_root: String,
     target_path: String,
 ) -> Result<String, String> {
-    let checked = ensure_safe_preview_path(&workspace_root, &target_path)?;
+    let (checked, artifact) = state.manager.preview_target(&env_id, &workspace_root, &target_path).await?;
     let profile = state
         .store
         .get_env_profile(&env_id)?
@@ -808,11 +820,14 @@ pub async fn open_file_in_system(
     }
 
     // 2. 纯远程虚拟机文件：安全拉取至本机临时预览缓存后唤起 macOS 原生应用打开
-    let final_path = if let Some(p) = local_open_path {
+    let final_path = if let Some(p) = local_open_path.filter(|_| artifact.is_none()) {
         p
     } else {
-        let bytes = state.manager.read_file_bytes(&env_id, &checked).await?;
-        let preview_dir = std::env::temp_dir().join("feathercode-preview");
+        let bytes = match artifact {
+            Some(bytes) => bytes,
+            None => state.manager.read_file_bytes(&env_id, &checked).await?,
+        };
+        let preview_dir = std::env::temp_dir().join("feathercode-preview").join(Uuid::new_v4().to_string());
         tokio::fs::create_dir_all(&preview_dir)
             .await
             .map_err(|e| format!("创建本地预览缓存目录失败：{}", e))?;

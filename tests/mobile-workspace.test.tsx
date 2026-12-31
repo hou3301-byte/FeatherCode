@@ -38,7 +38,7 @@ beforeEach(() => {
   vi.spyOn(companionApi, "bootstrap").mockResolvedValue({
     profiles: [{ id: "local", agentKind: "codex", name: "Mac" }],
     snapshots: { local: { state: "connected", models, capabilities: {} } },
-    projectsByEnv: { local: projects }, pendingApprovals: [], supportsProjectManagement: true,
+    projectsByEnv: { local: projects }, pendingApprovals: [], supportsProjectManagement: true, supportsThreadMove: true,
   } as unknown as MobileBootstrapResponse);
   vi.spyOn(companionApi, "listThreads").mockResolvedValue([previous]);
   vi.spyOn(companionApi, "startThread").mockResolvedValue(thread);
@@ -83,6 +83,50 @@ describe("手机新会话与项目管理", () => {
     expect(newRow.compareDocumentPosition(screen.getByText("旧会话")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("demo").compareDocumentPosition(screen.getByText("other")) &
       Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("移动后旧详情和时间戳相同的缓存不会把项目改回去", async () => {
+    const read = vi.mocked(companionApi.readThread).mockResolvedValue({
+      thread: { ...previous, turns: [{ id: "done", status: "completed", items: [
+        { id: "msg", type: "agentMessage", text: "历史内容" },
+      ] }] }, pagination: null,
+    });
+    await openApp();
+    fireEvent.click(button("打开项目与会话菜单"));
+    fireEvent.click(await screen.findByText("旧会话"));
+    await screen.findByText("历史内容");
+    vi.mocked(companionApi.listThreads).mockResolvedValue([{ ...previous, cwd: thread.cwd }]);
+    await act(async () => emit({
+      kind: "notification", envId: "local", method: "feathercode/threadProjectChanged",
+      params: { threadId: previous.id, cwd: thread.cwd },
+    }));
+    fireEvent.click(button("打开项目与会话菜单"));
+    fireEvent.click(await screen.findByText("旧会话", { selector: "span.min-w-0" }));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    fireEvent.change(screen.getByRole("textbox"), {target:{value:"继续"}});
+    fireEvent.click(button("发送"));
+    await waitFor(() => expect(companionApi.sendTurn).toHaveBeenCalledWith("local", previous.id,
+      expect.objectContaining({ cwd: thread.cwd })));
+  });
+
+  it("通过手机侧栏选择目标项目并确认，沿用原会话 ID", async () => {
+    const move = vi.spyOn(companionApi, "moveThreadProject").mockResolvedValue(undefined);
+    const proto = HTMLDialogElement.prototype;
+    const previousShow = Object.getOwnPropertyDescriptor(proto, "showModal");
+    Object.defineProperty(proto, "showModal", { configurable: true, value(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    } });
+    await openApp();
+    fireEvent.click(button("打开项目与会话菜单"));
+    fireEvent.click(await screen.findByRole("button", { name: "移动会话「旧会话」" }));
+    expect(button("确认移动")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("目标项目"), {target:{value:thread.cwd}});
+    expect(move).not.toHaveBeenCalled();
+    fireEvent.click(button("确认移动"));
+    await waitFor(() => expect(move).toHaveBeenCalledWith("local", previous.id, thread.cwd));
+    expect(companionApi.startThread).not.toHaveBeenCalled();
+    if (previousShow) Object.defineProperty(proto, "showModal", previousShow);
+    else Reflect.deleteProperty(proto, "showModal");
   });
 
   it("只显示可用模型，不发送不支持的思考深度", async () => {

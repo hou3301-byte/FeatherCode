@@ -1,4 +1,5 @@
 import { activityTime } from "./threadList";
+import { MoveThreadButton } from "@/features/sessions/MoveThreadButton";
 import { AgentIcon } from "@/components/AgentIcon";
 import React, { useMemo, useState } from "react";
 import {
@@ -38,6 +39,7 @@ interface MobileDrawerProps {
   onToggleTheme: () => void;
   onSelectEnv: (envId: string) => void;
   onConnectEnv: (envId: string) => void;
+  onMoveThread?: (threadId: string, cwd: string) => Promise<void>;
   onSelectThread: (threadId: string) => void;
   onChooseProject: () => void;
   onNewThread: (cwd?: string | null) => void;
@@ -67,6 +69,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   onToggleTheme,
   onSelectEnv,
   onConnectEnv,
+  onMoveThread,
   onSelectThread,
   onChooseProject,
   onNewThread,
@@ -295,6 +298,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
             <div className="space-y-1.5">
               {grouped.map((g) => {
                 const collapsed = !!collapsedGroups[g.path];
+                const duplicate = grouped.some((other) => other.path !== g.path && other.label === g.label);
                 return (
                   <div key={g.path}>
                     <div className="flex items-center justify-between rounded-lg px-2 py-1.5 text-[13px] hover:bg-surface-hover/70">
@@ -311,7 +315,10 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle" />
                         )}
                         <Folder className="h-3.5 w-3.5 shrink-0 text-subtle" />
-                        <span className="truncate text-foreground">{g.label}</span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-foreground">{g.label}</span>
+                          {duplicate && <span className="block truncate text-[11px] font-normal text-subtle">{g.path}</span>}
+                        </span>
                         <span className="text-[11px] text-subtle">{g.items.length}</span>
                       </button>
                       {g.path !== "__other__" && isConnected && (
@@ -337,27 +344,31 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                             (typeof t.status === "object" && t.status?.type === "active") ||
                             t.status === "active";
                           return (
-                            <button
-                              key={t.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectThread(t.id);
-                                onClose();
-                              }}
-                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors ${
-                                active
-                                  ? "bg-surface-hover font-medium text-foreground"
-                                  : "text-muted hover:bg-surface-hover/70 hover:text-foreground"
-                              }`}
-                            >
-                              {t.forkedFromId && <GitFork className="size-4 shrink-0 text-subtle" aria-label="会话分支" />}
-                              <span className="min-w-0 flex-1 truncate">
-                                {deriveThreadTitle(t.name, t.preview)}
-                              </span>
-                              {running && (
-                                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" />
+                            <div key={t.id} className="flex items-center">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectThread(t.id);
+                                  onClose();
+                                }}
+                                className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors ${
+                                  active
+                                    ? "bg-surface-hover font-medium text-foreground"
+                                    : "text-muted hover:bg-surface-hover/70 hover:text-foreground"
+                                }`}
+                              >
+                                {t.forkedFromId && <GitFork className="size-4 shrink-0 text-subtle" aria-label="会话分支" />}
+                                <span className="min-w-0 flex-1 truncate">
+                                  {deriveThreadTitle(t.name, t.preview)}
+                                </span>
+                                {running && (
+                                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" />
+                                )}
+                              </button>
+                              {activeEnvId && !running && onMoveThread && (
+                                <MoveThreadButton mobile thread={t} projects={projectsByEnv[activeEnvId] ?? []} onMove={onMoveThread} />
                               )}
-                            </button>
+                            </div>
                           );
                         })}
                       </div>

@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
+  ChevronDown,
   CornerDownLeft,
   FileText,
   Image as ImageIcon,
@@ -42,6 +43,8 @@ interface ChatComposerProps {
   draft: string;
   draftKey?: string;
   centered?: boolean;
+  projectPaths?: string[];
+  onChooseProject?: (path: string) => void;
   contentWidth?: ContentWidthMode;
   models: CodexModel[];
   settings: ThreadRuntimeSettings;
@@ -71,6 +74,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   draft,
   draftKey = "default",
   centered = false,
+  projectPaths = [],
+  onChooseProject,
   contentWidth = "comfortable",
   models,
   settings,
@@ -622,7 +627,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       </div>
       {centered && (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-2">
-          {cwd && <ProjectLabel cwd={cwd} />}
+          {onChooseProject ? (
+            <label className="relative inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-muted hover:bg-surface-hover focus-within:ring-1 focus-within:ring-accent">
+              {cwd ? <ProjectLabel cwd={cwd} showPath /> : <span className="text-[13px]">选择项目</span>}
+              <ChevronDown className="size-3.5 shrink-0" />
+              <select aria-label="选择工作目录" title={cwd || "选择项目"} value={cwd || ""}
+                className="absolute inset-0 w-full cursor-pointer opacity-0"
+                onChange={(e) => onChooseProject(e.target.value)}>
+                {!cwd && <option value="" disabled>选择项目</option>}
+                {[...new Set([...(cwd ? [cwd] : []), ...projectPaths])].map((path) =>
+                  <option key={path} value={path}>{path}</option>)}
+              </select>
+            </label>
+          ) : cwd && <ProjectLabel cwd={cwd} />}
           <div className="ml-auto min-w-0">{configBar}</div>
         </div>
       )}

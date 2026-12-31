@@ -29,6 +29,7 @@ export interface MobileBootstrapResponse {
   projectsByEnv: Record<string, WorkspaceProject[]>;
   pendingApprovals: PendingServerRequest[];
   supportsProjectManagement?: boolean;
+  supportsThreadMove?: boolean;
 }
 
 export interface MobileFilePreviewData {
@@ -566,6 +567,12 @@ export class CompanionApiClient {
       thread: res.thread ?? null,
       pagination: res.mobilePagination ?? null,
     };
+  }
+
+  async moveThreadProject(envId: string, threadId: string, cwd: string): Promise<void> {
+    await this.request(`/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/project`, {
+      method: "POST", bodyObj: { cwd },
+    });
   }
 
   async saveProject(envId: string, path: string, newDirectory?: string): Promise<WorkspaceProject> {
