@@ -1,24 +1,37 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Columns2,
   Eye,
   FileDiff,
   RefreshCw,
+  RotateCcw,
   Rows3,
   ShieldCheck,
 } from "lucide-react";
 import {
   buildSideBySideRows,
   classifyChangesByOrigin,
+  formatDisplayDiffPath,
+  normalizeDiffMatchKey,
   parseUnifiedDiff,
   type DiffChangeOrigin,
   type ParsedDiffFile,
 } from "./diffParser";
 
 interface DiffPanelProps {
+  /** 本轮（或用户指定审查轮次）的 Unified Diff */
   turnDiffText: string;
+  /** 本会话全部轮次产生的 Agent Diff（用于准确归入「Agent 本会话修改」，不再把历史轮次误标为「本轮修改」） */
+  sessionDiffText?: string;
   sessionModifiedPaths: string[];
   workspaceGitDiffText: string;
+  cwd?: string | null;
+  threadId?: string | null;
+  /** 外部点击某个修改文件时，请求自动高亮定位到该文件的 Diff */
+  preferredFilePath?: string | null;
+  /** 正在查看指定历史轮次时显示提示并提供一键返回 */
+  scopedTurnLabel?: string | null;
+  onClearScopedTurn?: () => void;
   onRefreshGit: () => void;
   onOpenOriginalFile: (relPath: string) => void;
 }
@@ -31,7 +44,7 @@ const ORIGIN_META: Record<DiffChangeOrigin, { label: string; desc: string; badge
   },
   agentSession: {
     label: "Agent 本会话修改",
-    desc: "当前会话早期轮次产生、仍保留在工作区的变更",
+    desc: "当前会话早期轮次产生的变更",
     badge: "bg-surface-elevated text-foreground",
   },
   workspaceOriginal: {
@@ -50,8 +63,14 @@ const STATUS_BADGE: Record<ParsedDiffFile["status"], { text: string; cls: string
 
 export const DiffPanel: React.FC<DiffPanelProps> = ({
   turnDiffText,
+  sessionDiffText = "",
   sessionModifiedPaths,
   workspaceGitDiffText,
+  cwd = null,
+  threadId = null,
+  preferredFilePath = null,
+  scopedTurnLabel = null,
+  onClearScopedTurn,
   onRefreshGit,
   onOpenOriginalFile,
 }) => {
@@ -62,6 +81,7 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
 
   const grouped = useMemo(() => {
     const turnDiffFiles = parseUnifiedDiff(turnDiffText, "agentTurn", ignoreWhitespace);
+    const sessionDiffFiles = parseUnifiedDiff(sessionDiffText, "agentSession", ignoreWhitespace);
     const workspaceGitDiffFiles = parseUnifiedDiff(
       workspaceGitDiffText,
       "workspaceOriginal",
@@ -69,10 +89,21 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
     );
     return classifyChangesByOrigin({
       turnDiffFiles,
+      sessionDiffFiles,
       sessionFilePaths: new Set(sessionModifiedPaths),
       workspaceGitDiffFiles,
+      cwd,
+      threadId,
     });
-  }, [turnDiffText, sessionModifiedPaths, workspaceGitDiffText, ignoreWhitespace]);
+  }, [
+    turnDiffText,
+    sessionDiffText,
+    sessionModifiedPaths,
+    workspaceGitDiffText,
+    ignoreWhitespace,
+    cwd,
+    threadId,
+  ]);
 
   const allFiles = useMemo(
     () => [
@@ -82,6 +113,18 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
     ],
     [grouped]
   );
+
+  // 响应外部点击某个修改文件：按归一化相对路径自动定位到目标 Diff
+  useEffect(() => {
+    if (!preferredFilePath) return;
+    const targetKey = normalizeDiffMatchKey(preferredFilePath, cwd);
+    const matched = allFiles.find(
+      (f) => f.path === preferredFilePath || normalizeDiffMatchKey(f.path, cwd) === targetKey
+    );
+    if (matched) {
+      setSelectedPath(matched.path);
+    }
+  }, [preferredFilePath, allFiles, cwd]);
 
   const activeFile =
     allFiles.find((f) => f.path === selectedPath) ?? allFiles[0] ?? null;
@@ -155,15 +198,30 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
         </div>
       </div>
 
+      {/* 指定历史轮次审查提示条 */}
+      {scopedTurnLabel && onClearScopedTurn && (
+        <div className="flex items-center justify-between gap-2 border-b border-border/80 bg-accent-subtle/60 px-3 py-1.5 text-[11.5px]">
+          <span className="truncate font-medium text-foreground">{scopedTurnLabel}</span>
+          <button
+            type="button"
+            onClick={onClearScopedTurn}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-surface/80"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>返回本会话</span>
+          </button>
+        </div>
+      )}
+
       {allFiles.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-subtle">
           <FileDiff className="h-6 w-6 opacity-50" />
-          <div>当前任务与 Git 工作区暂无文件变更</div>
+          <div>当前会话与 Git 工作区暂无文件变更</div>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           {/* 变更文件归属分组列表 */}
-          <div className="max-h-48 shrink-0 overflow-y-auto border-b border-border px-2 py-2">
+          <div className="max-h-52 shrink-0 overflow-y-auto border-b border-border px-2 py-2">
             {(
               [
                 ["agentTurn", grouped.agentTurnFiles],
@@ -173,6 +231,8 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
             ).map(([origin, files]) => {
               if (files.length === 0) return null;
               const meta = ORIGIN_META[origin];
+              const label =
+                origin === "agentTurn" && scopedTurnLabel ? "所选轮次修改" : meta.label;
               return (
                 <div key={origin} className="mb-2 last:mb-0">
                   <div
@@ -180,19 +240,21 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
                     title={meta.desc}
                   >
                     <span className={`rounded px-1.5 py-0.5 font-medium ${meta.badge}`}>
-                      {meta.label} ({files.length})
+                      {label} ({files.length})
                     </span>
                   </div>
                   <div className="space-y-0.5">
                     {files.map((f) => {
                       const active = activeFile?.path === f.path;
                       const st = STATUS_BADGE[f.status];
+                      const displayPath = formatDisplayDiffPath(f.path, cwd);
                       return (
                         <button
                           key={`${origin}-${f.path}`}
                           type="button"
                           onClick={() => setSelectedPath(f.path)}
-                          className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs transition-colors ${
+                          title={f.path}
+                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors ${
                             active
                               ? "bg-surface-elevated font-medium text-foreground"
                               : "text-muted hover:bg-surface-hover hover:text-foreground"
@@ -202,11 +264,11 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
                             {st.text}
                           </span>
                           <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
-                            {f.path}
+                            {displayPath}
                           </span>
-                          <span className="shrink-0 font-mono text-[11px]">
-                            <span className="text-success">+{f.additions}</span>{" "}
-                            <span className="text-danger">-{f.deletions}</span>
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                            {f.additions > 0 && <span className="text-success">+{f.additions}</span>}{" "}
+                            {f.deletions > 0 && <span className="text-danger">-{f.deletions}</span>}
                           </span>
                         </button>
                       );
@@ -221,8 +283,11 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
           {activeFile && (
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-elevated/60 px-3 py-1.5 text-xs">
-                <div className="min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground">
-                  {activeFile.path}
+                <div
+                  className="min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground"
+                  title={activeFile.path}
+                >
+                  {formatDisplayDiffPath(activeFile.path, cwd)}
                 </div>
                 <button
                   type="button"

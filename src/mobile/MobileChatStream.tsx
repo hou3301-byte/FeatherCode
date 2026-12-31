@@ -7,6 +7,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  FileCode2,
   FileDiff,
   Loader2,
   MessageSquarePlus,
@@ -15,6 +16,11 @@ import {
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { extractTurnPromptAnchors, PromptJumpRail } from "@/components/PromptJumpRail";
+import {
+  summarizeTurnFileChanges,
+  summarizeTurnsFileChanges,
+  type TurnFileSummary,
+} from "@/features/diff/fileChangesSummary";
 import { TurnExecutionPanel } from "@/features/tools/TurnExecutionPanel";
 import { buildTurnRenderBlocks } from "@/features/tools/toolAggregator";
 import type { AgentKind, ThreadItem, TurnRecord } from "@/types/codex";
@@ -24,6 +30,7 @@ interface MobileChatStreamProps {
   streamingDelta: string;
   agentKind: AgentKind;
   threadId: string | null;
+  cwd?: string | null;
   loadingThread?: boolean;
   loadingMoreTurns?: boolean;
   hasMoreTurns?: boolean;
@@ -36,34 +43,76 @@ interface MobileChatStreamProps {
   onSideAskTurn?: (turnId: string, answerText: string) => void;
 }
 
-function summarizeTurnDiff(turn: TurnRecord): { files: number; add: number; del: number; raw: string } {
-  const chunks: string[] = [];
-  const filePaths = new Set<string>();
-  for (const it of turn.items ?? []) {
-    if (it.type === "fileChange" && Array.isArray(it.changes)) {
-      for (const ch of it.changes) {
-        if (ch.path) filePaths.add(ch.path);
-        if (ch.diff) chunks.push(ch.diff);
-      }
-    }
-  }
-  const raw = turn.turnDiff && turn.turnDiff.trim() ? turn.turnDiff : chunks.join("\n");
-  if (!raw.trim() && filePaths.size === 0) {
-    return { files: 0, add: 0, del: 0, raw: "" };
-  }
-  let add = 0;
-  let del = 0;
-  for (const line of raw.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) add++;
-    else if (line.startsWith("-") && !line.startsWith("---")) del++;
-  }
-  return {
-    files: Math.max(filePaths.size, raw.trim() ? 1 : 0),
-    add,
-    del,
-    raw,
-  };
-}
+const MobileTurnFileChangesCard: React.FC<{
+  summary: TurnFileSummary;
+  onOpenDiffSheet: (turnDiff?: string) => void;
+  onOpenFile: (path: string) => void;
+}> = ({ summary, onOpenDiffSheet, onOpenFile }) => {
+  const [expanded, setExpanded] = useState(summary.files.length <= 3);
+  return (
+    <div className="overflow-hidden rounded-xl border border-border/85 bg-surface-elevated/55">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <FileDiff className="h-4 w-4 shrink-0 text-accent" />
+          <span className="truncate font-medium text-foreground">
+            已修改 {summary.files.length} 个文件
+          </span>
+          {summary.totalAdded > 0 && (
+            <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-success">
+              +{summary.totalAdded}
+            </span>
+          )}
+          {summary.totalRemoved > 0 && (
+            <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-danger">
+              -{summary.totalRemoved}
+            </span>
+          )}
+          <ChevronRight
+            className={`h-3.5 w-3.5 shrink-0 text-subtle motion-safe:transition-transform ${
+              expanded ? "rotate-90" : ""
+            }`}
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenDiffSheet(summary.diffText)}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11.5px] font-medium text-foreground active:bg-surface-hover"
+        >
+          审查
+          <ChevronRight className="h-3.5 w-3.5 text-subtle" />
+        </button>
+      </div>
+      {expanded && (
+        <div className="max-h-44 overflow-y-auto border-t border-border/70 bg-surface/65 px-2 py-1">
+          {summary.files.map((f) => (
+            <button
+              key={f.displayPath}
+              type="button"
+              onClick={() => onOpenFile(f.path)}
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs active:bg-surface-hover"
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-subtle" />
+                <span className="truncate font-mono text-[11.5px] text-foreground">
+                  {f.displayPath}
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                {f.added > 0 && <span className="text-success">+{f.added}</span>}
+                {f.removed > 0 && <span className="text-danger">-{f.removed}</span>}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 function getMobileRunningPhaseText(turn: TurnRecord, agentKind: AgentKind): string {
   const engine = agentKind === "agy" ? "AGY" : "Codex";
@@ -196,6 +245,8 @@ const MobileUserBubble: React.FC<{ item: ThreadItem }> = ({ item }) => {
 const MobileTurnBlock: React.FC<{
   turn: TurnRecord;
   agentKind: AgentKind;
+  cwd?: string | null;
+  threadId: string | null;
   elapsedSec: number;
   onOpenDiffSheet: (turnDiff?: string) => void;
   onOpenFile: (path: string) => void;
@@ -206,6 +257,8 @@ const MobileTurnBlock: React.FC<{
   ({
     turn,
     agentKind,
+    cwd,
+    threadId,
     elapsedSec,
     onOpenDiffSheet,
     onOpenFile,
@@ -219,7 +272,10 @@ const MobileTurnBlock: React.FC<{
       () => buildTurnRenderBlocks(turn, agentKind),
       [turn, agentKind]
     );
-    const diffMeta = useMemo(() => summarizeTurnDiff(turn), [turn]);
+    const fileSummary = useMemo(
+      () => summarizeTurnFileChanges(turn, cwd, threadId),
+      [turn, cwd, threadId]
+    );
     const runningPhaseText = useMemo(
       () => (isRunning ? getMobileRunningPhaseText(turn, agentKind) : ""),
       [isRunning, turn, agentKind]
@@ -261,7 +317,7 @@ const MobileTurnBlock: React.FC<{
                 elapsedSec={elapsedSec}
                 runningPhaseText={runningPhaseText}
                 onOpenFile={onOpenFile}
-                onOpenDiff={() => onOpenDiffSheet(diffMeta.raw || undefined)}
+                onOpenDiff={() => onOpenDiffSheet(fileSummary?.diffText || undefined)}
               />
             );
           }
@@ -325,7 +381,7 @@ const MobileTurnBlock: React.FC<{
         )}
 
         {/* 轮次底部操作行 + 文件修改汇总卡 */}
-        {!isRunning && (finalAnswerText || diffMeta.files > 0) && (
+        {!isRunning && (finalAnswerText || fileSummary) && (
           <div className="space-y-2 pt-1">
             {finalAnswerText && (
               <div className="flex flex-wrap items-center gap-x-1 text-[12px] text-muted">
@@ -376,31 +432,12 @@ const MobileTurnBlock: React.FC<{
               </div>
             )}
 
-            {diffMeta.files > 0 && (
-              <button
-                type="button"
-                onClick={() => onOpenDiffSheet(diffMeta.raw)}
-                className="flex w-full items-center justify-between rounded-xl border border-border/85 bg-surface-elevated/55 px-3.5 py-2.5 text-xs transition-colors active:scale-[0.99] active:bg-surface-hover"
-              >
-                <span className="inline-flex min-w-0 items-center gap-2 font-medium text-foreground">
-                  <FileDiff className="h-4 w-4 shrink-0 text-accent" />
-                  <span className="truncate">已更改 {diffMeta.files} 个文件</span>
-                  {diffMeta.add > 0 && (
-                    <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-success">
-                      +{diffMeta.add}
-                    </span>
-                  )}
-                  {diffMeta.del > 0 && (
-                    <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-danger">
-                      -{diffMeta.del}
-                    </span>
-                  )}
-                </span>
-                <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-muted">
-                  审查
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </span>
-              </button>
+            {fileSummary && (
+              <MobileTurnFileChangesCard
+                summary={fileSummary}
+                onOpenDiffSheet={onOpenDiffSheet}
+                onOpenFile={onOpenFile}
+              />
             )}
           </div>
         )}
@@ -415,6 +452,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   streamingDelta,
   agentKind,
   threadId,
+  cwd = null,
   loadingThread = false,
   loadingMoreTurns = false,
   hasMoreTurns = false,
@@ -439,6 +477,14 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   );
   const hasRunningTurn = Boolean(runningTurn) || Boolean(streamingDelta);
   const promptAnchors = useMemo(() => extractTurnPromptAnchors(turns), [turns]);
+  const sessionFileSummary = useMemo(
+    () => summarizeTurnsFileChanges(turns, cwd, threadId),
+    [turns, cwd, threadId]
+  );
+  const lastTurnHasFiles = useMemo(() => {
+    const last = turns[turns.length - 1];
+    return Boolean(last && summarizeTurnFileChanges(last, cwd, threadId));
+  }, [turns, cwd, threadId]);
 
   useEffect(() => {
     if (!runningTurn) {
@@ -542,6 +588,8 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
               <MobileTurnBlock
                 turn={turn}
                 agentKind={agentKind}
+                cwd={cwd}
+                threadId={threadId}
                 elapsedSec={turn.status === "inProgress" ? elapsedSec : 0}
                 onOpenDiffSheet={onOpenDiffSheet}
                 onOpenFile={onOpenFile}
@@ -568,6 +616,17 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
               <div className="fc-mobile-answer min-w-0 overflow-x-hidden text-[15px] leading-[1.72] text-foreground">
                 <MarkdownRenderer content={streamingDelta} isStreaming onFileClick={onOpenFile} />
               </div>
+            </div>
+          )}
+
+          {/* 当最新轮未改文件但本会话前序轮次有修改文件时，在末尾提供紧凑本会话修改汇总入口 */}
+          {!hasRunningTurn && sessionFileSummary && !lastTurnHasFiles && (
+            <div className="pt-3">
+              <MobileTurnFileChangesCard
+                summary={sessionFileSummary}
+                onOpenDiffSheet={onOpenDiffSheet}
+                onOpenFile={onOpenFile}
+              />
             </div>
           )}
         </div>

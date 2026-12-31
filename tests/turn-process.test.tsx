@@ -279,4 +279,61 @@ describe("轮次过程折叠", () => {
     expect(imgs[0].getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
     expect(view.getByText("图片附件")).toBeVisible();
   });
+
+  it("桌面端单轮少量修改文件应默认展开清单，点击文件直跳该文件 Diff 并过滤跨项目文件", () => {
+    const onOpenDiff = vi.fn();
+    const onOpenFile = vi.fn();
+    const view = render(
+      <MessageList
+        profile={null}
+        connectionState="connected"
+        connectionDetail={null}
+        lastExitEvent={null}
+        turns={[
+          {
+            id: "turn-files",
+            status: "completed",
+            items: [
+              { id: "u", type: "userMessage", content: [{ type: "text", text: "改一下接口" }] },
+              {
+                id: "fc1",
+                type: "fileChange",
+                changes: [
+                  {
+                    path: "/Users/momo/xs/春水/books/交接.json",
+                    kind: { type: "add" },
+                    diff: "diff --git a/Users/momo/xs/春水/books/交接.json b/Users/momo/xs/春水/books/交接.json\nnew file mode 100644\n--- /dev/null\n+++ b/Users/momo/xs/春水/books/交接.json\n@@ -0,0 +1 @@\n+hello\n",
+                  },
+                  {
+                    path: "/home/momo/dev/fproject-api/app/models/im/message.php",
+                    kind: { type: "update" },
+                    diff: "diff --git a/home/momo/dev/fproject-api/app/models/im/message.php b/home/momo/dev/fproject-api/app/models/im/message.php\n--- a/home/momo/dev/fproject-api/app/models/im/message.php\n+++ b/home/momo/dev/fproject-api/app/models/im/message.php\n@@ -1 +1 @@\n-old\n+new\n",
+                  },
+                ],
+              },
+              { id: "a", type: "agentMessage", phase: "final_answer", text: "已修改完成" },
+            ],
+          },
+        ]}
+        activePlan={null}
+        compactedAt={null}
+        cwd="/home/momo/dev/fproject-api"
+        threadId="thr-fproject"
+        onReconnect={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onOpenDiff={onOpenDiff}
+        onOpenFile={onOpenFile}
+      />
+    );
+
+    expect(view.getByText("已修改 1 个文件")).toBeVisible();
+    expect(view.queryByText(/交接\.json/)).toBeNull();
+    fireEvent.click(view.getByText("message.php"));
+    expect(onOpenDiff).toHaveBeenCalledWith(
+      expect.stringContaining("app/models/im/message.php"),
+      expect.objectContaining({
+        filePath: "/home/momo/dev/fproject-api/app/models/im/message.php",
+      })
+    );
+  });
 });

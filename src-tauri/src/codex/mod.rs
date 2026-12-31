@@ -2,9 +2,9 @@ pub mod agy_adapter;
 mod artifacts;
 
 use crate::codex::agy_adapter::{
-    extract_acp_plan_steps, extract_acp_text, is_acp_meta_tool, map_acp_sessions_to_threads,
-    map_acp_tool_call, parse_agy_mcp_list, parse_agy_models_output, parse_agy_usage_output,
-    AcpReplayCollector,
+    extract_acp_plan_steps, extract_acp_text, filter_file_change_for_session, is_acp_meta_tool,
+    map_acp_sessions_to_threads, map_acp_tool_call, parse_agy_mcp_list, parse_agy_models_output,
+    parse_agy_usage_output, AcpReplayCollector,
 };
 use crate::diagnostics::DiagnosticsStore;
 use crate::protocol::{
@@ -946,7 +946,10 @@ impl EnvironmentManager {
                     }
                     (guard.session.clone(), cwd, Some(turns))
                 } else {
-                    let collector = Arc::new(Mutex::new(AcpReplayCollector::new()));
+                    let collector = Arc::new(Mutex::new(AcpReplayCollector::with_scope(
+                        Some(cwd.clone()),
+                        Some(thread_id.to_string()),
+                    )));
                     guard
                         .agy_replay_collectors
                         .insert(thread_id.to_string(), collector);
@@ -1276,10 +1279,20 @@ impl EnvironmentManager {
 
             let session = {
                 let mut guard = rt.lock().await;
+                let scoped_cwd = self
+                    .store
+                    .thread_project(env_id, thread_id)
+                    .ok()
+                    .flatten()
+                    .or_else(|| guard.agy_session_cwds.get(thread_id).cloned())
+                    .or_else(|| guard.profile.default_cwd.clone());
                 guard
                     .agy_active_turns
                     .insert(thread_id.to_string(), turn_id.clone());
-                let mut live = AcpReplayCollector::new();
+                let mut live = AcpReplayCollector::with_scope(
+                    scoped_cwd,
+                    Some(thread_id.to_string()),
+                );
                 for block in &display_content {
                     match block.get("type").and_then(|v| v.as_str()) {
                         Some("text") => {
@@ -1667,15 +1680,22 @@ async fn handle_agy_notification(
 
     // 若当前正在执行 session/load 回放，先收入回放收集器而不重复发流式 delta；
     // 否则同时写入运行中实时快照收集器，供多端只读同步且无需触发 session/load。
-    let (collector_opt, active_turn_id_opt) = {
+    let (collector_opt, active_turn_id_opt, scoped_cwd) = {
         let mut guard = runtime.lock().await;
+        let cwd = mgr
+            .store
+            .thread_project(env_id, &session_id)
+            .ok()
+            .flatten()
+            .or_else(|| guard.agy_session_cwds.get(&session_id).cloned())
+            .or_else(|| guard.profile.default_cwd.clone());
         if let Some(collector) = guard.agy_replay_collectors.get(&session_id).cloned() {
-            (Some(collector), None)
+            (Some(collector), None, cwd)
         } else {
             if let Some(live) = guard.agy_live_collectors.get_mut(&session_id) {
                 live.push_update(update);
             }
-            (None, guard.agy_active_turns.get(&session_id).cloned())
+            (None, guard.agy_active_turns.get(&session_id).cloned(), cwd)
         }
     };
 
@@ -1748,7 +1768,14 @@ async fn handle_agy_notification(
             if is_acp_meta_tool(update) {
                 return;
             }
-            let item = map_acp_tool_call(update);
+            let mut item = map_acp_tool_call(update);
+            if !filter_file_change_for_session(
+                &mut item,
+                scoped_cwd.as_deref(),
+                Some(session_id.as_str()),
+            ) {
+                return;
+            }
             let method = if item.get("status").and_then(|s| s.as_str()) == Some("completed") {
                 "item/completed"
             } else {

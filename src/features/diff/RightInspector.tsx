@@ -60,7 +60,11 @@ interface RightInspectorProps {
   onPromoteSideChat?: () => void;
   // Diff
   turnDiffText: string;
+  sessionDiffText?: string;
   sessionModifiedPaths: string[];
+  preferredDiffFilePath?: string | null;
+  scopedDiffLabel?: string | null;
+  onClearScopedDiff?: () => void;
   gitSnapshot: GitWorkspaceSnapshot | null;
   onRefreshGit: () => void;
   // File preview
@@ -115,7 +119,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onNewSideChat,
   onPromoteSideChat,
   turnDiffText,
+  sessionDiffText = "",
   sessionModifiedPaths,
+  preferredDiffFilePath = null,
+  scopedDiffLabel = null,
+  onClearScopedDiff,
   gitSnapshot,
   onRefreshGit,
   previewFile,
@@ -302,8 +310,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <div data-selection-quote-zone="代码变更" className="h-full">
             <DiffPanel
               turnDiffText={turnDiffText}
+              sessionDiffText={sessionDiffText}
               sessionModifiedPaths={sessionModifiedPaths}
               workspaceGitDiffText={gitSnapshot?.unifiedDiff ?? ""}
+              cwd={cwd}
+              threadId={mainThreadId}
+              preferredFilePath={preferredDiffFilePath}
+              scopedTurnLabel={scopedDiffLabel}
+              onClearScopedTurn={onClearScopedDiff}
               onRefreshGit={onRefreshGit}
               onOpenOriginalFile={(rel) => {
                 if (!cwd) return;

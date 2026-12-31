@@ -1,6 +1,6 @@
 [package]
 name = "feathercode-mobile"
-version = "0.3.5"
+version = "0.3.6"
 description = "FeatherCode iOS Companion App (Tauri 2 Mobile)"
 authors = ["FeatherCode"]
 edition = "2021"

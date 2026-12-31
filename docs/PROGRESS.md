@@ -52,13 +52,16 @@
   - **步骤固定在提问下方、过程独立滚动**：新增桌面端与 iOS 端共用的 `TurnExecutionPanel`（`src/features/tools/TurnExecutionPanel.tsx`）与 `buildTurnRenderBlocks`；彻底修复 iOS 端步骤卡曾渲染在用户提问上方的错位，实现「本轮提问 → 顶部固定步骤列表（带细进度条与折叠）→ 下方独立过程滚动视口（自动跟底、不带动步骤列表、边缘自然衔接整页滚动）→ 最终回答」的清晰结构；答复完成后自动柔和收起为单行摘要条且支持原地展开回看。
   - **根除跨轮次步骤残留与移动端流式重影**：`eventReducer` 的 `planByThread` 升级按 `turnId` 严格绑定并在新轮次 `turn/started` 时清理旧轮次状态，`MessageList` 改为 Turn 级语义块严格校验步骤归属；后端 AGY 无活跃轮次时忽略孤立更新不再产生幽灵轮次；移动端 `MobileApp` 直接复用 `reduceAppEvent` 实时归约步骤、思考、工具与回答，消除双份流式重影并补齐移动端用户图片附件与芯片展示。
   - **去框套框与细节质感打磨**：扁平化执行区内部工具时间线（告别多层嵌套边框），补齐 MCP 工具结果展示与命令/输出一键复制，优化每轮错误/中断归属、间距节奏与触控微反馈。
+- [x] **v0.3.6 跨项目变更隔离与 AGY 风格文件修改提示框**：
+  - **前后端双重项目路径隔离与合并去重**：Rust 后端 `agy_adapter` 与前端 `diffParser`/`fileChangesSummary` 统一校验路径归属（仅保留当前项目 `cwd` 与本会话 `brain/<sessionId>/` 产物，阻断同进程多项目并发串入），自动转为相对路径并合并同文件多次编辑。
+  - **AGY 风格变更展示与直跳交互**：精准分离「Agent 本轮修改」「Agent 本会话修改」「工作区原有修改」；单轮回答结尾新增可展开修改文件卡（≤ 5 文件默认展开、点击文件直跳右侧对应 Diff），输入框正上方常驻「本会话已修改文件」停靠提示条，移动端同步升级。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.5_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.6_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

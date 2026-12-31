@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Eye,
   Feather,
   FileCode2,
   FileDiff,
@@ -24,7 +25,10 @@ import {
 } from "@/components/PromptJumpRail";
 import { TurnExecutionPanel } from "@/features/tools/TurnExecutionPanel";
 import { buildTurnRenderBlocks } from "@/features/tools/toolAggregator";
-import { parseUnifiedDiff } from "@/features/diff/diffParser";
+import {
+  summarizeTurnFileChanges,
+  type TurnFileSummary,
+} from "@/features/diff/fileChangesSummary";
 import type {
   ConnectionState,
   ContentWidthMode,
@@ -45,107 +49,14 @@ interface MessageListProps {
   activePlan: { turnId?: string | null; explanation: string | null; steps: TurnPlanStep[] } | null;
   compactedAt: number | null;
   cwd: string | null;
+  threadId?: string | null;
   contentWidth?: ContentWidthMode;
   onReconnect: () => void;
   onOpenSettings: () => void;
-  onOpenDiff: (diffText?: string) => void;
+  onOpenDiff: (diffText?: string, opts?: { filePath?: string; label?: string }) => void;
   onOpenFile: (path: string) => void;
   onSyncThread?: () => void;
   onForkTurn?: (turnId: string) => Promise<void>;
-}
-
-interface TurnFileSummaryEntry {
-  path: string;
-  added: number;
-  removed: number;
-  status: "added" | "modified" | "deleted";
-}
-
-interface TurnFileSummary {
-  files: TurnFileSummaryEntry[];
-  totalAdded: number;
-  totalRemoved: number;
-  diffText: string;
-}
-
-function countDiffLines(diff: string): { added: number; removed: number } {
-  let added = 0;
-  let removed = 0;
-  for (const line of diff.split(/\r?\n/)) {
-    if (line.startsWith("+++") || line.startsWith("---")) continue;
-    if (line.startsWith("+")) added += 1;
-    else if (line.startsWith("-")) removed += 1;
-  }
-  return { added, removed };
-}
-
-function summarizeTurnFileChanges(turn: TurnRecord): TurnFileSummary | null {
-  const byPath = new Map<string, TurnFileSummaryEntry>();
-  const diffChunks: string[] = [];
-
-  if (turn.turnDiff?.trim()) {
-    diffChunks.push(turn.turnDiff.trim());
-    const parsed = parseUnifiedDiff(turn.turnDiff, "agentTurn");
-    for (const f of parsed) {
-      const path = f.path;
-      const prev = byPath.get(path);
-      if (prev) {
-        prev.added += f.additions;
-        prev.removed += f.deletions;
-      } else {
-        byPath.set(path, {
-          path,
-          added: f.additions,
-          removed: f.deletions,
-          status: f.status === "added" ? "added" : f.status === "deleted" ? "deleted" : "modified",
-        });
-      }
-    }
-  }
-
-  for (const item of turn.items ?? []) {
-    if (item.type !== "fileChange" || !Array.isArray(item.changes)) continue;
-    for (const ch of item.changes) {
-      if (!ch.path) continue;
-      if (ch.diff?.trim() && !diffChunks.some((c) => c.includes(ch.diff.trim()))) {
-        diffChunks.push(ch.diff.trim());
-      }
-      const normKey = ch.path.replace(/^\/+/, "");
-      const existing = byPath.get(ch.path) ?? byPath.get(normKey);
-      if (existing) {
-        if (ch.path.startsWith("/") && !existing.path.startsWith("/")) {
-          byPath.delete(existing.path);
-          existing.path = ch.path;
-          byPath.set(ch.path, existing);
-        }
-        continue;
-      }
-      const stats = ch.diff ? countDiffLines(ch.diff) : { added: 0, removed: 0 };
-      const st =
-        ch.kind?.type === "add" ? "added" : ch.kind?.type === "delete" ? "deleted" : "modified";
-      byPath.set(ch.path, {
-        path: ch.path,
-        added: stats.added,
-        removed: stats.removed,
-        status: st,
-      });
-    }
-  }
-
-  const files = Array.from(byPath.values());
-  if (files.length === 0) return null;
-  let totalAdded = 0;
-  let totalRemoved = 0;
-  for (const f of files) {
-    totalAdded += f.added;
-    totalRemoved += f.removed;
-  }
-  return {
-    files,
-    totalAdded,
-    totalRemoved,
-    diffText: diffChunks.join("\n"),
-  };
 }
 
 function getRunningPhaseText(turn: TurnRecord, agentKind?: "codex" | "agy"): string {
@@ -160,44 +71,71 @@ function getRunningPhaseText(turn: TurnRecord, agentKind?: "codex" | "agy"): str
   return `${engine} 正在执行任务…`;
 }
 
+const FILE_STATUS_STYLE: Record<
+  TurnFileSummary["files"][number]["status"],
+  { label: string; badge: string }
+> = {
+  added: { label: "新增", badge: "bg-success/12 text-success" },
+  modified: { label: "修改", badge: "bg-accent-subtle text-accent" },
+  deleted: { label: "删除", badge: "bg-danger/12 text-danger" },
+};
+
 const TurnFileChangesBar: React.FC<{
   summary: TurnFileSummary;
-  onOpenDiff: (diffText?: string) => void;
+  onOpenDiff: (diffText?: string, opts?: { filePath?: string; label?: string }) => void;
   onOpenFile: (path: string) => void;
 }> = ({ summary, onOpenDiff, onOpenFile }) => {
-  const [expanded, setExpanded] = useState(false);
+  // 与 AGY 桌面端一致：少量文件（≤ 5）默认展开展示清晰清单，一眼看到改了哪些文件；较多文件默认收起可一键展开
+  const [expanded, setExpanded] = useState(summary.files.length <= 5);
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-xl border border-border/80 bg-surface-elevated/50">
+    <div
+      data-turn-file-changes="true"
+      className="my-2.5 overflow-hidden rounded-xl border border-border/80 bg-surface-elevated/50"
+    >
       <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
           className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-foreground"
         >
           <FileDiff className="h-3.5 w-3.5 shrink-0 text-accent" />
-          <span className="font-medium text-foreground">
-            已更改 {summary.files.length} 个文件
+          <span className="shrink-0 font-medium text-foreground">
+            已修改 {summary.files.length} 个文件
           </span>
           {summary.totalAdded > 0 && (
-            <span className="font-mono text-[11.5px] font-medium tabular-nums text-success">
+            <span className="shrink-0 font-mono text-[11.5px] font-medium tabular-nums text-success">
               +{summary.totalAdded}
             </span>
           )}
           {summary.totalRemoved > 0 && (
-            <span className="font-mono text-[11.5px] font-medium tabular-nums text-danger">
+            <span className="shrink-0 font-mono text-[11.5px] font-medium tabular-nums text-danger">
               -{summary.totalRemoved}
             </span>
           )}
-          {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-subtle" />
+          {!expanded && (
+            <span className="hidden min-w-0 truncate font-mono text-[11px] text-subtle sm:inline">
+              {summary.files
+                .slice(0, 3)
+                .map((f) => f.fileName)
+                .join(" · ")}
+              {summary.files.length > 3 ? ` 等` : ""}
+            </span>
           )}
+          <ChevronRight
+            className={`h-3.5 w-3.5 shrink-0 text-subtle motion-safe:transition-transform ${
+              expanded ? "rotate-90" : ""
+            }`}
+          />
         </button>
         <button
           type="button"
-          onClick={() => onOpenDiff(summary.diffText || undefined)}
+          onClick={() =>
+            onOpenDiff(summary.diffText || undefined, {
+              label: `本轮修改（${summary.files.length} 个文件）`,
+            })
+          }
           className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11.5px] font-medium text-foreground shadow-2xs transition-colors hover:border-border-strong hover:bg-surface-hover active:scale-[0.98]"
         >
           <FileDiff className="h-3.5 w-3.5 text-accent" />
@@ -206,36 +144,55 @@ const TurnFileChangesBar: React.FC<{
       </div>
 
       {expanded && (
-        <div className="border-t border-border/70 bg-surface/65 px-2 py-1.5">
+        <div className="max-h-56 overflow-y-auto border-t border-border/70 bg-surface/65 px-1.5 py-1">
           {summary.files.map((f) => {
-            const fileName = f.path.split("/").pop() || f.path;
+            const st = FILE_STATUS_STYLE[f.status];
+            const dirPart = f.displayPath.includes("/")
+              ? f.displayPath.slice(0, f.displayPath.lastIndexOf("/"))
+              : "";
             return (
               <div
-                key={f.path}
-                className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors hover:bg-surface-hover/80"
+                key={f.displayPath}
+                className="group flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs transition-colors hover:bg-surface-hover/80"
               >
                 <button
                   type="button"
-                  onClick={() => onOpenFile(f.path)}
-                  title={f.path}
+                  onClick={() =>
+                    onOpenDiff(summary.diffText || undefined, {
+                      filePath: f.path,
+                      label: `本轮修改（${summary.files.length} 个文件）`,
+                    })
+                  }
+                  title={`点击查看 ${f.displayPath} 的代码差异`}
                   className="flex min-w-0 flex-1 items-center gap-2 text-left"
                 >
-                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-accent/80" />
-                  <span className="truncate font-medium text-foreground hover:text-accent hover:underline">
-                    {fileName}
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.2 text-[10px] font-medium ${st.badge}`}
+                  >
+                    {st.label}
                   </span>
-                  <span className="hidden truncate font-mono text-[10.5px] text-subtle sm:inline">
-                    {f.path}
+                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-subtle group-hover:text-accent" />
+                  <span className="shrink-0 font-medium text-foreground group-hover:text-accent">
+                    {f.fileName}
                   </span>
-                </button>
-                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
-                  {f.status === "added" && (
-                    <span className="rounded bg-success/12 px-1.5 py-0.5 text-[10px] text-success">
-                      新增
+                  {dirPart && (
+                    <span className="hidden min-w-0 truncate font-mono text-[10.5px] text-subtle sm:inline">
+                      {dirPart}
                     </span>
                   )}
+                </button>
+                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
                   {f.added > 0 && <span className="text-success">+{f.added}</span>}
                   {f.removed > 0 && <span className="text-danger">-{f.removed}</span>}
+                  <button
+                    type="button"
+                    onClick={() => onOpenFile(f.path)}
+                    title={`查看原文件：${f.path}`}
+                    className="rounded p-0.5 text-subtle opacity-0 transition-opacity hover:bg-surface hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                    aria-label={`查看原文件 ${f.fileName}`}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
             );
@@ -433,9 +390,11 @@ const DesktopTurnSection: React.FC<{
   turn: TurnRecord;
   isLastTurn: boolean;
   agentKind?: "codex" | "agy";
+  cwd: string | null;
+  threadId?: string | null;
   boundPlan: { explanation: string | null; steps: TurnPlanStep[] } | null;
   elapsedSec: number;
-  onOpenDiff: (diffText?: string) => void;
+  onOpenDiff: (diffText?: string, opts?: { filePath?: string; label?: string }) => void;
   onOpenFile: (path: string) => void;
   onSyncThread?: () => void;
   onForkTurn?: (turnId: string) => Promise<void>;
@@ -444,6 +403,8 @@ const DesktopTurnSection: React.FC<{
     turn,
     isLastTurn,
     agentKind,
+    cwd,
+    threadId,
     boundPlan,
     elapsedSec,
     onOpenDiff,
@@ -456,7 +417,10 @@ const DesktopTurnSection: React.FC<{
       () => buildTurnRenderBlocks(turn, agentKind, boundPlan),
       [turn, agentKind, boundPlan]
     );
-    const fileSummary = useMemo(() => summarizeTurnFileChanges(turn), [turn]);
+    const fileSummary = useMemo(
+      () => summarizeTurnFileChanges(turn, cwd, threadId),
+      [turn, cwd, threadId]
+    );
     const runningPhaseText = useMemo(
       () => (isRunning ? getRunningPhaseText(turn, agentKind) : ""),
       [isRunning, turn, agentKind]
@@ -572,6 +536,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   activePlan,
   compactedAt,
   cwd,
+  threadId = null,
   contentWidth = "comfortable",
   onReconnect,
   onOpenSettings,
@@ -830,6 +795,8 @@ export const MessageList: React.FC<MessageListProps> = ({
                   turn={turn}
                   isLastTurn={isLastTurn}
                   agentKind={profile?.agentKind}
+                  cwd={cwd}
+                  threadId={threadId}
                   boundPlan={boundPlan}
                   elapsedSec={turn.status === "inProgress" ? elapsedSec : 0}
                   onOpenDiff={onOpenDiff}

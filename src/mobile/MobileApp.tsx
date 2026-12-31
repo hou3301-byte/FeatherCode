@@ -1579,6 +1579,7 @@ export const MobileApp: React.FC = () => {
           streamingDelta={streamingDelta}
           agentKind={activeProfile?.agentKind ?? "codex"}
           threadId={activeThreadId}
+          cwd={projectPath}
           loadingThread={loadingThread}
           loadingMoreTurns={loadingMoreTurns}
           hasMoreTurns={Boolean(threadPagination?.hasMore)}

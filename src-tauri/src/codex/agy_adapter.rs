@@ -202,6 +202,8 @@ pub struct AcpReplayCollector {
     current_plan: Option<Value>,
     current_diffs: Vec<String>,
     current_turn_idx: usize,
+    scope_cwd: Option<String>,
+    scope_session_id: Option<String>,
 }
 
 impl AcpReplayCollector {
@@ -212,6 +214,16 @@ impl AcpReplayCollector {
             current_plan: None,
             current_diffs: Vec::new(),
             current_turn_idx: 0,
+            scope_cwd: None,
+            scope_session_id: None,
+        }
+    }
+
+    pub fn with_scope(cwd: Option<String>, session_id: Option<String>) -> Self {
+        Self {
+            scope_cwd: cwd,
+            scope_session_id: session_id,
+            ..Self::new()
         }
     }
 
@@ -336,13 +348,22 @@ impl AcpReplayCollector {
                 if is_acp_meta_tool(update) {
                     return;
                 }
-                let item = map_acp_tool_call(update);
-                // 收集文件变更 Diff 用于本轮统一审查
+                let mut item = map_acp_tool_call(update);
+                if !filter_file_change_for_session(
+                    &mut item,
+                    self.scope_cwd.as_deref(),
+                    self.scope_session_id.as_deref(),
+                ) {
+                    return;
+                }
+                // 收集文件变更 Diff 用于本轮统一审查（同路径同 diff 去重）
                 if item.get("type").and_then(|v| v.as_str()) == Some("fileChange") {
                     if let Some(changes) = item.get("changes").and_then(|v| v.as_array()) {
                         for ch in changes {
                             if let Some(d) = ch.get("diff").and_then(|v| v.as_str()) {
-                                if !d.trim().is_empty() {
+                                if !d.trim().is_empty()
+                                    && !self.current_diffs.iter().any(|prev| prev == d)
+                                {
                                     self.current_diffs.push(d.to_string());
                                 }
                             }
@@ -434,6 +455,85 @@ impl AcpReplayCollector {
         }
         Some(turn)
     }
+}
+
+/// 判断某个文件路径是否属于当前会话项目目录或本会话专属 brain 目录，
+/// 防止同一 AGY 进程并发跑多个项目时跨会话串入无关项目的文件变更。
+pub fn is_path_scoped_to_session(
+    file_path: &str,
+    cwd: Option<&str>,
+    session_id: Option<&str>,
+) -> bool {
+    let norm = file_path.replace('\\', "/");
+    let norm = norm.trim();
+    if norm.is_empty() {
+        return true;
+    }
+    let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty() && *s != "/") else {
+        return true;
+    };
+    let looks_abs = norm.starts_with('/')
+        || [
+            "Users/", "home/", "mnt/", "opt/", "var/", "tmp/", "private/", "etc/", "srv/", "root/",
+            "Volumes/",
+        ]
+        .iter()
+        .any(|prefix| norm.starts_with(prefix));
+    if !looks_abs {
+        return true;
+    }
+
+    let clean_file = norm.trim_start_matches('/');
+    let clean_cwd = raw_cwd
+        .replace('\\', "/")
+        .trim()
+        .trim_start_matches('/')
+        .trim_end_matches('/')
+        .to_string();
+
+    if clean_file == clean_cwd || clean_file.starts_with(&format!("{}/", clean_cwd)) {
+        return true;
+    }
+    let file_no_mnt = clean_file.strip_prefix("mnt/mac/").unwrap_or(clean_file);
+    let cwd_no_mnt = clean_cwd.strip_prefix("mnt/mac/").unwrap_or(&clean_cwd);
+    if file_no_mnt == cwd_no_mnt || file_no_mnt.starts_with(&format!("{}/", cwd_no_mnt)) {
+        return true;
+    }
+
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if clean_file.contains(&format!("/.gemini/antigravity-cli/brain/{}/", sid))
+            || clean_file.contains(&format!("/.gemini/antigravity/brain/{}/", sid))
+            || clean_file.starts_with(&format!(".gemini/antigravity-cli/brain/{}/", sid))
+            || clean_file.starts_with(&format!(".gemini/antigravity/brain/{}/", sid))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// 过滤 fileChange 工具项中的跨项目串入变更；非 fileChange 工具原样放行。
+/// 返回 `false` 表示该 fileChange 全部属于其他不相关项目，应直接丢弃。
+pub fn filter_file_change_for_session(
+    item: &mut Value,
+    cwd: Option<&str>,
+    session_id: Option<&str>,
+) -> bool {
+    if item.get("type").and_then(|v| v.as_str()) != Some("fileChange") {
+        return true;
+    }
+    let Some(arr) = item.get_mut("changes").and_then(|v| v.as_array_mut()) else {
+        return true;
+    };
+    if arr.is_empty() {
+        return true;
+    }
+    arr.retain(|ch| {
+        let path = ch.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        is_path_scoped_to_session(path, cwd, session_id)
+    });
+    !arr.is_empty()
 }
 
 /// 判断是否为 AGY 内部状态元工具（如 update_focus / update_steps），避免当作普通 shell 命令展示
@@ -1016,5 +1116,66 @@ mod tests {
         assert_eq!(content[0]["url"], "data:image/png;base64,iVBORw0KGgo=");
         assert_eq!(content[1]["type"], "text");
         assert_eq!(content[1]["text"], "看看这张截图");
+    }
+
+    #[test]
+    fn test_acp_replay_filters_out_cross_project_file_changes() {
+        let mut collector = AcpReplayCollector::with_scope(
+            Some("/home/momo/dev/fproject-api".to_string()),
+            Some("sid-fproject".to_string()),
+        );
+        collector.push_update(&json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "text": "修改接口" }
+        }));
+        // 模拟跨项目串入的其他项目文件修改，应被直接丢弃
+        collector.push_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-other",
+            "name": "write_file",
+            "kind": "edit",
+            "status": "completed",
+            "content": [{
+                "type": "diff",
+                "path": "/Users/momo/xs/春水/books/交接.json",
+                "oldText": "",
+                "newText": "{}"
+            }]
+        }));
+        // 本项目内的修改应正常保留
+        collector.push_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-valid",
+            "name": "edit_file",
+            "kind": "edit",
+            "status": "completed",
+            "content": [{
+                "type": "diff",
+                "path": "/home/momo/dev/fproject-api/app/models/im/message.php",
+                "oldText": "a",
+                "newText": "b"
+            }]
+        }));
+        // 本会话 brain 目录下的设计文档应正常保留
+        collector.push_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-brain",
+            "name": "write_file",
+            "kind": "edit",
+            "status": "completed",
+            "content": [{
+                "type": "diff",
+                "path": "/home/momo/.gemini/antigravity-cli/brain/sid-fproject/design.md",
+                "oldText": "",
+                "newText": "# 设计"
+            }]
+        }));
+
+        let turns = collector.finish();
+        assert_eq!(turns.len(), 1);
+        let diff = turns[0]["turnDiff"].as_str().unwrap();
+        assert!(!diff.contains("交接.json"));
+        assert!(diff.contains("home/momo/dev/fproject-api/app/models/im/message.php"));
+        assert!(diff.contains("sid-fproject/design.md"));
     }
 }

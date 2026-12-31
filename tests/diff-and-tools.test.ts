@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   buildSideBySideRows,
   classifyChangesByOrigin,
+  formatDisplayDiffPath,
+  isPathScopedToSession,
   parseUnifiedDiff,
 } from "@/features/diff/diffParser";
+import { summarizeTurnsFileChanges } from "@/features/diff/fileChangesSummary";
 import { buildTurnTimelineSegments } from "@/features/tools/toolAggregator";
-import type { ThreadItem } from "@/types/codex";
+import type { ThreadItem, TurnRecord } from "@/types/codex";
 
 describe("Diff 解析与变更归属保护测试", () => {
   const sampleDiff = `diff --git a/src/a.ts b/src/a.ts
@@ -97,6 +100,77 @@ diff --git a/src/user-original.ts b/src/user-original.ts
     expect(normal[0].additions).toBe(1);
     expect(ignored[0].additions).toBe(0);
     expect(ignored[0].deletions).toBe(0);
+  });
+
+  it("应严格隔离跨项目串入路径，保留当前项目与本会话 brain 产物，并合并同文件多次编辑", () => {
+    const cwd = "/home/momo/dev/fproject-api";
+    const threadId = "855a9ebc-4d59-4b38-ba51-e30a10ec7a18";
+
+    expect(
+      isPathScopedToSession("Users/momo/xs/春水/books/交接.json", cwd, threadId)
+    ).toBe(false);
+    expect(
+      isPathScopedToSession("home/momo/dev/fproject-api/app/models/im/message.php", cwd, threadId)
+    ).toBe(true);
+    expect(
+      isPathScopedToSession(
+        `home/momo/.gemini/antigravity-cli/brain/${threadId}/design.md`,
+        cwd,
+        threadId
+      )
+    ).toBe(true);
+    expect(
+      formatDisplayDiffPath("home/momo/dev/fproject-api/app/models/im/message.php", cwd)
+    ).toBe("app/models/im/message.php");
+
+    const pollutedTurn: TurnRecord = {
+      id: "turn-8",
+      status: "completed",
+      turnDiff: `diff --git a/Users/momo/xs/春水/books/交接.json b/Users/momo/xs/春水/books/交接.json
+new file mode 100644
+--- /dev/null
++++ b/Users/momo/xs/春水/books/交接.json
+@@ -0,0 +1,2 @@
++{"a":1}
++{"b":2}
+diff --git a/home/momo/dev/fproject-api/app/models/im/message.php b/home/momo/dev/fproject-api/app/models/im/message.php
+--- a/home/momo/dev/fproject-api/app/models/im/message.php
++++ b/home/momo/dev/fproject-api/app/models/im/message.php
+@@ -1 +1 @@
+-old1
++new1
+diff --git a/home/momo/dev/fproject-api/app/models/im/message.php b/home/momo/dev/fproject-api/app/models/im/message.php
+--- a/home/momo/dev/fproject-api/app/models/im/message.php
++++ b/home/momo/dev/fproject-api/app/models/im/message.php
+@@ -10 +10,2 @@
+-old2
++new2
++new3
+`,
+      items: [],
+    };
+
+    const summary = summarizeTurnsFileChanges([pollutedTurn], cwd, threadId);
+    expect(summary).not.toBeNull();
+    expect(summary!.files).toHaveLength(1);
+    expect(summary!.files[0].displayPath).toBe("app/models/im/message.php");
+    expect(summary!.files[0].added).toBe(3);
+    expect(summary!.files[0].removed).toBe(2);
+
+    // 本轮无改文件、历史轮次有改文件时，归类到 agentSession 而非 agentTurn
+    const classified = classifyChangesByOrigin({
+      turnDiffFiles: [],
+      sessionDiffFiles: parseUnifiedDiff(pollutedTurn.turnDiff!, "agentSession"),
+      sessionFilePaths: new Set(),
+      workspaceGitDiffFiles: [],
+      cwd,
+      threadId,
+    });
+    expect(classified.agentTurnFiles).toHaveLength(0);
+    expect(classified.agentSessionFiles).toHaveLength(1);
+    expect(classified.agentSessionFiles[0].path).toBe(
+      "home/momo/dev/fproject-api/app/models/im/message.php"
+    );
   });
 });
 

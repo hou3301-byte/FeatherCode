@@ -5,7 +5,11 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
+  ChevronRight,
   Download,
+  Eye,
+  FileCode2,
+  FileDiff,
   GitBranch,
   Maximize2,
   Minimize2,
@@ -17,6 +21,7 @@ import {
 import { useAppStore } from "@/stores/useAppStore";
 import { deriveThreadTitle } from "@/i18n/zhCN";
 import { codexService, isTauriRuntime } from "@/services/codexService";
+import { summarizeTurnFileChanges, summarizeTurnsFileChanges } from "@/features/diff/fileChangesSummary";
 import { AgentRail } from "@/features/sessions/AgentRail";
 import { LeftSidebar } from "@/features/sessions/LeftSidebar";
 import { MessageList } from "@/features/chat/MessageList";
@@ -141,7 +146,12 @@ export const App: React.FC = () => {
       ? (gitSnapshotByKey[`${activeEnvId}:${effectiveCwd}`] ?? null)
       : null;
 
-  const [reviewDiffOverride, setReviewDiffOverride] = useState<string | null>(null);
+  const [reviewDiffOverride, setReviewDiffOverride] = useState<{
+    diffText: string;
+    label: string | null;
+  } | null>(null);
+  const [preferredDiffFilePath, setPreferredDiffFilePath] = useState<string | null>(null);
+  const [sessionFilesDockOpen, setSessionFilesDockOpen] = useState(false);
   const draftKey = JSON.stringify([activeEnvId, activeThreadId]);
   const [mainQuotedSnippets, setMainQuotedSnippets] = useThreadDraft<
     Array<{ id: number; text: string; source?: string; turnId?: string }>
@@ -150,6 +160,8 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setReviewDiffOverride(null);
+    setPreferredDiffFilePath(null);
+    setSessionFilesDockOpen(false);
   }, [activeEnvId, activeThreadId]);
 
   const cycleContentWidth = () => {
@@ -162,23 +174,28 @@ export const App: React.FC = () => {
     contentWidth === "full" ? "全宽" : contentWidth === "wide" ? "宽屏" : "舒适";
 
   const isRunning = activeTurns.some((t) => t.status === "inProgress");
-  const activeTurnDiff = useMemo(() => {
-    for (let i = activeTurns.length - 1; i >= 0; i--) {
-      if (activeTurns[i].turnDiff?.trim()) return activeTurns[i].turnDiff!;
-    }
-    // 若未推送 turn/diff/updated，则聚合本轮 fileChange 补丁作为兜底
+
+  // 严格区分「真正最后一轮（本轮修改）」与「本会话全部轮次汇总」，彻底避免把早期轮次误标为“Agent 本轮修改”
+  const latestTurnSummary = useMemo(() => {
     const last = activeTurns[activeTurns.length - 1];
-    if (!last) return "";
-    const parts: string[] = [];
-    for (const it of last.items ?? []) {
-      if (it.type === "fileChange" && Array.isArray(it.changes)) {
-        for (const ch of it.changes) {
-          if (ch.diff) parts.push(`diff --git a/${ch.path} b/${ch.path}\n${ch.diff}`);
-        }
-      }
-    }
-    return parts.join("\n");
-  }, [activeTurns]);
+    if (!last) return null;
+    return summarizeTurnFileChanges(last, effectiveCwd, activeThreadId);
+  }, [activeTurns, effectiveCwd, activeThreadId]);
+
+  const sessionFileSummary = useMemo(
+    () => summarizeTurnsFileChanges(activeTurns, effectiveCwd, activeThreadId),
+    [activeTurns, effectiveCwd, activeThreadId]
+  );
+
+  const latestTurnDiff = latestTurnSummary?.diffText ?? "";
+  const sessionTurnDiff = sessionFileSummary?.diffText ?? "";
+
+  const composerWidthClass =
+    contentWidth === "full"
+      ? "max-w-none"
+      : contentWidth === "wide"
+        ? "max-w-5xl"
+        : "max-w-3xl";
 
   const activePendingRequests = useMemo(() => {
     const all = activeEnvState?.pendingRequests ?? [];
@@ -534,11 +551,17 @@ export const App: React.FC = () => {
             activeThreadId ? (activeEnvState?.compactedNoticeByThread[activeThreadId] ?? null) : null
           }
           cwd={effectiveCwd}
+          threadId={activeThreadId}
           contentWidth={contentWidth}
           onReconnect={() => activeEnvId && void store.connectEnv(activeEnvId)}
           onOpenSettings={() => store.setSettingsOpen(true)}
-          onOpenDiff={(diffText) => {
-            setReviewDiffOverride(diffText ?? null);
+          onOpenDiff={(diffText, opts) => {
+            if (diffText !== undefined) {
+              setReviewDiffOverride({ diffText, label: opts?.label ?? "所选轮次变更" });
+            } else {
+              setReviewDiffOverride(null);
+            }
+            setPreferredDiffFilePath(opts?.filePath ?? null);
             store.setRightPanelTab("diff", true);
           }}
           onOpenFile={(target) => {
@@ -597,6 +620,132 @@ export const App: React.FC = () => {
               </div>
             </div>
           )}
+
+        {/* AGY 风格会话底部变更文件停靠提示条：即便最新轮未改文件，也能在回答底部一眼查看并直跳任意文件 Diff */}
+        {!isNewChat && sessionFileSummary && sessionFileSummary.files.length > 0 && (
+          <div className="shrink-0 px-7 pt-1">
+            <div
+              data-session-files-dock="true"
+              className={`mx-auto w-full ${composerWidthClass} overflow-hidden rounded-xl border border-border/80 bg-surface-elevated/55`}
+            >
+              {sessionFilesDockOpen && (
+                <div className="max-h-48 overflow-y-auto border-b border-border/70 bg-surface/75 px-1.5 py-1">
+                  {sessionFileSummary.files.map((f) => {
+                    const dirPart = f.displayPath.includes("/")
+                      ? f.displayPath.slice(0, f.displayPath.lastIndexOf("/"))
+                      : "";
+                    const statusBadge =
+                      f.status === "added"
+                        ? { text: "新增", cls: "bg-success/12 text-success" }
+                        : f.status === "deleted"
+                          ? { text: "删除", cls: "bg-danger/12 text-danger" }
+                          : { text: "修改", cls: "bg-accent-subtle text-accent" };
+                    return (
+                      <div
+                        key={f.displayPath}
+                        className="group flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs transition-colors hover:bg-surface-hover/80"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewDiffOverride(null);
+                            setPreferredDiffFilePath(f.path);
+                            store.setRightPanelTab("diff", true);
+                          }}
+                          title={`点击审查 ${f.displayPath}`}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.2 text-[10px] font-medium ${statusBadge.cls}`}
+                          >
+                            {statusBadge.text}
+                          </span>
+                          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-subtle group-hover:text-accent" />
+                          <span className="shrink-0 font-medium text-foreground group-hover:text-accent">
+                            {f.fileName}
+                          </span>
+                          {dirPart && (
+                            <span className="hidden min-w-0 truncate font-mono text-[10.5px] text-subtle sm:inline">
+                              {dirPart}
+                            </span>
+                          )}
+                        </button>
+                        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                          {f.added > 0 && <span className="text-success">+{f.added}</span>}
+                          {f.removed > 0 && <span className="text-danger">-{f.removed}</span>}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!activeEnvId || !effectiveCwd) return;
+                              const full = f.path.startsWith("/")
+                                ? f.path
+                                : `${effectiveCwd.replace(/\/$/, "")}/${f.path}`;
+                              void store.openFilePreview(activeEnvId, effectiveCwd, full);
+                            }}
+                            title={`查看原文件：${f.path}`}
+                            className="rounded p-0.5 text-subtle opacity-0 transition-opacity hover:bg-surface hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                            aria-label={`查看原文件 ${f.fileName}`}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSessionFilesDockOpen((v) => !v)}
+                  aria-expanded={sessionFilesDockOpen}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-foreground"
+                >
+                  <FileDiff className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  <span className="shrink-0 font-medium text-foreground">
+                    本会话已修改 {sessionFileSummary.files.length} 个文件
+                  </span>
+                  {sessionFileSummary.totalAdded > 0 && (
+                    <span className="shrink-0 font-mono text-[11.5px] font-medium tabular-nums text-success">
+                      +{sessionFileSummary.totalAdded}
+                    </span>
+                  )}
+                  {sessionFileSummary.totalRemoved > 0 && (
+                    <span className="shrink-0 font-mono text-[11.5px] font-medium tabular-nums text-danger">
+                      -{sessionFileSummary.totalRemoved}
+                    </span>
+                  )}
+                  {!sessionFilesDockOpen && (
+                    <span className="hidden min-w-0 truncate font-mono text-[11px] text-subtle md:inline">
+                      {sessionFileSummary.files
+                        .slice(0, 3)
+                        .map((f) => f.fileName)
+                        .join(" · ")}
+                      {sessionFileSummary.files.length > 3 ? " 等" : ""}
+                    </span>
+                  )}
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 shrink-0 text-subtle motion-safe:transition-transform ${
+                      sessionFilesDockOpen ? "-rotate-90" : ""
+                    }`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewDiffOverride(null);
+                    setPreferredDiffFilePath(null);
+                    store.setRightPanelTab("diff", true);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-0.5 text-[11.5px] font-medium text-foreground shadow-2xs transition-colors hover:border-border-strong hover:bg-surface-hover active:scale-[0.98]"
+                >
+                  <span>审查</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <ChatComposer
           centered={isNewChat}
@@ -686,7 +835,14 @@ export const App: React.FC = () => {
             onInterruptSideChat={() => store.interruptSideChat()}
             onNewSideChat={() => activeEnvId && store.resetSideChat(activeEnvId)}
             onPromoteSideChat={() => activeEnvId && void store.promoteSideChatToMain(activeEnvId)}
-            turnDiffText={reviewDiffOverride ?? activeTurnDiff}
+            turnDiffText={reviewDiffOverride ? reviewDiffOverride.diffText : latestTurnDiff}
+            sessionDiffText={reviewDiffOverride ? "" : sessionTurnDiff}
+            preferredDiffFilePath={preferredDiffFilePath}
+            scopedDiffLabel={reviewDiffOverride?.label ?? null}
+            onClearScopedDiff={() => {
+              setReviewDiffOverride(null);
+              setPreferredDiffFilePath(null);
+            }}
             sessionModifiedPaths={
               activeThreadId
                 ? (activeEnvState?.agentModifiedPathsByThread[activeThreadId] ?? [])
