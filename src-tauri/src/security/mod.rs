@@ -80,6 +80,8 @@ pub fn is_forbidden_credential_path(path: &str) -> bool {
         "/.ssh/known_hosts",
         "/.claude/.credentials",
         "/.claude/credentials",
+        "/library/keychains/",
+        "/library/cookies/",
         "/cookies.sqlite",
         "/login data",
     ];

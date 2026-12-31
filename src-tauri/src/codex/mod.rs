@@ -1567,24 +1567,48 @@ impl EnvironmentManager {
         if self.get_agent_kind(env_id).await? == AgentKind::Agy {
             let (profile, _) = self.get_connected_profile(env_id).await?;
             if profile.kind == EnvKind::Local {
-                let meta = tokio::fs::metadata(&safe_path)
+                let effective_path = if tokio::fs::try_exists(&safe_path).await.unwrap_or(false) {
+                    safe_path.clone()
+                } else if let Some(rest) = safe_path.strip_prefix("/mnt/mac/Users/") {
+                    format!("/Users/{}", rest)
+                } else {
+                    safe_path.clone()
+                };
+                let meta = tokio::fs::metadata(&effective_path)
                     .await
                     .map_err(|e| format!("读取文件失败：{}", e))?;
                 if meta.len() > 15 * 1024 * 1024 {
                     return Err("文件超过 15 MB 预览上限，请使用系统应用打开".to_string());
                 }
-                return tokio::fs::read(&safe_path)
+                return tokio::fs::read(&effective_path)
                     .await
                     .map_err(|e| format!("读取文件失败：{}", e));
             }
             // SSH 远程：使用 base64 保证图片/PDF/Office 二进制字节 100% 无损
-            let (code, stdout, stderr) = run_profile_command(
+            let (mut code, mut stdout, mut stderr) = run_profile_command(
                 &profile,
                 "base64",
-                &[safe_path],
+                std::slice::from_ref(&safe_path),
                 None,
             )
             .await?;
+            if code != 0 {
+                if let Some(rest) = safe_path.strip_prefix("/Users/") {
+                    let vm_path = format!("/mnt/mac/Users/{}", rest);
+                    let (c2, o2, e2) = run_profile_command(
+                        &profile,
+                        "base64",
+                        &[vm_path],
+                        None,
+                    )
+                    .await?;
+                    if c2 == 0 {
+                        code = c2;
+                        stdout = o2;
+                        stderr = e2;
+                    }
+                }
+            }
             if code != 0 {
                 return Err(format!("读取远程文件失败：{}", stderr));
             }

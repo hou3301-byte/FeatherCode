@@ -58,13 +58,16 @@
 - [x] **v0.3.7 Markdown 图片内联直显与全协议文件链接支持**：
   - **工作区/产物与网络图片直显**：新增 `MarkdownMediaProvider` 与 `MarkdownImage`，双端自动安全读取并内联展示本机/远程工作区、AGY 会话产物图片及 `http/https` 图片（`no-referrer` + 点击灯箱放大），更新双端 CSP 放行网络图片。
   - **全协议文件链接可点与子目录交付包**：放行 `sandbox:/`、`file:/`、`artifact://`、`attachment://`、`vscode://file` 等文件链接协议，桌面外链接入系统默认浏览器打开，Markdown 预览支持基于当前文档目录解析相对图片与链接，后端 `artifacts.rs` 支持 AGY 会话子目录与 `.zip`/`.svg`/`.html` 等交付文件。
+- [x] **v0.3.8 取消文件预览目录白名单限制（仅保留凭证安全底线）**：
+  - **自由预览本机与远程常规文件**：移除 `workspace/mod.rs` 的目录前缀白名单与工作区外隐藏目录一刀切限制，同时取消 `artifacts.rs` 对 `.gemini` 产物跨项目与后缀拦截，仅保留 `AGENTS.md` 规定的凭证/私钥文件（`~/.codex/auth.json`、`~/.ssh/id_*`、`Cookies.sqlite`、`Library/Keychains/` 等）与命令注入字符底线保护。
+  - **路径兼容性增强**：支持 `~/` 自动展开为环境主目录，AGY 文件读取补充 `/mnt/mac/Users/` ↔ `/Users/` 自动回退。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.7_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.8_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

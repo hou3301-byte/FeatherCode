@@ -1133,7 +1133,7 @@ dependencies = [
 
 [[package]]
 name = "feathercode"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -1145,7 +1145,6 @@ dependencies = [
  "portable-pty",
  "regex",
  "rusqlite",
- "rustix",
  "rustls",
  "serde",
  "serde_json",
