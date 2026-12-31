@@ -70,13 +70,19 @@
   - **额度自动刷新**：打开 `UsagePopover` 自动拉取最新额度；增加窗口聚焦/可见性刷新与 `resetsAt` 到期定时器（过期后最多每 60s 重试）；后端 `refresh_rate_limits_unified` 成功后同步更新 `guard.rate_limits` 缓存。
   - **底部回弹与聚焦防偏移（桌面 + iOS）**：`handleScroll` 排除底部弹性越界回弹误关自动贴底（保留向上滚轮/手势第 0ms 立即释放）；补齐桌面 `<main>` 与 `MessageList` 的 `min-h-0` 约束及移动端 `fitViewport` 视口归零。
   - **AGY 结束原因与空回复提示**：解析 `session/prompt` 的 `stopReason`（`max_tokens`、`max_turn_requests`、`refusal`），若 `end_turn` 但未返回正文则记录诊断警告并在轮次底部给出明确提示。
+- [x] **v0.3.12 彩色文件图标、代码高亮、多格式富预览与三栏视觉统一**：
+  - **全端彩色文件类型图标**：新增零依赖矢量 `FileTypeIcon`，覆盖右侧文件树、模糊搜索、Git 变更、Diff 列表、单轮/会话已修改文件卡片、`fileChange` 行、`@` 文件浮层、Markdown 文件链接及移动端抽屉；左侧项目目录保持无色极简线框文件夹，并保留 AGY（暖橙）与 Codex（石板青）双色品牌图标区分。
+  - **语法高亮与行号代码预览**：统一 `codeHighlight.ts` 注册 30+ 常见语言（含 JSON/YAML/TOML/INI/`.env`/Dockerfile/SQL/HTML/CSS 等），新增带独立 `select-none` 行号列与自动换行开关的 `CodePreview`，完善明暗双主题高亮令牌。
+  - **多格式本地离线富预览**：新增统一 `RichFilePreview`（按需懒加载分包，零 CDN 依赖），支持图片全屏放大灯箱（滚轮缩放、双击放大、拖拽平移、`Esc` 关闭）、PDF（`pdfjs-dist` 本地 Worker）、Word（`.docx` + 白名单净化）、PPT（`.pptx` 幻灯片还原 + 备注 + 键盘切页）、表格（`.xlsx`/`.csv`/`.tsv` 多 Sheet 与源码切换）及音视频预览；桌面后端对 ≤ 25 MB 的 PDF/Office/音视频返回 `dataBase64`（移动端中继保持轻量）。
+  - **独立 Origin HTML 沙箱预览**：注册零端口自定义协议 `fcpreview://`（`HtmlPreviewStore` 最多 16 份、HTML 读取上限放宽至 2 MB），配合独立预览 CSP 与 `sandbox="allow-scripts allow-forms"`（严禁 `allow-same-origin`），支持适应/手机宽度切换、刷新与系统浏览器打开。
+  - **三栏设计统一与质感升级**：文件链接芯片升级为中性柔和玻璃芯片（去掉撞色与长下划线），网页外链改用沉静海青石板蓝；全局选中态与强调色回归常规系统蓝（浅色 `#2563eb` / 深色 `#60a5fa`），统一左右搜索框、无衬线文件树字体、对比度及微浮起白卡片选中语言。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.11_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.12_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

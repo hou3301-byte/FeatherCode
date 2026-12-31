@@ -5,13 +5,13 @@ import {
   AtSign,
   ChevronDown,
   CornerDownLeft,
-  FileText,
   Image as ImageIcon,
   ListPlus,
   Paperclip,
   Square,
   X,
 } from "lucide-react";
+import { FileTypeIcon } from "@/components/FileTypeIcon";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { codexService, isTauriRuntime } from "@/services/codexService";
@@ -612,7 +612,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 idx === selectedSuggestion ? "bg-accent-subtle text-accent" : "hover:bg-surface-hover"
               }`}
             >
-              <FileText className="h-3.5 w-3.5 shrink-0 text-subtle" />
+              <FileTypeIcon path={f.path} className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate font-medium text-foreground">{f.fileName}</span>
               <span className="truncate font-mono text-[11px] text-subtle">{f.path}</span>
             </button>

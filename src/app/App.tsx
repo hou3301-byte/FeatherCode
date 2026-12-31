@@ -9,7 +9,6 @@ import {
   ChevronRight,
   Download,
   Eye,
-  FileCode2,
   FileDiff,
   GitBranch,
   Maximize2,
@@ -19,6 +18,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
+import { FileTypeIcon } from "@/components/FileTypeIcon";
 import { useAppStore } from "@/stores/useAppStore";
 import { deriveThreadTitle } from "@/i18n/zhCN";
 import { codexService, isTauriRuntime } from "@/services/codexService";
@@ -785,7 +785,7 @@ export const App: React.FC = () => {
                           >
                             {statusBadge.text}
                           </span>
-                          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-subtle group-hover:text-accent" />
+                          <FileTypeIcon path={f.path} className="h-3.5 w-3.5 shrink-0" />
                           <span className="shrink-0 font-medium text-foreground group-hover:text-accent">
                             {f.fileName}
                           </span>

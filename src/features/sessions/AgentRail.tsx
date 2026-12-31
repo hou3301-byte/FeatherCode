@@ -86,9 +86,7 @@ export const AgentRail: React.FC<AgentRailProps> = ({
                 <span
                   aria-hidden="true"
                   data-active-indicator="true"
-                  className={`pointer-events-none absolute left-0 h-5 w-[3px] rounded-r-full ${
-                    isAgy ? "bg-accent" : "bg-codex"
-                  }`}
+                  className="pointer-events-none absolute left-0 h-5 w-[3px] rounded-r-full bg-accent"
                 />
               )}
 
@@ -99,20 +97,18 @@ export const AgentRail: React.FC<AgentRailProps> = ({
                 title={`${engineLabel} · ${p.name}（${statusDesc}）${shortcutHint}`}
                 className={`group relative flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl transition-all ${
                   isActive
-                    ? isAgy
-                      ? "bg-accent-subtle text-accent ring-1 ring-accent/35"
-                      : "bg-codex-subtle text-codex ring-1 ring-codex/35"
+                    ? "bg-surface text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.08] dark:bg-white/[0.11] dark:ring-white/[0.14]"
                     : "text-muted hover:bg-surface/75 hover:text-foreground"
                 }`}
               >
                 <AgentIcon
                   kind={p.agentKind}
-                  className={`size-[21px] shrink-0 ${isAgy ? "text-accent" : "text-codex"}`}
+                  className={`size-[20px] shrink-0 ${isAgy ? "text-agy" : "text-codex"}`}
                 />
 
                 <span
-                  className={`max-w-[38px] truncate text-[10.5px] leading-none font-medium tracking-tight ${
-                    isActive ? "text-foreground" : "text-subtle group-hover:text-muted"
+                  className={`max-w-[38px] truncate text-[10px] leading-none font-medium tracking-tight ${
+                    isActive ? "text-foreground" : "text-subtle group-hover:text-foreground/80"
                   }`}
                 >
                   {hostBadge}
@@ -130,18 +126,12 @@ export const AgentRail: React.FC<AgentRailProps> = ({
                 {/* 右下角：连接健康与运行中呼吸状态点（不给非选中图标套大外框） */}
                 <span className="pointer-events-none absolute right-1 bottom-1 flex h-2 w-2 items-center justify-center">
                   {isRunning && (
-                    <span
-                      className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
-                        isAgy ? "bg-accent" : "bg-codex"
-                      }`}
-                    />
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-55" />
                   )}
                   <span
                     className={`relative h-1.5 w-1.5 rounded-full ring-1 ring-sidebar ${
                       isRunning
-                        ? isAgy
-                          ? "bg-accent"
-                          : "bg-codex"
+                        ? "bg-accent"
                         : isConnected
                           ? "bg-success"
                           : isConnecting

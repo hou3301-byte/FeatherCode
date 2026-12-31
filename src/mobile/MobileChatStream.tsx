@@ -7,13 +7,13 @@ import {
   Check,
   ChevronRight,
   Copy,
-  FileCode2,
   FileDiff,
   Loader2,
   MessageSquarePlus,
   Minimize2,
   Quote,
 } from "lucide-react";
+import { FileTypeIcon } from "@/components/FileTypeIcon";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { extractTurnPromptAnchors, PromptJumpRail } from "@/components/PromptJumpRail";
 import {
@@ -97,7 +97,7 @@ const MobileTurnFileChangesCard: React.FC<{
               className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs active:bg-surface-hover"
             >
               <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-subtle" />
+                <FileTypeIcon path={f.path} className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate font-mono text-[11.5px] text-foreground">
                   {f.displayPath}
                 </span>

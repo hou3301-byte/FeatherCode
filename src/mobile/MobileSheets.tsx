@@ -7,16 +7,14 @@ import {
   Copy,
   Download,
   ExternalLink,
-  FileCode2,
   FileDiff,
-  FileText,
-  Folder,
   Gauge,
   Loader2,
   RefreshCw,
   X,
 } from "lucide-react";
-import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { FileTypeIcon } from "@/components/FileTypeIcon";
+import { RichFilePreview } from "@/components/RichFilePreview";
 import { parseUnifiedDiff } from "@/features/diff/diffParser";
 import type { EnvConnectionSnapshot, GitWorkspaceSnapshot } from "@/types/codex";
 import type { MobileFilePreviewData } from "./api";
@@ -115,6 +113,7 @@ export const MobileDiffSheet: React.FC<MobileDiffSheetProps> = ({
                         ) : (
                           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle" />
                         )}
+                        <FileTypeIcon path={f.path} className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">{f.path}</span>
                       </span>
                       <span className="shrink-0 font-mono text-[11px]">
@@ -297,12 +296,6 @@ interface MobileFilePreviewSheetProps {
   onOpenPath: (path: string) => void;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
   open,
   loading,
@@ -340,11 +333,11 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
         {/* 顶栏 */}
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
-            {file?.fileKind === "directory" ? (
-              <Folder className="h-4 w-4 shrink-0 text-accent" />
-            ) : (
-              <FileCode2 className="h-4 w-4 shrink-0 text-accent" />
-            )}
+            <FileTypeIcon
+              path={file?.path || fileName}
+              isDirectory={file?.fileKind === "directory"}
+              className="h-4 w-4 shrink-0"
+            />
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold text-foreground">{fileName}</div>
               {file?.path && (
@@ -435,11 +428,11 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
                     className="flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-left text-xs active:bg-surface-hover"
                   >
                     <span className="flex min-w-0 items-center gap-2 text-foreground">
-                      {entry.isDirectory ? (
-                        <Folder className="h-4 w-4 shrink-0 text-accent" />
-                      ) : (
-                        <FileText className="h-4 w-4 shrink-0 text-muted" />
-                      )}
+                      <FileTypeIcon
+                        path={entry.name}
+                        isDirectory={entry.isDirectory}
+                        className="h-4 w-4 shrink-0"
+                      />
                       <span className="truncate font-medium">{entry.name}</span>
                     </span>
                     <ChevronRight className="h-3.5 w-3.5 shrink-0 text-subtle" />
@@ -447,46 +440,28 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
                 ))
               )}
             </div>
-          ) : file.fileKind === "image" && file.dataBase64 ? (
-            <div className="flex flex-col items-center gap-3 py-2">
-              <img
-                src={`data:${file.mimeType};base64,${file.dataBase64}`}
-                alt={fileName}
-                className="max-h-[65dvh] max-w-full rounded-xl border border-border bg-surface object-contain"
-              />
-              <span className="text-[11px] text-subtle">
-                {file.mimeType} · {formatBytes(file.sizeBytes)}
-              </span>
-            </div>
-          ) : file.fileKind === "pdf" || file.fileKind === "binary" ? (
-            <div className="flex flex-col items-center justify-center gap-3 py-14 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-accent-subtle text-accent">
-                <FileText className="h-7 w-7" />
-              </div>
-              <div className="text-sm font-semibold text-foreground">{fileName}</div>
-              <div className="text-xs text-muted">
-                {file.fileKind === "pdf" ? "PDF 文档" : "Office / 二进制文件"} ·{" "}
-                {formatBytes(file.sizeBytes)}
-              </div>
-              <p className="max-w-xs text-xs leading-relaxed text-subtle">
-                点击下方按钮将使用手机浏览器原生视图打开或下载查看完整文档。
-              </p>
-              {rawUrl ? (
-                <a
-                  href={rawUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg"
-                >
-                  {file.fileKind === "pdf" ? (
-                    <ExternalLink className="h-4 w-4" />
-                  ) : (
-                    <Download className="h-4 w-4" />
-                  )}
-                  {file.fileKind === "pdf" ? "在浏览器中预览 PDF" : "下载 / 用系统应用查看"}
-                </a>
-              ) : (
-                onDownloadRaw && (
+          ) : (
+            <RichFilePreview
+              file={file}
+              onOpenFile={onOpenPath}
+              showHeader={false}
+              rawModeOverride={isMarkdown ? mdRawMode : undefined}
+              binaryFallbackAction={
+                rawUrl ? (
+                  <a
+                    href={rawUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg"
+                  >
+                    {file.fileKind === "pdf" ? (
+                      <ExternalLink className="h-4 w-4" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    {file.fileKind === "pdf" ? "在浏览器中预览 PDF" : "下载 / 用系统应用查看"}
+                  </a>
+                ) : onDownloadRaw ? (
                   <button
                     type="button"
                     disabled={downloading}
@@ -513,35 +488,9 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
                         ? "解密并在浏览器预览 PDF"
                         : "端到端解密下载查看"}
                   </button>
-                )
-              )}
-            </div>
-          ) : isMarkdown && !mdRawMode ? (
-            <div className="min-w-0 overflow-x-hidden pb-6 text-[14.5px] leading-relaxed text-foreground">
-              <MarkdownRenderer
-                content={file.content}
-                baseDir={
-                  file.path.includes("/")
-                    ? file.path.slice(0, file.path.lastIndexOf("/"))
-                    : null
-                }
-                onFileClick={onOpenPath}
-              />
-              {file.truncated && (
-                <div className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-[11px] text-warning">
-                  文件较大，当前仅预览前 256 KB，可点击右上角外链查看完整原文。
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-border bg-surface p-3 font-mono text-[12px] leading-[1.6] text-foreground">
-              <pre className="m-0 whitespace-pre">{file.content}</pre>
-              {file.truncated && (
-                <div className="mt-3 border-t border-border pt-2 font-sans text-[11px] text-warning">
-                  文件较大，仅展示前 256 KB，可点击右上角按钮查看完整文件。
-                </div>
-              )}
-            </div>
+                ) : undefined
+              }
+            />
           )}
         </div>
       </div>

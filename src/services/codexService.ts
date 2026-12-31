@@ -150,6 +150,9 @@ export const codexService = {
   openFileInSystem: (envId: string, workspaceRoot: string, targetPath: string) =>
     invoke<string>("open_file_in_system", { envId, workspaceRoot, targetPath }),
 
+  registerHtmlPreview: (html: string) =>
+    invoke<string>("register_html_preview", { html }),
+
   readLocalImageAttachment: (filePath: string) =>
     invoke<{
       path: string;

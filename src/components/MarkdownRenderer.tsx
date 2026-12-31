@@ -3,28 +3,14 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import hljs from "highlight.js/lib/core";
-import typescript from "highlight.js/lib/languages/typescript";
-import javascript from "highlight.js/lib/languages/javascript";
-import rust from "highlight.js/lib/languages/rust";
-import python from "highlight.js/lib/languages/python";
-import bash from "highlight.js/lib/languages/bash";
-import json from "highlight.js/lib/languages/json";
-import css from "highlight.js/lib/languages/css";
-import xml from "highlight.js/lib/languages/xml";
-import sql from "highlight.js/lib/languages/sql";
-import yaml from "highlight.js/lib/languages/yaml";
-import go from "highlight.js/lib/languages/go";
-import diff from "highlight.js/lib/languages/diff";
-import markdown from "highlight.js/lib/languages/markdown";
+import { highlightCode } from "@/utils/codeHighlight";
+import { FileTypeIcon } from "./FileTypeIcon";
+import { ImageLightbox } from "./ImageLightbox";
 import {
   AlertTriangle,
   Check,
   Copy,
   ExternalLink,
-  FileArchive,
-  FileCode2,
-  FileText,
   Flame,
   Image as ImageIcon,
   Info,
@@ -34,32 +20,6 @@ import {
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
-
-hljs.registerLanguage("ts", typescript);
-hljs.registerLanguage("tsx", typescript);
-hljs.registerLanguage("typescript", typescript);
-hljs.registerLanguage("js", javascript);
-hljs.registerLanguage("jsx", javascript);
-hljs.registerLanguage("javascript", javascript);
-hljs.registerLanguage("rust", rust);
-hljs.registerLanguage("rs", rust);
-hljs.registerLanguage("python", python);
-hljs.registerLanguage("py", python);
-hljs.registerLanguage("bash", bash);
-hljs.registerLanguage("sh", bash);
-hljs.registerLanguage("shell", bash);
-hljs.registerLanguage("zsh", bash);
-hljs.registerLanguage("json", json);
-hljs.registerLanguage("css", css);
-hljs.registerLanguage("html", xml);
-hljs.registerLanguage("xml", xml);
-hljs.registerLanguage("sql", sql);
-hljs.registerLanguage("yaml", yaml);
-hljs.registerLanguage("yml", yaml);
-hljs.registerLanguage("go", go);
-hljs.registerLanguage("diff", diff);
-hljs.registerLanguage("markdown", markdown);
-hljs.registerLanguage("md", markdown);
 
 export interface MarkdownMediaContextValue {
   /** 安全解析本地/远程工作区及 AGY 产物图片路径，返回 data:image/... URL */
@@ -290,17 +250,7 @@ interface MarkdownRendererProps {
 const CodeBlock: React.FC<{ language?: string; code: string }> = ({ language, code }) => {
   const [copied, setCopied] = useState(false);
 
-  const highlighted = useMemo(() => {
-    const lang = language?.toLowerCase().trim();
-    if (lang && hljs.getLanguage(lang)) {
-      try {
-        return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }, [code, language]);
+  const highlighted = useMemo(() => highlightCode(code, language), [code, language]);
 
   const handleCopy = async () => {
     try {
@@ -405,24 +355,14 @@ const MarkdownImage: React.FC<{
     };
   }, [filePath, resolveLocalImage, retrySeq]);
 
-  const renderLightbox = (imgSrc: string, caption: string) =>
-    lightboxOpen ? (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={caption}
-        onClick={() => setLightboxOpen(false)}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-xs"
-      >
-        <img
-          src={imgSrc}
-          alt={caption}
-          referrerPolicy="no-referrer"
-          onClick={(e) => e.stopPropagation()}
-          className="max-h-[88vh] max-w-[90vw] rounded-2xl border border-white/15 object-contain shadow-2xl"
-        />
-      </div>
-    ) : null;
+  const renderLightbox = (imgSrc: string, caption: string) => (
+    <ImageLightbox
+      open={lightboxOpen}
+      src={imgSrc}
+      alt={caption}
+      onClose={() => setLightboxOpen(false)}
+    />
+  );
 
   // 1. 内嵌 data:image/ 或 blob: 图片直接展示
   if (isInlineData) {
@@ -662,28 +602,23 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               const extracted = extractFileHrefPath(href);
               if (extracted) {
                 const filePath = resolveRelativeToBase(extracted, baseDir);
-                const isDoc = /\.(md|markdown|txt)$/i.test(filePath);
-                const isArchive = /\.(zip|tar|gz|tgz|7z|rar)$/i.test(filePath);
                 return (
                   <button
                     type="button"
                     onClick={() => onFileClick?.(filePath)}
-                    title={`点击打开文件：${filePath}`}
-                    className="mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 align-baseline font-medium text-accent underline decoration-accent/45 underline-offset-3 transition-colors hover:bg-accent-subtle hover:decoration-accent"
+                    title={`点击预览文件：${filePath}`}
+                    className="group mx-[2px] inline cursor-pointer break-words rounded-[6px] bg-surface-elevated/90 px-1.5 py-[1px] text-left align-baseline text-[0.92em] font-medium leading-[1.45] text-foreground/92 no-underline ring-1 ring-inset ring-black/[0.07] transition-all duration-150 hover:bg-surface hover:text-foreground hover:shadow-[0_1px_3px_rgba(0,0,0,0.06)] hover:ring-black/[0.15] active:scale-[0.99] dark:bg-white/[0.065] dark:ring-white/[0.11] dark:hover:bg-white/[0.12] dark:hover:ring-white/[0.24]"
                   >
-                    {isArchive ? (
-                      <FileArchive className="inline h-3.5 w-3.5 shrink-0 opacity-85" />
-                    ) : isDoc ? (
-                      <FileText className="inline h-3.5 w-3.5 shrink-0 opacity-85" />
-                    ) : (
-                      <FileCode2 className="inline h-3.5 w-3.5 shrink-0 opacity-85" />
-                    )}
-                    <span>{children}</span>
+                    <FileTypeIcon
+                      path={filePath}
+                      className="mr-1 inline-block h-[13.5px] w-[13.5px] shrink-0 align-[-2.5px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
+                    />
+                    <span className="break-words">{children}</span>
                   </button>
                 );
               }
               if (!isSafeHref(href)) {
-                return <span className="text-muted underline">{children}</span>;
+                return <span className="text-muted">{children}</span>;
               }
               const targetHref = href!;
               const isHash = targetHref.trim().startsWith("#");
@@ -698,10 +633,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
                       openExternalUrl(targetHref);
                     }
                   }}
-                  className="inline-flex items-center gap-0.5 font-medium text-accent hover:underline"
+                  className="inline items-center rounded-[5px] px-[2px] font-medium text-codex underline decoration-codex/30 decoration-[1px] underline-offset-[3px] transition-colors duration-150 hover:bg-codex-subtle hover:decoration-codex/85"
                 >
                   {children}
-                  {!isHash && <ExternalLink className="inline h-3 w-3 opacity-75" />}
+                  {!isHash && (
+                    <ExternalLink className="ml-0.5 inline-block h-[11.5px] w-[11.5px] align-[-1.5px] opacity-65" />
+                  )}
                 </a>
               );
             },
@@ -749,9 +686,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
                       onFileClick(resolveRelativeToBase(rawText.replace(/:\d+(?:-\d+)?$/, ""), baseDir))
                     }
                     title={`在右侧预览文件：${rawText}`}
-                    className="mx-0.5 inline-flex max-w-full items-center gap-1 break-all rounded-md border border-accent/25 bg-accent-subtle px-1.5 py-0.2 text-left align-baseline font-mono text-[0.86em] font-medium text-accent transition-colors hover:bg-accent/20"
+                    className="group mx-[2px] inline max-w-full cursor-pointer break-all rounded-[6px] bg-surface-elevated/90 px-1.5 py-[1px] text-left align-baseline font-mono text-[0.86em] font-medium text-foreground/90 ring-1 ring-inset ring-black/[0.07] transition-all duration-150 hover:bg-surface hover:text-foreground hover:shadow-[0_1px_3px_rgba(0,0,0,0.06)] hover:ring-black/[0.15] dark:bg-white/[0.065] dark:ring-white/[0.11] dark:hover:bg-white/[0.12] dark:hover:ring-white/[0.24]"
                   >
-                    <FileCode2 className="h-3 w-3 shrink-0" />
+                    <FileTypeIcon
+                      path={rawText}
+                      className="mr-1 inline-block h-[13px] w-[13px] shrink-0 align-[-2px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
+                    />
                     <span className="break-all">{rawText}</span>
                   </button>
                 );

@@ -1,7 +1,7 @@
 {
   "name": "feathercode",
   "private": true,
-  "version": "0.3.11",
+  "version": "0.3.12",
   "type": "module",
   "description": "FeatherCode - 轻量级个人专属 Codex macOS 桌面客户端",
   "scripts": {
@@ -39,8 +39,11 @@
     "@xterm/xterm": "^6.0.0",
     "clsx": "^2.1.1",
     "highlight.js": "^11.11.1",
+    "jszip": "^3.10.2",
     "katex": "^0.16.22",
     "lucide-react": "^0.511.0",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

@@ -12,10 +12,45 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::State;
 use uuid::Uuid;
+
+pub struct HtmlPreviewStore {
+    entries: Mutex<Vec<(String, Vec<u8>)>>,
+}
+
+impl Default for HtmlPreviewStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HtmlPreviewStore {
+    pub fn new() -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn insert(&self, html: String) -> String {
+        let id = Uuid::new_v4().to_string();
+        let bytes = html.into_bytes();
+        if let Ok(mut list) = self.entries.lock() {
+            list.push((id.clone(), bytes));
+            while list.len() > 16 {
+                list.remove(0);
+            }
+        }
+        id
+    }
+
+    pub fn get(&self, id: &str) -> Option<Vec<u8>> {
+        let list = self.entries.lock().ok()?;
+        list.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
+    }
+}
 
 pub struct AppState {
     pub store: Arc<LocalStore>,
@@ -23,6 +58,17 @@ pub struct AppState {
     pub terminals: Arc<TerminalManager>,
     pub companion: Arc<CompanionGateway>,
     pub diagnostics: Arc<DiagnosticsStore>,
+    pub html_previews: Arc<HtmlPreviewStore>,
+}
+
+/// 将前端要预览的 HTML 内容存入零端口内存缓存，返回独立 Origin 的 `fcpreview://` 地址
+#[tauri::command]
+pub fn register_html_preview(state: State<'_, AppState>, html: String) -> Result<String, String> {
+    if html.len() > 5 * 1024 * 1024 {
+        return Err("HTML 内容超过 5 MB 预览上限".to_string());
+    }
+    let id = state.html_previews.insert(html);
+    Ok(format!("fcpreview://localhost/{}.html", id))
 }
 
 #[derive(Debug, Deserialize)]
@@ -618,8 +664,21 @@ pub fn detect_file_preview_kind(path: &str, bytes: &[u8]) -> (&'static str, &'st
             )
         }
         "ppt" => return ("binary", "application/vnd.ms-powerpoint"),
-        "zip" | "tar" | "gz" | "7z" | "rar" | "dmg" | "pkg" | "sqlite" | "db" | "mp4" | "mov"
-        | "mp3" | "wav" | "wasm" | "exe" | "dylib" => return ("binary", "application/octet-stream"),
+        "mp4" => return ("binary", "video/mp4"),
+        "webm" => return ("binary", "video/webm"),
+        "mov" => return ("binary", "video/quicktime"),
+        "mp3" => return ("binary", "audio/mpeg"),
+        "wav" => return ("binary", "audio/wav"),
+        "m4a" => return ("binary", "audio/mp4"),
+        "ogg" => return ("binary", "audio/ogg"),
+        "flac" => return ("binary", "audio/flac"),
+        "zip" | "tar" | "gz" | "7z" | "rar" | "dmg" | "pkg" | "sqlite" | "db" | "wasm"
+        | "exe" | "dylib" => return ("binary", "application/octet-stream"),
+        "html" | "htm" => return ("text", "text/html"),
+        "csv" => return ("text", "text/csv"),
+        "tsv" => return ("text", "text/tab-separated-values"),
+        "json" => return ("text", "application/json"),
+        "md" | "markdown" => return ("text", "text/markdown"),
         _ => {}
     }
 
@@ -704,11 +763,32 @@ pub async fn read_local_image_attachment(file_path: String) -> Result<Value, Str
         .map_err(|e| format!("读取图片任务异常：{}", e))?
 }
 
+pub const MAX_INLINE_PREVIEW_BYTES: usize = 25 * 1024 * 1024;
+
+/// 判断二进制 MIME 类型是否支持前端内嵌预览（Word/PPT/Excel/音视频）
+fn supports_inline_binary_preview(mime_type: &str) -> bool {
+    matches!(
+        mime_type,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "video/mp4"
+            | "video/webm"
+            | "video/quicktime"
+            | "audio/mpeg"
+            | "audio/wav"
+            | "audio/mp4"
+            | "audio/ogg"
+            | "audio/flac"
+    )
+}
+
 pub async fn read_workspace_preview_inner(
     manager: &EnvironmentManager,
     env_id: &str,
     workspace_root: &str,
     target_path: &str,
+    include_binary_preview: bool,
 ) -> Result<Value, String> {
     let (checked, artifact) = manager.preview_target(env_id, workspace_root, target_path).await?;
 
@@ -796,27 +876,43 @@ pub async fn read_workspace_preview_inner(
                 "truncated": too_large
             }))
         }
-        "pdf" => Ok(json!({
-            "path": checked,
-            "fileKind": "pdf",
-            "mimeType": mime_type,
-            "content": "",
-            "dataBase64": Value::Null,
-            "sizeBytes": bytes.len(),
-            "truncated": false
-        })),
-        "binary" => Ok(json!({
-            "path": checked,
-            "fileKind": "binary",
-            "mimeType": mime_type,
-            "content": "",
-            "dataBase64": Value::Null,
-            "sizeBytes": bytes.len(),
-            "truncated": false
-        })),
+        "pdf" => {
+            let inline_ok = include_binary_preview && bytes.len() <= MAX_INLINE_PREVIEW_BYTES;
+            Ok(json!({
+                "path": checked,
+                "fileKind": "pdf",
+                "mimeType": mime_type,
+                "content": "",
+                "dataBase64": if inline_ok { json!(BASE64.encode(&bytes)) } else { Value::Null },
+                "sizeBytes": bytes.len(),
+                "truncated": include_binary_preview && !inline_ok
+            }))
+        }
+        "binary" => {
+            let inline_ok = include_binary_preview
+                && supports_inline_binary_preview(mime_type)
+                && bytes.len() <= MAX_INLINE_PREVIEW_BYTES;
+            Ok(json!({
+                "path": checked,
+                "fileKind": "binary",
+                "mimeType": mime_type,
+                "content": "",
+                "dataBase64": if inline_ok { json!(BASE64.encode(&bytes)) } else { Value::Null },
+                "sizeBytes": bytes.len(),
+                "truncated": include_binary_preview
+                    && supports_inline_binary_preview(mime_type)
+                    && bytes.len() > MAX_INLINE_PREVIEW_BYTES
+            }))
+        }
         _ => {
-            let truncated = bytes.len() > 262_144;
-            let slice = if truncated { &bytes[..262_144] } else { &bytes[..] };
+            // HTML 报告/可视化单文件常超过 256KB，放宽至 2MB 避免截断闭合标签导致白屏
+            let max_text_bytes = if mime_type == "text/html" {
+                2 * 1024 * 1024
+            } else {
+                262_144
+            };
+            let truncated = bytes.len() > max_text_bytes;
+            let slice = if truncated { &bytes[..max_text_bytes] } else { &bytes[..] };
             let text = String::from_utf8_lossy(slice).into_owned();
             Ok(json!({
                 "path": checked,
@@ -838,7 +934,7 @@ pub async fn workspace_read_file(
     workspace_root: String,
     target_path: String,
 ) -> Result<Value, String> {
-    read_workspace_preview_inner(&state.manager, &env_id, &workspace_root, &target_path).await
+    read_workspace_preview_inner(&state.manager, &env_id, &workspace_root, &target_path, true).await
 }
 
 /// 使用 macOS 原生默认应用（Preview / Excel / Word / WPS / Numbers 等）打开本机或远程交付文件

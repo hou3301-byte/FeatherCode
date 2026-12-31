@@ -8,6 +8,7 @@ import {
   Rows3,
   ShieldCheck,
 } from "lucide-react";
+import { FileTypeIcon } from "@/components/FileTypeIcon";
 import {
   buildSideBySideRows,
   classifyChangesByOrigin,
@@ -263,6 +264,7 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
                           <span className={`shrink-0 text-[10px] font-semibold ${st.cls}`}>
                             {st.text}
                           </span>
+                          <FileTypeIcon path={f.path} className="h-3.5 w-3.5 shrink-0" />
                           <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
                             {displayPath}
                           </span>
@@ -284,10 +286,11 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-elevated/60 px-3 py-1.5 text-xs">
                 <div
-                  className="min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground"
+                  className="flex min-w-0 items-center gap-1.5 font-mono text-[11.5px] font-medium text-foreground"
                   title={activeFile.path}
                 >
-                  {formatDisplayDiffPath(activeFile.path, cwd)}
+                  <FileTypeIcon path={activeFile.path} className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{formatDisplayDiffPath(activeFile.path, cwd)}</span>
                 </div>
                 <button
                   type="button"

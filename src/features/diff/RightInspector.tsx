@@ -1,13 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
-  Check,
   ChevronDown,
   ChevronRight,
-  Copy,
-  ExternalLink,
-  FileCode2,
   FileDiff,
-  FileText,
   Folder,
   Gauge,
   GitBranch,
@@ -20,7 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { codexService, isTauriRuntime } from "@/services/codexService";
-import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { FileTypeIcon } from "@/components/FileTypeIcon";
+import { RichFilePreview } from "@/components/RichFilePreview";
 import { SideChatPanel, type SideChatQuote } from "@/features/chat/SideChatPanel";
 import { DiffPanel } from "./DiffPanel";
 import { InteractiveTerminal } from "@/features/terminal/InteractiveTerminal";
@@ -146,9 +142,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   // MCP 展开状态
   const [expandedMcp, setExpandedMcp] = useState<Record<string, boolean>>({});
-  // 文件预览视图模式（.md 支持排版/源码切换）与复制反馈
-  const [previewRawMode, setPreviewRawMode] = useState(false);
-  const [previewCopied, setPreviewCopied] = useState(false);
 
   const loadDirectory = async (dirPath: string) => {
     if (!envId || !cwd || !connected || !isTauriRuntime()) return;
@@ -208,13 +201,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const renderTree = (dirPath: string, depth = 0): React.ReactNode => {
     const list = dirEntries[dirPath] ?? [];
     return list.map((node) => (
-      <div key={node.path}>
+      <div key={node.path} className="px-1.5">
         <button
           type="button"
           onClick={() => (node.isDirectory ? toggleDir(node.path) : void onOpenFile(node.path))}
           style={{ paddingLeft: `${depth * 14 + 8}px` }}
-          className={`flex w-full items-center gap-1.5 py-1 pr-2 text-left text-xs transition-colors hover:bg-surface-hover ${
-            previewFile?.path === node.path ? "bg-accent-subtle text-accent" : "text-foreground"
+          className={`flex w-full items-center gap-1.5 rounded-md py-[5px] pr-2 text-left text-[12.5px] transition-all ${
+            previewFile?.path === node.path
+              ? "bg-surface font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-inset ring-black/[0.06] dark:bg-white/[0.10] dark:ring-white/[0.12]"
+              : "text-foreground/85 hover:bg-surface/70 hover:text-foreground"
           }`}
         >
           {node.isDirectory ? (
@@ -226,12 +221,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           ) : (
             <span className="w-3 shrink-0" />
           )}
-          {node.isDirectory ? (
-            <Folder className="h-3.5 w-3.5 shrink-0 text-muted" />
-          ) : (
-            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-subtle" />
-          )}
-          <span className="truncate font-mono text-[11.5px]">{node.name}</span>
+          <FileTypeIcon
+            path={node.name}
+            isDirectory={node.isDirectory}
+            open={Boolean(expandedDirs[node.path])}
+            className="h-4 w-4 shrink-0"
+          />
+          <span className="truncate">{node.name}</span>
         </button>
         {node.isDirectory && expandedDirs[node.path] && renderTree(node.path, depth + 1)}
       </div>
@@ -261,10 +257,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               aria-pressed={activeTab === tab.id}
               title={tab.label}
               aria-label={tab.label}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] transition-colors ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] transition-all ${
                 activeTab === tab.id
-                  ? "bg-surface-hover font-medium text-foreground"
-                  : "text-muted hover:bg-surface-hover hover:text-foreground"
+                  ? "bg-surface font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-inset ring-black/[0.06] dark:bg-white/[0.10] dark:ring-white/[0.12]"
+                  : "text-muted hover:bg-surface/70 hover:text-foreground"
               }`}
             >
               {tab.icon}
@@ -335,20 +331,20 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         {activeTab === "files" && (
           <div data-selection-quote-zone="文件预览" className="flex h-full flex-col">
-            <div className="border-b border-border p-2">
-              <div className="flex items-center gap-1.5 rounded border border-border bg-background px-2 py-1">
-                <Search className="h-3.5 w-3.5 text-subtle" />
+            <div className="border-b border-border/75 p-2.5">
+              <div className="flex h-8 items-center gap-1.5 rounded-lg border border-border/85 bg-surface px-2.5 shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-colors focus-within:border-accent/55 focus-within:ring-2 focus-within:ring-accent/12">
+                <Search className="h-3.5 w-3.5 shrink-0 text-subtle" />
                 <input
                   type="text"
                   value={fileSearch}
                   onChange={(e) => setFileSearch(e.target.value)}
                   placeholder="模糊搜索工作区文件..."
-                  className="w-full bg-transparent text-xs text-foreground outline-none"
+                  className="w-full bg-transparent text-[12px] text-foreground placeholder:text-subtle outline-none"
                 />
               </div>
             </div>
             <div className="flex min-h-0 flex-1 flex-col">
-              <div className="max-h-56 shrink-0 overflow-y-auto border-b border-border py-1">
+              <div className="max-h-56 shrink-0 overflow-y-auto border-b border-border/75 py-1.5">
                 {!cwd ? (
                   <div className="p-3 text-xs text-subtle">请先选择工作目录</div>
                 ) : fileSearch.trim() ? (
@@ -360,12 +356,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         key={f.path}
                         type="button"
                         onClick={() => void onOpenFile(f.path)}
-                        className="flex w-full items-center gap-1.5 px-3 py-1 text-left text-xs hover:bg-surface-hover"
+                        className="mx-1.5 flex w-[calc(100%-12px)] items-center gap-1.5 rounded-md px-2.5 py-[5px] text-left text-[12.5px] text-foreground/85 transition-colors hover:bg-surface/70 hover:text-foreground"
                       >
-                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-subtle" />
-                        <span className="truncate font-mono text-[11.5px] text-foreground">
-                          {f.path}
-                        </span>
+                        <FileTypeIcon path={f.path} className="h-4 w-4 shrink-0" />
+                        <span className="truncate">{f.path}</span>
                       </button>
                     ))
                   )
@@ -375,179 +369,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </div>
               <div className="flex min-h-0 flex-1 flex-col">
                 {previewFile ? (
-                  (() => {
-                    const kind = previewFile.fileKind ?? "text";
-                    const isMarkdown = kind === "text" && /\.(md|markdown)$/i.test(previewFile.path);
-                    const isTextDoc =
-                      kind === "text" && /\.(txt|md|markdown|log|csv|tsv)$/i.test(previewFile.path);
-                    const ext = (previewFile.path.split(".").pop() || "").toUpperCase();
-                    const formatLabel =
-                      ext === "DOCX" || ext === "DOC"
-                        ? "Word 文档"
-                        : ext === "XLSX" || ext === "XLS"
-                          ? "Excel 表格"
-                          : ext === "PPTX" || ext === "PPT"
-                            ? "PPT 演示文稿"
-                            : ext === "PDF"
-                              ? "PDF 文档"
-                              : ext
-                                ? `${ext} 文件`
-                                : "二进制文件";
-                    return (
-                      <>
-                        <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-elevated/60 px-3 py-1.5 text-[11px]">
-                          <span
-                            className="truncate font-mono text-foreground"
-                            title={previewFile.path}
-                          >
-                            {previewFile.path.split("/").pop() || previewFile.path}
-                          </span>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {isMarkdown && (
-                              <button
-                                type="button"
-                                onClick={() => setPreviewRawMode((v) => !v)}
-                                className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-[10.5px] text-muted hover:bg-surface-hover hover:text-foreground"
-                              >
-                                {previewRawMode ? "排版" : "源码"}
-                              </button>
-                            )}
-                            {kind === "text" && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await navigator.clipboard.writeText(previewFile.content);
-                                    setPreviewCopied(true);
-                                    setTimeout(() => setPreviewCopied(false), 1500);
-                                  } catch {
-                                    // ignore
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-muted hover:bg-surface-hover hover:text-foreground"
-                                title="复制文件内容"
-                              >
-                                {previewCopied ? (
-                                  <Check className="h-3 w-3 text-success" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                              </button>
-                            )}
-                            {onOpenFileInSystem && (
-                              <button
-                                type="button"
-                                onClick={() => void onOpenFileInSystem(previewFile.path)}
-                                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-1.5 py-0.5 text-[10.5px] text-muted hover:bg-surface-hover hover:text-foreground"
-                                title="使用 macOS 系统默认应用打开（预览 / Excel / Word / WPS 等）"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                                <span>系统打开</span>
-                              </button>
-                            )}
-                            <span className="text-subtle">
-                              {(previewFile.sizeBytes / 1024).toFixed(1)} KB
-                              {previewFile.truncated ? "（已截断）" : ""}
-                            </span>
-                          </div>
-                        </div>
-
-                        {kind === "directory" ? (
-                          <div className="flex-1 overflow-auto p-3">
-                            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-surface-elevated/70 px-3 py-2 text-[11px] text-muted">
-                              <span className="truncate font-mono" title={previewFile.path}>
-                                {previewFile.path}
-                              </span>
-                              <span className="shrink-0">
-                                {previewFile.entries?.length ?? 0} 项
-                              </span>
-                            </div>
-                            <div className="space-y-1">
-                              {(previewFile.entries ?? []).map((entry) => (
-                                <button
-                                  key={entry.path}
-                                  type="button"
-                                  onClick={() => void onOpenFile(entry.path)}
-                                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs transition-colors hover:bg-surface-hover"
-                                >
-                                  {entry.isDirectory ? (
-                                    <Folder className="h-4 w-4 shrink-0 text-accent" />
-                                  ) : (
-                                    <FileText className="h-4 w-4 shrink-0 text-subtle" />
-                                  )}
-                                  <span className="truncate font-medium text-foreground">
-                                    {entry.name}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        ) : kind === "image" && previewFile.dataBase64 ? (
-                          <div className="flex flex-1 items-center justify-center overflow-auto bg-surface-elevated/40 p-4">
-                            <img
-                              src={`data:${previewFile.mimeType || "image/png"};base64,${previewFile.dataBase64}`}
-                              alt={previewFile.path.split("/").pop() || "图片预览"}
-                              className="max-h-full max-w-full rounded-xl border border-border/80 object-contain shadow-xs"
-                            />
-                          </div>
-                        ) : kind === "pdf" || kind === "binary" ? (
-                          <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
-                            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-accent-subtle text-accent">
-                              <FileText className="h-7 w-7" />
-                            </div>
-                            <div className="max-w-sm space-y-1">
-                              <div className="break-all text-sm font-semibold text-foreground">
-                                {previewFile.path.split("/").pop() || previewFile.path}
-                              </div>
-                              <div className="text-xs text-muted">
-                                {formatLabel} · {(previewFile.sizeBytes / 1024).toFixed(1)} KB
-                              </div>
-                              <div className="break-all pt-1 font-mono text-[10.5px] text-subtle">
-                                {previewFile.path}
-                              </div>
-                            </div>
-                            <p className="max-w-xs text-xs leading-relaxed text-subtle">
-                              {kind === "pdf"
-                                ? "点击下方按钮将使用 macOS 系统「预览 (Preview)」高清打开该 PDF 文档。"
-                                : "该格式为 Office / 二进制文档，无法按纯文本展示。可直接调用 macOS 系统默认应用完整查看。"}
-                            </p>
-                            {onOpenFileInSystem && (
-                              <button
-                                type="button"
-                                onClick={() => void onOpenFileInSystem(previewFile.path)}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-medium text-accent-fg shadow-xs transition-colors hover:bg-accent-hover"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                                <span>{kind === "pdf" ? "用系统预览打开 PDF" : "用系统应用打开"}</span>
-                              </button>
-                            )}
-                          </div>
-                        ) : isMarkdown && !previewRawMode ? (
-                          <div className="flex-1 overflow-auto px-4 py-3 text-foreground">
-                            <MarkdownRenderer
-                              content={previewFile.content}
-                              baseDir={
-                                previewFile.path.includes("/")
-                                  ? previewFile.path.slice(0, previewFile.path.lastIndexOf("/"))
-                                  : cwd
-                              }
-                              onFileClick={(p) => void onOpenFile(p)}
-                            />
-                          </div>
-                        ) : (
-                          <pre
-                            className={`flex-1 overflow-auto p-3.5 text-[12.5px] leading-relaxed text-foreground ${
-                              isTextDoc
-                                ? "whitespace-pre-wrap break-words font-sans"
-                                : "font-mono text-[12px]"
-                            }`}
-                          >
-                            {previewFile.content}
-                          </pre>
-                        )}
-                      </>
-                    );
-                  })()
+                  <RichFilePreview
+                    file={previewFile}
+                    cwd={cwd}
+                    onOpenFile={(p) => void onOpenFile(p)}
+                    onOpenFileInSystem={
+                      onOpenFileInSystem ? (p) => void onOpenFileInSystem(p) : undefined
+                    }
+                  />
                 ) : (
                   <div className="flex flex-1 items-center justify-center text-xs text-subtle">
                     点击对话中的文件链接或上方目录即可安全预览文件内容
@@ -636,9 +465,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       {gitSnapshot.files.map((f) => (
                         <div
                           key={f.path}
-                          className="flex items-center justify-between rounded bg-surface-elevated/50 px-2 py-1 font-mono text-[11px]"
+                          className="flex items-center justify-between gap-2 rounded bg-surface-elevated/50 px-2 py-1 font-mono text-[11px]"
                         >
-                          <span className="truncate text-foreground">{f.path}</span>
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <FileTypeIcon path={f.path} className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate text-foreground">{f.path}</span>
+                          </span>
                           <span className="shrink-0 text-muted">{f.statusLabel}</span>
                         </div>
                       ))}

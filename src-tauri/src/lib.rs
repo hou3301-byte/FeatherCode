@@ -12,7 +12,7 @@ pub mod transport;
 pub mod workspace;
 
 use crate::codex::EnvironmentManager;
-use crate::commands::AppState;
+use crate::commands::{AppState, HtmlPreviewStore};
 use crate::companion::CompanionGateway;
 use crate::diagnostics::DiagnosticsStore;
 use crate::storage::LocalStore;
@@ -25,11 +25,42 @@ pub fn run() {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    let html_previews = Arc::new(HtmlPreviewStore::new());
+    let html_previews_proto = html_previews.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .register_uri_scheme_protocol("fcpreview", move |_ctx, request| {
+            let raw_path = request.uri().path().trim_start_matches('/');
+            let id = raw_path.strip_suffix(".html").unwrap_or(raw_path);
+            let body = html_previews_proto.get(id);
+            match body {
+                Some(bytes) => tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cache-Control", "no-store")
+                    .header(
+                        "Content-Security-Policy",
+                        "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data: blob:; img-src data: blob: https: http:; font-src data: blob: https: http:; media-src data: blob:; connect-src 'none'; form-action 'none';",
+                    )
+                    .body(bytes)
+                    .unwrap_or_else(|_| {
+                        tauri::http::Response::builder()
+                            .status(500)
+                            .body(Vec::new())
+                            .expect("fallback response")
+                    }),
+                None => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .body("预览已过期，请重新打开该 HTML 文件".as_bytes().to_vec())
+                    .expect("404 response"),
+            }
+        })
+        .setup(move |app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -56,6 +87,7 @@ pub fn run() {
                 terminals,
                 companion,
                 diagnostics,
+                html_previews,
             });
             Ok(())
         })
@@ -100,6 +132,7 @@ pub fn run() {
             commands::respond_approval,
             commands::workspace_read_dir,
             commands::workspace_read_file,
+            commands::register_html_preview,
             commands::read_local_image_attachment,
             commands::open_file_in_system,
             commands::workspace_fuzzy_search,

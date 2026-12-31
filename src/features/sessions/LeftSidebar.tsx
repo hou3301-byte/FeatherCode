@@ -12,8 +12,8 @@ import {
   Edit3,
   SquarePen,
   Folder,
-  GitFork,
   FolderOpen,
+  GitFork,
   FolderPlus,
   Loader2,
   Pin,
@@ -291,41 +291,35 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       {/* macOS Overlay 红绿灯拖拽安全区 */}
       <div
         data-tauri-drag-region
-        className="flex h-12 shrink-0 items-center justify-end px-3"
+        className="flex h-12 shrink-0 items-center justify-end border-b border-border/70 px-3"
       >
         <button
           type="button"
           onClick={() => onNewThread()}
           disabled={connState !== "connected"}
-          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-40"
+          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12.5px] font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-40"
           title="新建会话 (⌘N)"
         >
-          <SquarePen className="size-4" />
+          <SquarePen className="size-3.5 text-muted" />
           <span>新会话</span>
         </button>
       </div>
 
       {/* 当前 Agent 身份与快速切换头 */}
-      <div className="px-2.5 pb-2">
+      <div className="px-2.5 pt-2 pb-1.5">
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <button
               type="button"
-              className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-surface-hover"
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface-hover/80"
             >
               <span className={`h-2 w-2 shrink-0 rounded-full ${statusDot}`} />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
-                  <span
-                    className={`shrink-0 font-semibold ${
-                      activeProfile?.agentKind === "agy"
-                        ? "text-accent"
-                        : "text-codex"
-                    }`}
-                  >
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
+                  <span className="shrink-0">
                     {activeProfile?.agentKind === "agy" ? "AGY" : "Codex"}
                   </span>
-                  <span className="truncate">
+                  <span className="truncate font-medium text-muted">
                     {activeProfile?.kind === "local"
                       ? "本机 Mac"
                       : activeProfile?.sshHost || activeProfile?.name || "未选择环境"}
@@ -380,7 +374,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   >
                     <AgentIcon
                       kind={p.agentKind}
-                      className={`size-4 shrink-0 ${p.agentKind === "agy" ? "text-accent" : "text-codex"}`}
+                      className={`size-4 shrink-0 ${p.agentKind === "agy" ? "text-agy" : "text-codex"}`}
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
@@ -425,7 +419,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       {/* 搜索与工具栏 */}
       <div className="space-y-1.5 px-3 pb-2">
         <div className="flex items-center gap-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-surface-hover/75 px-2.5 py-1.5 transition-colors focus-within:bg-surface focus-within:ring-1 focus-within:ring-border-strong">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border/85 bg-surface px-2.5 shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-colors focus-within:border-accent/55 focus-within:ring-2 focus-within:ring-accent/12">
             <Search className="h-3.5 w-3.5 shrink-0 text-subtle" />
             <input
               type="text"
@@ -532,15 +526,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       {collapsed ? (
                         <Folder className="h-3.5 w-3.5 shrink-0 text-muted" />
                       ) : (
-                        <FolderOpen className="size-4 shrink-0 text-muted" />
+                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted" />
                       )}
-                      <span className="truncate font-medium text-foreground">{group.name}</span>
+                      <span className="truncate text-[12.5px] font-semibold text-foreground">
+                        {group.name}
+                      </span>
                       {group.pathHint && (
                         <span className="shrink-0 rounded bg-surface-elevated px-1 py-0.2 font-mono text-[9.5px] text-subtle">
                           {group.pathHint}
                         </span>
                       )}
-                      <span className="shrink-0 text-[11px] tabular-nums text-subtle">
+                      <span className="shrink-0 text-[11px] font-normal tabular-nums text-subtle">
                         {group.threads.length}
                       </span>
                     </button>
@@ -640,10 +636,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                           return (
                             <div
                               key={t.id}
-                              className={`group flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+                              className={`group flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all ${
                                 active
-                                  ? "bg-surface-hover font-medium text-foreground"
-                                  : "text-muted hover:bg-surface-hover hover:text-foreground"
+                                  ? "bg-surface font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-inset ring-black/[0.06] dark:bg-white/[0.10] dark:ring-white/[0.12]"
+                                  : "text-foreground/78 hover:bg-surface/70 hover:text-foreground"
                               }`}
                             >
                               <button

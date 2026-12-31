@@ -1481,7 +1481,7 @@ async fn api_read_file(
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
     let root = q.workspace_root.as_deref().unwrap_or("/");
-    match read_workspace_preview_inner(&state.manager, &env_id, root, &q.path).await {
+    match read_workspace_preview_inner(&state.manager, &env_id, root, &q.path, false).await {
         Ok(val) => json_ok(val),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }

@@ -15,6 +15,7 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
+import { FileTypeIcon } from "@/components/FileTypeIcon";
 import type { ThreadItem } from "@/types/codex";
 import type { ClassifiedToolItem, ToolActivityGroup, ToolCategory } from "./toolAggregator";
 
@@ -197,9 +198,10 @@ const ToolDetailBody: React.FC<{
             <button
               type="button"
               onClick={() => onOpenFile?.(ch.path)}
-              className="truncate text-left text-foreground hover:text-accent hover:underline"
+              className="flex min-w-0 items-center gap-1.5 truncate text-left text-foreground hover:text-accent hover:underline"
             >
-              {ch.path}
+              <FileTypeIcon path={ch.path} className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{ch.path}</span>
             </button>
             <div className="flex shrink-0 items-center gap-2">
               <span className="text-[10px] uppercase text-subtle">{ch.kind?.type}</span>

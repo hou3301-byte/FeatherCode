@@ -10,13 +10,13 @@ import {
   Copy,
   Eye,
   Feather,
-  FileCode2,
   FileDiff,
   Loader2,
   Minimize2,
   RefreshCw,
   Settings,
 } from "lucide-react";
+import { FileTypeIcon } from "@/components/FileTypeIcon";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import {
   extractUserMessageText,
@@ -171,7 +171,7 @@ const TurnFileChangesBar: React.FC<{
                   >
                     {st.label}
                   </span>
-                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-subtle group-hover:text-accent" />
+                  <FileTypeIcon path={f.path} className="h-3.5 w-3.5 shrink-0" />
                   <span className="shrink-0 font-medium text-foreground group-hover:text-accent">
                     {f.fileName}
                   </span>
