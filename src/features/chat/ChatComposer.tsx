@@ -1,5 +1,5 @@
 import { useThreadDraft } from "@/hooks/useThreadDraft";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
@@ -12,20 +12,29 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { codexService, isTauriRuntime } from "@/services/codexService";
 import { zhCN } from "@/i18n/zhCN";
 import { NewChatGreeting, ProjectLabel } from "./NewChatGreeting";
+import {
+  extractClipboardImages,
+  fileToImageAttachment,
+  isImageFile,
+  isImagePath,
+} from "./imageAttachment";
 import { ModelConfigBar } from "@/features/models/ModelConfigBar";
 import type { QueuedMessage, ThreadRuntimeSettings } from "@/stores/useAppStore";
-import type { CodexModel, ContentWidthMode, EnvProfile, ThreadTokenUsage } from "@/types/codex";
+import type {
+  CodexModel,
+  ComposerAttachment,
+  ContentWidthMode,
+  EnvProfile,
+  ThreadTokenUsage,
+} from "@/types/codex";
 import { formatNumberCompact } from "@/i18n/zhCN";
 
-export interface ComposerAttachment {
-  type: "localImage" | "mention" | "skill";
-  path: string;
-  name?: string;
-}
+export type { ComposerAttachment };
 
 export interface QuotedSnippetItem {
   id: number;
@@ -63,6 +72,7 @@ interface ChatComposerProps {
   onInterrupt: () => Promise<void>;
   onRemoveQueued: (msgId: string) => void;
   onSlashAction: (action: "compact" | "newThread" | "openDiff" | "openMcp" | "openContext" | "exportThread") => void;
+  onNotify?: (type: "info" | "error" | "success", text: string) => void;
 }
 
 export const ChatComposer: React.FC<ChatComposerProps> = ({
@@ -90,12 +100,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onInterrupt,
   onRemoveQueued,
   onSlashAction,
+  onNotify,
 }) => {
   const [text, setText] = useState(draft);
   const [attachments, setAttachments] = useThreadDraft<ComposerAttachment[]>(draftKey, []);
   const [history, setHistory] = useThreadDraft<string[]>(draftKey, []);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const [isComposing, setIsComposing] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
   // @ 文件搜索浮层
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -104,6 +117,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const domDragDepthRef = useRef(0);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
 
   useEffect(() => {
     setText(draft);
@@ -320,33 +338,185 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
   };
 
+  const addLocalPaths = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      const next: ComposerAttachment[] = [];
+      for (const p of paths) {
+        const fileName = p.split("/").pop() || p;
+        if (isImagePath(p)) {
+          if (isTauriRuntime()) {
+            try {
+              const loaded = await codexService.readLocalImageAttachment(p);
+              next.push({
+                type: "image",
+                path: loaded.path,
+                name: loaded.name || fileName,
+                dataUrl: loaded.dataUrl,
+                mimeType: loaded.mimeType,
+                sizeBytes: loaded.sizeBytes,
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              onNotifyRef.current?.("error", `添加图片「${fileName}」失败：${msg}`);
+            }
+          } else {
+            next.push({ type: "localImage", path: p, name: fileName });
+          }
+        } else {
+          next.push({ type: "mention", path: p, name: fileName });
+        }
+      }
+      if (next.length > 0) {
+        setAttachments((prev) => [...prev, ...next]);
+        textareaRef.current?.focus();
+      }
+    },
+    [setAttachments]
+  );
+
+  const addImageFiles = useCallback(
+    async (files: File[], fallbackLabel: string) => {
+      const next: ComposerAttachment[] = [];
+      for (const file of files) {
+        try {
+          const att = await fileToImageAttachment(file, fallbackLabel);
+          next.push(att);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          onNotifyRef.current?.("error", msg);
+        }
+      }
+      if (next.length > 0) {
+        setAttachments((prev) => [...prev, ...next]);
+        textareaRef.current?.focus();
+      }
+    },
+    [setAttachments]
+  );
+
+  // Tauri 2 原生窗口文件拖放监听（支持从 macOS Finder / 桌面 / 截图浮窗直接拖入图片与文件）
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (cancelled) return;
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          if (!disabledRef.current) setIsDragOver(true);
+        } else if (payload.type === "leave") {
+          setIsDragOver(false);
+        } else if (payload.type === "drop") {
+          setIsDragOver(false);
+          if (!disabledRef.current && payload.paths.length > 0) {
+            void addLocalPaths(payload.paths);
+          }
+        }
+      })
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非桌面测试环境或监听器不可用时静默回退到 HTML5 拖放
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [addLocalPaths]);
+
+  // 大图预览按 Escape 关闭
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxImage(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxImage]);
+
   const handlePickFile = async () => {
     if (!isTauriRuntime()) return;
     const picked = await openDialog({ multiple: true });
     if (!picked) return;
     const paths = Array.isArray(picked) ? picked : [picked];
-    const next: ComposerAttachment[] = paths.map((p) => {
-      const isImg = /\.(png|jpe?g|webp|gif)$/i.test(p);
-      return {
-        type: isImg ? "localImage" : "mention",
-        path: p,
-        name: p.split("/").pop() || p,
-      };
-    });
-    setAttachments((prev) => [...prev, ...next]);
+    await addLocalPaths(paths);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (disabled) return;
+    const { files, shouldPreventDefaultText } = extractClipboardImages(e.clipboardData);
+    if (files.length === 0) return;
+    if (shouldPreventDefaultText) {
+      e.preventDefault();
+    }
+    void addImageFiles(files, "剪贴板图片");
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    e.preventDefault();
+    domDragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    domDragDepthRef.current = Math.max(0, domDragDepthRef.current - 1);
+    if (domDragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const files = Array.from(e.dataTransfer.files);
+    domDragDepthRef.current = 0;
+    setIsDragOver(false);
+    if (disabled) return;
+
+    const files = Array.from(e.dataTransfer?.files ?? []);
     if (files.length === 0) return;
-    const next: ComposerAttachment[] = [];
+
+    const imgFiles: File[] = [];
+    const nonImgPaths: string[] = [];
+    let skippedNonImgWithoutPath = 0;
+
     for (const f of files) {
-      const p = (f as File & { path?: string }).path || f.name;
-      const isImg = f.type.startsWith("image/");
-      next.push({ type: isImg ? "localImage" : "mention", path: p, name: f.name });
+      if (isImageFile(f)) {
+        imgFiles.push(f);
+      } else {
+        const nativePath = (f as File & { path?: string }).path;
+        if (nativePath) {
+          nonImgPaths.push(nativePath);
+        } else {
+          skippedNonImgWithoutPath += 1;
+        }
+      }
     }
-    setAttachments((prev) => [...prev, ...next]);
+
+    if (imgFiles.length > 0) {
+      void addImageFiles(imgFiles, "拖入图片");
+    }
+    if (nonImgPaths.length > 0) {
+      void addLocalPaths(nonImgPaths);
+    }
+    if (skippedNonImgWithoutPath > 0 && imgFiles.length === 0 && nonImgPaths.length === 0) {
+      onNotifyRef.current?.("info", "非图片文件请从访达拖入或点击回形针按钮导入");
+    }
   };
 
   const ctxUsed = tokenUsage?.last?.totalTokens ?? null;
@@ -369,7 +539,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       className={`mx-auto w-[calc(100%-3.5rem)] ${centered
         ? "my-auto max-w-3xl shrink-0 pt-4 pb-12"
         : `${widthClass} pb-6 pt-1`}`}
-      onDragOver={(e) => e.preventDefault()}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       {centered && <NewChatGreeting />}
@@ -384,7 +556,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               key={q.id}
               className="flex items-center justify-between gap-2 rounded-xl bg-surface px-3 py-1.5 text-xs"
             >
-              <span className="truncate text-foreground">{q.text}</span>
+              <span className="truncate text-foreground">
+                {q.text ||
+                  `[图片 ×${q.attachments.filter((a) => a.type === "image" || a.type === "localImage").length || q.attachments.length}]`}
+              </span>
               <button
                 type="button"
                 onClick={() => onRemoveQueued(q.id)}
@@ -446,7 +621,21 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       )}
 
       {/* 悬浮软影大圆角输入卡片 */}
-      <div className="fc-composer-card rounded-[18px] border border-border-strong/75 bg-surface transition-colors focus-within:border-subtle/60">
+      <div
+        className={`fc-composer-card relative rounded-[18px] border bg-surface transition-colors ${
+          isDragOver && !disabled
+            ? "border-dashed border-accent bg-accent-subtle/20 ring-2 ring-accent/25"
+            : "border-border-strong/75 focus-within:border-subtle/60"
+        }`}
+      >
+        {isDragOver && !disabled && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[18px] bg-surface/80 backdrop-blur-[2px]">
+            <div className="inline-flex items-center gap-2 rounded-full border border-accent/40 bg-accent-subtle px-4 py-1.5 text-xs font-medium text-accent shadow-xs">
+              <ImageIcon className="h-3.5 w-3.5" />
+              <span>松开以添加图片或文件</span>
+            </div>
+          </div>
+        )}
         {/* 多条划词引用片段卡片（「添加到对话」） */}
         {quotedSnippets.length > 0 && (
           <div className="mx-3 mt-2.5 space-y-1.5">
@@ -491,31 +680,67 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           </div>
         )}
 
-        {/* 附件与引用标签 */}
+        {/* 附件与引用标签（图片支持缩略图与点击大图预览） */}
         {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-4 pt-3 pb-1">
-            {attachments.map((att, idx) => (
-              <span
-                key={`${att.path}-${idx}`}
-                className="inline-flex items-center gap-1.5 rounded-full bg-surface-elevated px-2.5 py-1 text-xs text-foreground"
-              >
-                {att.type === "localImage" ? (
-                  <ImageIcon className="h-3 w-3 text-accent" />
-                ) : (
-                  <AtSign className="h-3 w-3 text-accent" />
-                )}
-                <span className="max-w-[180px] truncate font-mono text-[11px]">
-                  {att.name || att.path}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                  className="text-subtle hover:text-danger"
+          <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-1">
+            {attachments.map((att, idx) =>
+              att.dataUrl ? (
+                <div
+                  key={`${att.path}-${idx}`}
+                  className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-border bg-surface-elevated"
+                  title={att.name || "图片附件"}
                 >
-                  <X className="h-3 w-3" />
-                </button>
-              </span>
-            ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxImage({
+                        url: att.dataUrl!,
+                        name: att.name || "图片预览",
+                      })
+                    }
+                    className="block h-full w-full cursor-zoom-in"
+                    aria-label={`预览图片 ${att.name || ""}`}
+                  >
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name || "图片附件"}
+                      className="h-full w-full object-cover"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    aria-label={`移除图片 ${att.name || ""}`}
+                    title="移除图片"
+                    className="absolute top-1 right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-black/65 text-white opacity-90 transition-opacity hover:bg-danger group-hover:opacity-100"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ) : (
+                <span
+                  key={`${att.path}-${idx}`}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-surface-elevated px-2.5 py-1 text-xs text-foreground"
+                >
+                  {att.type === "localImage" || att.type === "image" ? (
+                    <ImageIcon className="h-3 w-3 text-accent" />
+                  ) : (
+                    <AtSign className="h-3 w-3 text-accent" />
+                  )}
+                  <span className="max-w-[180px] truncate font-mono text-[11px]">
+                    {att.name || att.path}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    aria-label={`移除附件 ${att.name || att.path}`}
+                    className="text-subtle hover:text-danger"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )
+            )}
           </div>
         )}
 
@@ -526,6 +751,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           disabled={disabled}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           onCompositionStart={() => setIsComposing(true)}
           onCompositionEnd={() => setIsComposing(false)}
           title="Enter 发送，Shift + Enter 换行"
@@ -552,7 +778,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               onClick={handlePickFile}
               disabled={disabled}
               className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
-              title="添加文件或图片附件"
+              title="添加文件或图片（也支持直接粘贴或拖拽图片）"
             >
               <Paperclip className="h-3.5 w-3.5" />
             </button>
@@ -581,7 +807,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               </span>
             )}
 
-            {isRunning && text.trim() && (
+            {isRunning && (text.trim() || attachments.length > 0) && (
               <button
                 type="button"
                 onClick={() => void executeSend("queue")}
@@ -641,6 +867,37 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             </label>
           ) : cwd && <ProjectLabel cwd={cwd} />}
           <div className="ml-auto min-w-0">{configBar}</div>
+        </div>
+      )}
+      {lightboxImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImage.name}
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-h-[88vh] max-w-[88vw] overflow-hidden rounded-2xl border border-white/15 bg-surface shadow-2xl"
+          >
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.name}
+              className="block max-h-[82vh] max-w-[84vw] object-contain"
+            />
+            <div className="flex items-center justify-between gap-3 border-t border-border px-3.5 py-2 text-xs text-muted">
+              <span className="truncate font-mono">{lightboxImage.name}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="rounded-lg p-1 text-subtle hover:bg-surface-hover hover:text-foreground"
+                aria-label="关闭图片预览"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

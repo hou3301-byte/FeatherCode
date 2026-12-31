@@ -641,6 +641,7 @@ export const App: React.FC = () => {
           onRemoveQueued={(msgId) =>
             activeThreadId && store.removeQueuedMessage(activeThreadId, msgId)
           }
+          onNotify={(type, msg) => store.showToast(type, msg)}
           onSlashAction={(action) => {
             if (action === "compact") void store.compactActiveThread();
             else if (action === "newThread" && activeEnvId) void store.beginNewThread(activeEnvId);

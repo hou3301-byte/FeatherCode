@@ -1208,30 +1208,71 @@ impl EnvironmentManager {
             let explicit_full_auto =
                 approval_policy == "never" && sandbox_type == "dangerFullAccess";
 
-            // 拼接 ACP prompt 数组并提取文本用于回显用户消息
+            // 拼接 ACP prompt 数组并构造前端回显用 userMessage content（同时支持文本、文件引用与图片）
             let mut prompt_blocks = Vec::new();
-            let mut display_text_parts = Vec::new();
+            let mut display_content = Vec::new();
             for item in &input {
                 match item.get("type").and_then(|v| v.as_str()) {
                     Some("text") => {
                         if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
                             prompt_blocks.push(json!({ "type": "text", "text": t }));
-                            display_text_parts.push(t.to_string());
+                            display_content.push(json!({ "type": "text", "text": t }));
+                        }
+                    }
+                    Some("image") => {
+                        if let Some(url) = item.get("url").and_then(|v| v.as_str()) {
+                            if let Some((mime_type, b64_data)) = parse_image_data_url(url) {
+                                prompt_blocks.push(json!({
+                                    "type": "image",
+                                    "data": b64_data,
+                                    "mimeType": mime_type
+                                }));
+                                display_content.push(json!({
+                                    "type": "image",
+                                    "url": url
+                                }));
+                            }
+                        }
+                    }
+                    Some("localImage") => {
+                        if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                            let loaded = crate::commands::read_local_image_attachment_sync(p)?;
+                            if let (Some(mime_type), Some(url)) = (
+                                loaded.get("mimeType").and_then(|v| v.as_str()),
+                                loaded.get("dataUrl").and_then(|v| v.as_str()),
+                            ) {
+                                if let Some((_, b64_data)) = parse_image_data_url(url) {
+                                    prompt_blocks.push(json!({
+                                        "type": "image",
+                                        "data": b64_data,
+                                        "mimeType": mime_type
+                                    }));
+                                    display_content.push(json!({
+                                        "type": "image",
+                                        "url": url
+                                    }));
+                                }
+                            }
                         }
                     }
                     Some("mention") => {
                         if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(p);
                             prompt_blocks.push(json!({
                                 "type": "resource_link",
                                 "uri": format!("file://{}", p),
-                                "name": item.get("name").and_then(|v| v.as_str()).unwrap_or(p)
+                                "name": name
+                            }));
+                            display_content.push(json!({
+                                "type": "mention",
+                                "path": p,
+                                "name": name
                             }));
                         }
                     }
                     _ => {}
                 }
             }
-            let display_text = display_text_parts.join("\n");
 
             let session = {
                 let mut guard = rt.lock().await;
@@ -1239,11 +1280,34 @@ impl EnvironmentManager {
                     .agy_active_turns
                     .insert(thread_id.to_string(), turn_id.clone());
                 let mut live = AcpReplayCollector::new();
-                if !display_text.is_empty() {
-                    live.push_update(&json!({
-                        "sessionUpdate": "user_message_chunk",
-                        "content": { "type": "text", "text": display_text }
-                    }));
+                for block in &display_content {
+                    match block.get("type").and_then(|v| v.as_str()) {
+                        Some("text") => {
+                            if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                                if !t.is_empty() {
+                                    live.push_update(&json!({
+                                        "sessionUpdate": "user_message_chunk",
+                                        "content": { "type": "text", "text": t }
+                                    }));
+                                }
+                            }
+                        }
+                        Some("image") => {
+                            if let Some(url) = block.get("url").and_then(|v| v.as_str()) {
+                                if let Some((mime_type, b64_data)) = parse_image_data_url(url) {
+                                    live.push_update(&json!({
+                                        "sessionUpdate": "user_message_chunk",
+                                        "content": {
+                                            "type": "image",
+                                            "mimeType": mime_type,
+                                            "data": b64_data
+                                        }
+                                    }));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 guard
                     .agy_live_collectors
@@ -1303,7 +1367,7 @@ impl EnvironmentManager {
                     "item": {
                         "id": format!("u-{}", turn_id),
                         "type": "userMessage",
-                        "content": [{ "type": "text", "text": display_text }]
+                        "content": display_content
                     }
                 }),
             })
@@ -1715,6 +1779,17 @@ async fn handle_agy_notification(
     }
 }
 
+/// 解析标准 `data:image/<type>;base64,<payload>` URL，返回 `(mime_type, base64_data)`
+pub fn parse_image_data_url(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let mime = meta.strip_suffix(";base64")?;
+    if !mime.starts_with("image/") || data.is_empty() {
+        return None;
+    }
+    Some((mime, data))
+}
+
 /// 从 AGY ACP `session/request_permission` 参数中提取允许放行的真实 optionId（优先 allow_once / allow_always）
 fn pick_acp_allow_option_id(params: &Value) -> Option<String> {
     let options = params.get("options")?.as_array()?;
@@ -1831,5 +1906,36 @@ mod tests {
         });
         assert_eq!(pick_acp_allow_option_id(&params).as_deref(), Some("allow-1"));
         assert_eq!(pick_acp_allow_option_id(&json!({ "options": [] })), None);
+    }
+
+    #[test]
+    fn test_parse_image_data_url_and_local_image_attachment_security() {
+        assert_eq!(
+            parse_image_data_url("data:image/png;base64,AAAA"),
+            Some(("image/png", "AAAA"))
+        );
+        assert_eq!(parse_image_data_url("https://example.com/a.png"), None);
+        assert_eq!(parse_image_data_url("data:text/plain;base64,AAAA"), None);
+
+        // 有效 PNG 文件应能成功编码为 data URL
+        let png_path = std::env::temp_dir().join(format!("fc-img-{}.png", Uuid::new_v4()));
+        std::fs::write(&png_path, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        let loaded = crate::commands::read_local_image_attachment_sync(png_path.to_str().unwrap())
+            .expect("valid png should load");
+        assert_eq!(loaded["mimeType"], "image/png");
+        assert!(loaded["dataUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        let _ = std::fs::remove_file(&png_path);
+
+        // 伪装成 .png 的文本文件必须被魔数校验拒绝
+        let fake_path = std::env::temp_dir().join(format!("fc-fake-{}.png", Uuid::new_v4()));
+        std::fs::write(&fake_path, b"not a real png").unwrap();
+        assert!(crate::commands::read_local_image_attachment_sync(fake_path.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_file(&fake_path);
+
+        // 敏感凭证路径必须被拒绝
+        assert!(crate::commands::read_local_image_attachment_sync("/Users/dev/.ssh/id_ed25519").is_err());
     }
 }

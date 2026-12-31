@@ -643,10 +643,74 @@ pub fn detect_file_preview_kind(path: &str, bytes: &[u8]) -> (&'static str, &'st
     if sample.starts_with(b"\xFF\xD8\xFF") {
         return ("image", "image/jpeg");
     }
+    if sample.len() >= 12 && &sample[..4] == b"RIFF" && &sample[8..12] == b"WEBP" {
+        return ("image", "image/webp");
+    }
+    if sample.starts_with(b"GIF87a") || sample.starts_with(b"GIF89a") {
+        return ("image", "image/gif");
+    }
     if sample.contains(&0) {
         return ("binary", "application/octet-stream");
     }
     ("text", "text/plain")
+}
+
+/// 严格按魔数检测常见多模态模型支持的图片 MIME（防止将非图片本地文件编码泄露）
+pub fn detect_attachment_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.starts_with(b"\xFF\xD8\xFF") {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
+}
+
+pub const MAX_IMAGE_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+
+pub fn read_local_image_attachment_sync(file_path: &str) -> Result<Value, String> {
+    let safe_path = validate_safe_path(file_path).map_err(|e| e.to_string())?;
+    let path = std::path::Path::new(&safe_path);
+    let meta = std::fs::metadata(path).map_err(|e| format!("无法访问图片文件：{}", e))?;
+    if !meta.is_file() {
+        return Err("所选路径不是普通图片文件".to_string());
+    }
+    if meta.len() as usize > MAX_IMAGE_ATTACHMENT_BYTES {
+        return Err("单张图片大小不能超过 10 MB".to_string());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("读取图片文件失败：{}", e))?;
+    if bytes.len() > MAX_IMAGE_ATTACHMENT_BYTES {
+        return Err("单张图片大小不能超过 10 MB".to_string());
+    }
+    let mime = detect_attachment_image_mime(&bytes)
+        .ok_or_else(|| "仅支持 PNG、JPEG、WebP、GIF 格式的图片文件".to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("image")
+        .to_string();
+    let data_url = format!("data:{};base64,{}", mime, BASE64.encode(&bytes));
+    Ok(json!({
+        "path": safe_path,
+        "name": name,
+        "mimeType": mime,
+        "sizeBytes": bytes.len(),
+        "dataUrl": data_url
+    }))
+}
+
+/// 读取用户通过拖拽或文件选择器指定的本机图片并转为 Data URL（仅限真实图片且 ≤ 10MB）
+#[tauri::command]
+pub async fn read_local_image_attachment(file_path: String) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || read_local_image_attachment_sync(&file_path))
+        .await
+        .map_err(|e| format!("读取图片任务异常：{}", e))?
 }
 
 pub async fn read_workspace_preview_inner(

@@ -100,6 +100,7 @@ pub fn run() {
             commands::respond_approval,
             commands::workspace_read_dir,
             commands::workspace_read_file,
+            commands::read_local_image_attachment,
             commands::open_file_in_system,
             commands::workspace_fuzzy_search,
             commands::git_inspect_workspace,

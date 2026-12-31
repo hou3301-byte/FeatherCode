@@ -150,6 +150,15 @@ export const codexService = {
   openFileInSystem: (envId: string, workspaceRoot: string, targetPath: string) =>
     invoke<string>("open_file_in_system", { envId, workspaceRoot, targetPath }),
 
+  readLocalImageAttachment: (filePath: string) =>
+    invoke<{
+      path: string;
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+      dataUrl: string;
+    }>("read_local_image_attachment", { filePath }),
+
   workspaceFuzzySearch: (envId: string, workspaceRoot: string, query: string) =>
     invoke<{ files?: Array<{ root: string; path: string; file_name: string; score: number }> }>(
       "workspace_fuzzy_search",

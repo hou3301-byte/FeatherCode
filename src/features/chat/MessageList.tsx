@@ -328,25 +328,37 @@ const TurnFileChangesBar: React.FC<{
   );
 };
 
-function extractUserText(item: ThreadItem): { text: string; chips: string[] } {
+function extractUserContent(item: ThreadItem): {
+  text: string;
+  chips: string[];
+  images: string[];
+} {
   const parts: string[] = [];
   const chips: string[] = [];
+  const images: string[] = [];
   for (const c of item.content ?? []) {
     if (c.type === "text" && c.text) parts.push(c.text);
     else if (c.type === "mention" && (c.name || c.path)) chips.push(`@${c.name || c.path}`);
     else if (c.type === "skill" && c.name) chips.push(`/${c.name}`);
     else if (c.type === "localImage" && c.path) chips.push(`图片: ${c.path.split("/").pop()}`);
-    else if (c.type === "image") chips.push("图片附件");
+    else if (c.type === "image") {
+      if (typeof c.url === "string" && c.url.startsWith("data:image/")) {
+        images.push(c.url);
+      } else {
+        chips.push("图片附件");
+      }
+    }
   }
-  return { text: parts.join("\n"), chips };
+  return { text: parts.join("\n"), chips, images };
 }
 
 const LONG_MSG_THRESHOLD = 1200;
 
 const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
-  const { text, chips } = useMemo(() => extractUserText(item), [item]);
+  const { text, chips, images } = useMemo(() => extractUserContent(item), [item]);
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(text.length <= LONG_MSG_THRESHOLD);
+  const [previewImg, setPreviewImg] = useState<string | null>(null);
 
   const display = expanded ? text : `${text.slice(0, LONG_MSG_THRESHOLD)}…`;
 
@@ -363,6 +375,25 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
   return (
     <div className="group flex justify-end pt-5 pb-4">
       <div className="relative max-w-[82%] rounded-2xl bg-user-bubble px-4 py-2.5 text-foreground">
+        {images.length > 0 && (
+          <div className={`flex flex-wrap gap-2 ${text || chips.length > 0 ? "mb-2" : ""}`}>
+            {images.map((src, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setPreviewImg(src)}
+                className="overflow-hidden rounded-xl border border-border/80 bg-surface transition-opacity hover:opacity-90 cursor-zoom-in"
+                title="点击放大查看图片"
+              >
+                <img
+                  src={src}
+                  alt={`用户图片 ${idx + 1}`}
+                  className="block max-h-48 max-w-[240px] object-cover"
+                />
+              </button>
+            ))}
+          </div>
+        )}
         {chips.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5">
             {chips.map((c, idx) => (
@@ -375,9 +406,11 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
             ))}
           </div>
         )}
-        <div className="whitespace-pre-wrap break-words text-[var(--fc-font-size)] leading-relaxed">
-          {display}
-        </div>
+        {text && (
+          <div className="whitespace-pre-wrap break-words text-[var(--fc-font-size)] leading-relaxed">
+            {display}
+          </div>
+        )}
         <div className="flex items-center justify-end gap-2">
           {text.length > LONG_MSG_THRESHOLD && (
             <button
@@ -396,17 +429,36 @@ const UserMessageRow: React.FC<{ item: ThreadItem }> = ({ item }) => {
               )}
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleCopy}
-            title={copied ? "已复制" : "复制问题"}
-            aria-label={copied ? "已复制" : "复制问题"}
-            className="absolute top-1/2 right-full mr-1 -translate-y-1/2 rounded-lg p-1.5 text-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-          >
-            {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="size-3.5" />}
-          </button>
+          {text && (
+            <button
+              type="button"
+              onClick={handleCopy}
+              title={copied ? "已复制" : "复制问题"}
+              aria-label={copied ? "已复制" : "复制问题"}
+              className="absolute top-1/2 right-full mr-1 -translate-y-1/2 rounded-lg p-1.5 text-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="size-3.5" />}
+            </button>
+          )}
         </div>
       </div>
+
+      {previewImg && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="图片预览"
+          onClick={() => setPreviewImg(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-xs"
+        >
+          <img
+            src={previewImg}
+            alt="放大预览"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[86vh] max-w-[86vw] rounded-2xl border border-white/15 object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };

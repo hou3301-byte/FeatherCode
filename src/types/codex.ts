@@ -150,6 +150,15 @@ export interface WorkspaceProject {
   lastOpenedAt: number;
 }
 
+export interface ComposerAttachment {
+  type: "image" | "localImage" | "mention" | "skill";
+  path: string;
+  name?: string;
+  dataUrl?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
 export interface ThreadLocalMeta {
   envId: string;
   threadId: string;

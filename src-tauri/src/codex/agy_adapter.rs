@@ -222,8 +222,9 @@ impl AcpReplayCollector {
             .unwrap_or("");
         match kind {
             "user_message_chunk" => {
+                let image_url = extract_acp_image_data_url(update);
                 let text = extract_acp_text(update);
-                if text.is_empty() {
+                if text.is_empty() && image_url.is_none() {
                     return;
                 }
                 // 如果前一项不是 userMessage 且已有内容，则开启新的一轮 Turn
@@ -235,24 +236,29 @@ impl AcpReplayCollector {
                 if !last_is_user && !self.current_items.is_empty() {
                     self.flush_turn();
                 }
-                if last_is_user {
-                    if let Some(last) = self.current_items.last_mut() {
-                        if let Some(prev) = last
-                            .get_mut("content")
-                            .and_then(|c| c.get_mut(0))
-                            .and_then(|o| o.get_mut("text"))
-                            .and_then(|t| t.as_str())
-                            .map(|s| s.to_string())
-                        {
-                            last["content"][0]["text"] = json!(format!("{}{}", prev, text));
-                        }
-                    }
-                } else {
+                if !last_is_user {
                     self.current_items.push(json!({
                         "id": format!("agy-u-{}-{}", self.current_turn_idx, self.current_items.len()),
                         "type": "userMessage",
-                        "content": [{ "type": "text", "text": text }]
+                        "content": []
                     }));
+                }
+                if let Some(last) = self.current_items.last_mut() {
+                    if let Some(arr) = last.get_mut("content").and_then(|c| c.as_array_mut()) {
+                        if !text.is_empty() {
+                            if let Some(prev_obj) = arr.last_mut().filter(|o| {
+                                o.get("type").and_then(|t| t.as_str()) == Some("text")
+                            }) {
+                                let prev = prev_obj.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                                prev_obj["text"] = json!(format!("{}{}", prev, text));
+                            } else {
+                                arr.push(json!({ "type": "text", "text": text }));
+                            }
+                        }
+                        if let Some(url) = image_url {
+                            arr.push(json!({ "type": "image", "url": url }));
+                        }
+                    }
                 }
             }
             "agent_thought_chunk" => {
@@ -647,6 +653,41 @@ pub fn build_unified_diff(path: &str, old_text: Option<&str>, new_text: &str) ->
     out
 }
 
+pub fn extract_acp_image_data_url(update: &Value) -> Option<String> {
+    let content = update.get("content")?;
+    let extract_obj = |obj: &Value| -> Option<String> {
+        if obj.get("type").and_then(|v| v.as_str()) != Some("image") {
+            return None;
+        }
+        if let Some(url) = obj.get("url").and_then(|v| v.as_str()) {
+            if url.starts_with("data:image/") {
+                return Some(url.to_string());
+            }
+        }
+        let data = obj.get("data").and_then(|v| v.as_str())?;
+        let mime = obj
+            .get("mimeType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("image/png");
+        if data.is_empty() || !mime.starts_with("image/") {
+            return None;
+        }
+        Some(format!("data:{};base64,{}", mime, data))
+    };
+
+    if content.is_object() {
+        return extract_obj(content);
+    }
+    if let Some(arr) = content.as_array() {
+        for item in arr {
+            if let Some(url) = extract_obj(item) {
+                return Some(url);
+            }
+        }
+    }
+    None
+}
+
 pub fn extract_acp_text(update: &Value) -> String {
     if let Some(t) = update
         .get("content")
@@ -950,5 +991,30 @@ mod tests {
         assert_eq!(items2.len(), 3);
         assert_eq!(items2[2]["type"], "agentMessage");
         assert_eq!(items2[2]["text"], "已定位完成");
+    }
+
+    #[test]
+    fn test_acp_replay_preserves_user_images() {
+        let mut collector = AcpReplayCollector::new();
+        collector.push_update(&json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {
+                "type": "image",
+                "mimeType": "image/png",
+                "data": "iVBORw0KGgo="
+            }
+        }));
+        collector.push_update(&json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": "看看这张截图" }
+        }));
+        let turns = collector.finish();
+        assert_eq!(turns.len(), 1);
+        let content = turns[0]["items"][0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["url"], "data:image/png;base64,iVBORw0KGgo=");
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[1]["text"], "看看这张截图");
     }
 }

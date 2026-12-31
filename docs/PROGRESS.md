@@ -42,6 +42,9 @@
   - **双端交互与性能精修**：双端右侧圆点时间线问题快速跳转导航、会话/项目严格按最新提问置顶、侧栏移除项目持久化、空会话/AGY 归档降级、移动端 50x 巨型工具载荷瘦身 + 24 会话 0ms LRU 缓存 + 防横向滚动条。
 - [x] **v0.3.0 居中对话流、可折叠执行过程、分支聊天与 AGY 多端并发保护**：
   - **AGY 运行中禁止 `session/load` 误打断**：为 AGY 后端维护空闲历史缓存与运行中实时内存快照（`AcpReplayCollector::snapshot_turn`），当 iOS 伴侣端切入查看正在执行的 AGY 会话或桌面端点击「同步状态」时直接返回实时内存进度，彻底避免发送 `session/load` 导致正在运行的 `session/prompt` 被服务端误取消（`cancelled` / 显示“由用户中断”）。
+- [x] **v0.3.3 输入框直接粘贴与拖拽图片（全链路跨环境/双引擎）**：
+  - **剪贴板粘贴与原生/网页双通道拖拽**：支持在输入框按 `⌘V` 直接粘贴截图、网页图片与访达复制的图片文件，并接入 Tauri 2 原生 `onDragDropEvent` 与 HTML5 拖放双通道，展示拖拽悬停高亮、缩略图预览与点击大图预览，支持纯图片发送。
+  - **Local / SSH 与 Codex / AGY 全打通**：Rust 新增魔数校验的 `read_local_image_attachment` 安全读取命令，统一以官方 `image` Data URL（Codex）与标准 ACP `image` Base64 块（AGY）发送并在消息气泡与历史回放中安全渲染。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。

@@ -13,6 +13,7 @@ import type {
   AppUiPreferences,
   ApprovalPolicyOption,
   CodexModel,
+  ComposerAttachment,
   DiagnosticEntry,
   EnvProfile,
   GitWorkspaceSnapshot,
@@ -39,7 +40,7 @@ export interface ThreadRuntimeSettings {
 export interface QueuedMessage {
   id: string;
   text: string;
-  attachments: Array<{ type: "localImage" | "mention" | "skill"; path: string; name?: string }>;
+  attachments: ComposerAttachment[];
   createdAt: number;
 }
 
@@ -209,7 +210,7 @@ interface AppStoreState {
     envId: string;
     threadId: string;
     text: string;
-    attachments: Array<{ type: "localImage" | "mention" | "skill"; path: string; name?: string }>;
+    attachments: ComposerAttachment[];
   } | null;
 
   // 核心动作
@@ -264,7 +265,7 @@ interface AppStoreState {
   // 消息发送 / 追加 / 排队 / 中断 / 审批
   sendUserMessage: (payload: {
     text: string;
-    attachments?: Array<{ type: "localImage" | "mention" | "skill"; path: string; name?: string }>;
+    attachments?: ComposerAttachment[];
     mode?: "auto" | "steer" | "queue";
   }) => Promise<void>;
   removeQueuedMessage: (threadId: string, msgId: string) => void;
@@ -1412,8 +1413,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         inputItems.push({ type: "text", text, text_elements: [] });
       }
       for (const att of attachments) {
-        if (att.type === "localImage") {
-          inputItems.push({ type: "localImage", path: att.path });
+        if (att.type === "image" && att.dataUrl) {
+          inputItems.push({ type: "image", url: att.dataUrl });
+        } else if (att.type === "localImage") {
+          if (att.dataUrl) {
+            inputItems.push({ type: "image", url: att.dataUrl });
+          } else {
+            inputItems.push({ type: "localImage", path: att.path });
+          }
         } else if (att.type === "skill") {
           inputItems.push({ type: "skill", name: att.name ?? att.path, path: att.path });
         } else if (att.type === "mention") {
@@ -1468,7 +1475,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         set({ writerLockConflict: null });
         // 发起提问瞬间立即更新该会话 updatedAt（与空 preview），让最新提问会话与所属项目实时置顶
         const promptNowSec = Math.floor(Date.now() / 1000);
-        const promptPreview = text.trim().replace(/\s+/g, " ").slice(0, 120);
+        const imageCount = attachments.filter(
+          (a) => a.type === "image" || a.type === "localImage"
+        ).length;
+        const promptPreview =
+          text.trim().replace(/\s+/g, " ").slice(0, 120) ||
+          (imageCount > 0 ? `[图片${imageCount > 1 ? ` ×${imageCount}` : ""}]` : "");
         set((s) => {
           const cur = s.envStates[envId];
           if (!cur) return s;

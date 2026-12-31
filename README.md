@@ -15,7 +15,7 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.2-B55339?style=flat-square" alt="Release v0.3.2" /></a>
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.3-B55339?style=flat-square" alt="Release v0.3.3" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Mobile%20PWA%20%C2%B7%20iOS-1D1C1A?style=flat-square" alt="macOS 13+ / Mobile" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
   <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
@@ -29,7 +29,11 @@
 
 ---
 
-## v0.3.2 界面预览
+## v0.3.3 界面预览
+
+### 直接粘贴与拖拽图片
+
+在输入框中按 `⌘V` 可直接粘贴截图、网页图片或访达中复制的图片文件，也支持从访达、桌面、截图浮窗或浏览器直接拖拽图片与文件到窗口中。输入框内实时展示图片缩略图并支持点击放大预览，支持纯图片发送；在本地 Mac 与 SSH 远程 Linux 环境下均可同时发给 Codex 与 AGY。
 
 ### 从新会话开始
 
@@ -105,7 +109,7 @@ iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛�
 
 ### 方式一：直接下载安装包（推荐）
 
-[下载 FeatherCode 0.3.2 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.2/FeatherCode_0.3.2_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.2) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
+[下载 FeatherCode 0.3.3 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.3/FeatherCode_0.3.3_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.3) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 此包使用本地临时签名，未经 Apple Developer ID 签名或公证。建议先对照发行说明核对 DMG 的 SHA-256。首次启动若遇系统提示，请在确认来源后前往「系统设置 → 隐私与安全性」处理。
