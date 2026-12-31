@@ -747,18 +747,24 @@ impl EnvironmentManager {
     // ==================== 统一多引擎高层业务接口 ====================
 
     pub async fn refresh_rate_limits_unified(&self, env_id: &str) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        let res = if self.get_agent_kind(env_id).await? == AgentKind::Agy {
             let (profile, bin) = self.get_connected_profile(env_id).await?;
             let (code, stdout, stderr) =
                 run_profile_command(&profile, &bin, &["usage".to_string()], None).await?;
             if code != 0 {
                 return Err(format!("读取 AGY 额度失败：{}", stderr));
             }
-            return parse_agy_usage_output(&stdout)
-                .ok_or_else(|| "未能解析 AGY 额度输出".to_string());
+            parse_agy_usage_output(&stdout)
+                .ok_or_else(|| "未能解析 AGY 额度输出".to_string())?
+        } else {
+            self.rpc_call(env_id, "account/rateLimits/read", Some(json!({})), 15)
+                .await?
+        };
+        if let Ok(rt) = self.get_runtime(env_id).await {
+            let mut guard = rt.lock().await;
+            guard.rate_limits = Some(res.clone());
         }
-        self.rpc_call(env_id, "account/rateLimits/read", Some(json!({})), 15)
-            .await
+        Ok(res)
     }
 
     pub async fn list_models_unified(&self, env_id: &str) -> Result<Value, String> {
@@ -1406,75 +1412,75 @@ impl EnvironmentManager {
                     .await;
 
                 let duration_ms = start_instant.elapsed().as_millis() as u64;
-                let (final_status, err_msg): (&str, Option<String>) = match &res {
-                    Ok(val) => {
-                        let stop = val
-                            .get("stopReason")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("end_turn");
-                        if stop == "cancelled" {
-                            ("interrupted", None)
-                        } else {
-                            ("completed", None)
+                let (has_agent_text, final_status, err_msg) = {
+                    let mut guard = rt_bg.lock().await;
+                    let is_active = guard.agy_active_turns.get(&tid_bg) == Some(&turn_bg);
+                    let live_opt = if is_active {
+                        guard.agy_active_turns.remove(&tid_bg);
+                        guard.agy_live_collectors.remove(&tid_bg)
+                    } else {
+                        None
+                    };
+                    let has_text = live_opt
+                        .as_ref()
+                        .and_then(|live| live.snapshot_turn(&turn_bg, "completed", None, None))
+                        .map(|turn| turn_has_agent_text(&turn))
+                        .unwrap_or(false);
+                    let (status, msg) = classify_agy_prompt_outcome(
+                        res.as_ref().map_err(|e| e.message.as_str()),
+                        has_text,
+                    );
+                    if let Some(live) = live_opt {
+                        if let Some(done_turn) = live.snapshot_turn(
+                            &turn_bg,
+                            status,
+                            Some(duration_ms),
+                            msg.as_deref(),
+                        ) {
+                            guard
+                                .agy_cached_turns
+                                .entry(tid_bg.clone())
+                                .or_default()
+                                .push(done_turn);
                         }
                     }
-                    Err(e) => ("failed", Some(e.message.clone())),
+                    (has_text, status, msg)
                 };
 
-                {
-                    let mut guard = rt_bg.lock().await;
-                    if guard.agy_active_turns.get(&tid_bg) == Some(&turn_bg) {
-                        guard.agy_active_turns.remove(&tid_bg);
-                        if let Some(live) = guard.agy_live_collectors.remove(&tid_bg) {
-                            if let Some(done_turn) = live.snapshot_turn(
-                                &turn_bg,
-                                final_status,
-                                Some(duration_ms),
-                                err_msg.as_deref(),
-                            ) {
-                                guard
-                                    .agy_cached_turns
-                                    .entry(tid_bg.clone())
-                                    .or_default()
-                                    .push(done_turn);
-                            }
-                        }
+                if let Ok(val) = &res {
+                    let stop = val
+                        .get("stopReason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("end_turn");
+                    if !has_agent_text || (stop != "end_turn" && stop != "cancelled") {
+                        mgr.diagnostics.warn(
+                            "agy",
+                            Some(&env_bg),
+                            format!(
+                                "AGY 轮次结束异常/无正文（stopReason={}, hasAgentText={}, durationMs={}）",
+                                stop, has_agent_text, duration_ms
+                            ),
+                        );
                     }
                 }
 
-                match res {
-                    Ok(_) => {
-                        mgr.emit(AppEvent::Notification {
-                            env_id: env_bg,
-                            method: "turn/completed".to_string(),
-                            params: json!({
-                                "threadId": tid_bg,
-                                "turn": {
-                                    "id": turn_bg,
-                                    "status": final_status,
-                                    "durationMs": duration_ms
-                                }
-                            }),
-                        })
-                        .await;
-                    }
-                    Err(e) => {
-                        mgr.emit(AppEvent::Notification {
-                            env_id: env_bg,
-                            method: "turn/completed".to_string(),
-                            params: json!({
-                                "threadId": tid_bg,
-                                "turn": {
-                                    "id": turn_bg,
-                                    "status": "failed",
-                                    "durationMs": duration_ms,
-                                    "error": { "message": e.message }
-                                }
-                            }),
-                        })
-                        .await;
-                    }
+                let mut turn_payload = json!({
+                    "id": turn_bg,
+                    "status": final_status,
+                    "durationMs": duration_ms
+                });
+                if let Some(msg) = err_msg {
+                    turn_payload["error"] = json!({ "message": msg });
                 }
+                mgr.emit(AppEvent::Notification {
+                    env_id: env_bg,
+                    method: "turn/completed".to_string(),
+                    params: json!({
+                        "threadId": tid_bg,
+                        "turn": turn_payload
+                    }),
+                })
+                .await;
             });
 
             return Ok(json!({ "turn": { "id": turn_id, "status": "inProgress" } }));
@@ -1864,6 +1870,60 @@ pub fn parse_image_data_url(url: &str) -> Option<(&str, &str)> {
     Some((mime, data))
 }
 
+fn turn_has_agent_text(turn: &Value) -> bool {
+    turn.get("items")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items.iter().any(|it| {
+                it.get("type").and_then(|v| v.as_str()) == Some("agentMessage")
+                    && it
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|t| !t.trim().is_empty())
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// 解析 AGY `session/prompt` 返回值与本轮是否输出正文，避免静默空结束或上限截断在 UI 上看起来像“卡死”
+fn classify_agy_prompt_outcome(
+    res: Result<&Value, &str>,
+    has_agent_text: bool,
+) -> (&'static str, Option<String>) {
+    match res {
+        Ok(val) => {
+            let stop = val
+                .get("stopReason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("end_turn");
+            match stop {
+                "cancelled" => ("interrupted", None),
+                "max_tokens" => (
+                    "failed",
+                    Some("AGY 已达单轮最大输出上限（max_tokens），未能继续回复。可发送「继续」或新建会话。".to_string()),
+                ),
+                "max_turn_requests" => (
+                    "failed",
+                    Some("AGY 已达单轮工具调用上限（max_turn_requests），任务已提前暂停。可发送「继续完成任务」。".to_string()),
+                ),
+                "refusal" => (
+                    "failed",
+                    Some("AGY 拒绝继续响应（refusal）。".to_string()),
+                ),
+                _ if !has_agent_text => (
+                    "completed",
+                    Some(format!(
+                        "AGY 本轮已结束（stopReason={}），但未返回文本回复。若任务未完成，请重试或切换模型/新建会话。",
+                        stop
+                    )),
+                ),
+                _ => ("completed", None),
+            }
+        }
+        Err(msg) => ("failed", Some(msg.to_string())),
+    }
+}
+
 /// 从 AGY ACP `session/request_permission` 参数中提取允许放行的真实 optionId（优先 allow_once / allow_always）
 fn pick_acp_allow_option_id(params: &Value) -> Option<String> {
     let options = params.get("options")?.as_array()?;
@@ -1966,6 +2026,38 @@ mod tests {
         assert_eq!(acct.get("emailMasked").unwrap().as_str(), Some("al***@example.com"));
         assert!(acct.get("accessToken").is_none());
         assert!(acct.get("refreshToken").is_none());
+    }
+
+    #[test]
+    fn test_classify_agy_prompt_outcome_surfaces_stop_reasons_and_empty_turns() {
+        let end_ok = json!({ "stopReason": "end_turn" });
+        assert_eq!(classify_agy_prompt_outcome(Ok(&end_ok), true), ("completed", None));
+
+        let (st, msg) = classify_agy_prompt_outcome(Ok(&end_ok), false);
+        assert_eq!(st, "completed");
+        assert!(msg.unwrap().contains("end_turn"));
+
+        let max_tok = json!({ "stopReason": "max_tokens" });
+        let (st, msg) = classify_agy_prompt_outcome(Ok(&max_tok), true);
+        assert_eq!(st, "failed");
+        assert!(msg.unwrap().contains("max_tokens"));
+
+        let max_turns = json!({ "stopReason": "max_turn_requests" });
+        let (st, msg) = classify_agy_prompt_outcome(Ok(&max_turns), false);
+        assert_eq!(st, "failed");
+        assert!(msg.unwrap().contains("max_turn_requests"));
+
+        let cancelled = json!({ "stopReason": "cancelled" });
+        assert_eq!(classify_agy_prompt_outcome(Ok(&cancelled), false), ("interrupted", None));
+
+        let (st, msg) = classify_agy_prompt_outcome(Err("NOT_FOUND (code 404)"), false);
+        assert_eq!(st, "failed");
+        assert_eq!(msg.as_deref(), Some("NOT_FOUND (code 404)"));
+
+        let turn_with_text = json!({ "items": [{ "type": "agentMessage", "text": "完成" }] });
+        let turn_empty = json!({ "items": [{ "type": "commandExecution", "status": "completed" }] });
+        assert!(turn_has_agent_text(&turn_with_text));
+        assert!(!turn_has_agent_text(&turn_empty));
     }
 
     #[test]

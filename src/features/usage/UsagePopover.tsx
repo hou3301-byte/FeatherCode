@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Gauge, Minimize2, RefreshCw } from "lucide-react";
 import { formatNumberCompact, formatResetTime } from "@/i18n/zhCN";
@@ -9,7 +9,7 @@ interface UsagePopoverProps {
   rateLimits: RateLimitsPayload | null;
   tokenUsage: ThreadTokenUsage | null;
   supportsRateLimits: boolean;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
   onCompact?: () => void;
 }
 
@@ -32,6 +32,17 @@ export const UsagePopover: React.FC<UsagePopoverProps> = ({
   onRefresh,
   onCompact,
 }) => {
+  const [refreshing, setRefreshing] = useState(false);
+
+  const triggerRefresh = () => {
+    if (!supportsRateLimits) return;
+    const result = onRefresh();
+    if (result && typeof (result as Promise<void>).finally === "function") {
+      setRefreshing(true);
+      void (result as Promise<void>).finally(() => setRefreshing(false));
+    }
+  };
+
   const primary = rateLimits?.rateLimits?.primary;
   const secondary = rateLimits?.rateLimits?.secondary;
   const remainingPrimary = primary ? Math.max(0, 100 - primary.usedPercent) : null;
@@ -48,7 +59,11 @@ export const UsagePopover: React.FC<UsagePopoverProps> = ({
   );
 
   return (
-    <Popover.Root>
+    <Popover.Root
+      onOpenChange={(open) => {
+        if (open) triggerRefresh();
+      }}
+    >
       <Popover.Trigger asChild>
         <button
           type="button"
@@ -92,11 +107,12 @@ export const UsagePopover: React.FC<UsagePopoverProps> = ({
             </div>
             <button
               type="button"
-              onClick={onRefresh}
-              className="rounded p-1 text-muted hover:bg-surface-hover hover:text-foreground"
+              onClick={triggerRefresh}
+              disabled={refreshing}
+              className="rounded p-1 text-muted hover:bg-surface-hover hover:text-foreground disabled:opacity-60"
               title="刷新额度"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
             </button>
           </div>
 

@@ -181,6 +181,80 @@ export const App: React.FC = () => {
 
   const isRunning = activeTurns.some((t) => t.status === "inProgress");
 
+  // 额度自动刷新：窗口重新聚焦、或重置时间（resetsAt）到达时自动拉取最新额度，避免过了重置窗口仍显示旧缓存
+  const lastAutoRateRefreshRef = useRef<Record<string, number>>({});
+  const rateLimitsPayload = activeEnvState?.rateLimits ?? null;
+  const supportsActiveRateLimits =
+    activeEnvState?.connectionState === "connected" &&
+    (activeEnvState?.capabilities?.supportsRateLimits ?? true);
+  useEffect(() => {
+    if (!activeEnvId || !supportsActiveRateLimits) return;
+    const primaryReset = rateLimitsPayload?.rateLimits?.primary?.resetsAt ?? null;
+    const secondaryReset = rateLimitsPayload?.rateLimits?.secondary?.resetsAt ?? null;
+    const resetCandidates = [primaryReset, secondaryReset].filter(
+      (ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts > 0
+    );
+
+    const hasOverdueReset = () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      return resetCandidates.some((ts) => nowSec >= ts);
+    };
+
+    const maybeAutoRefresh = (minIntervalMs: number) => {
+      const now = Date.now();
+      const prev = lastAutoRateRefreshRef.current[activeEnvId] ?? 0;
+      if (now - prev < minIntervalMs) return;
+      lastAutoRateRefreshRef.current[activeEnvId] = now;
+      void store.refreshRateLimits(activeEnvId);
+    };
+
+    // 若当前无快照或任一窗口已过重置时间，立即尝试刷新一次
+    if (!rateLimitsPayload?.rateLimits || hasOverdueReset()) {
+      maybeAutoRefresh(60_000);
+    }
+
+    // 针对最近的未来重置时间设置一次性定时器（到点后 +3s 自动拉取）
+    const nowSec = Math.floor(Date.now() / 1000);
+    const futureResets = resetCandidates.filter((ts) => ts > nowSec);
+    let resetTimer: number | null = null;
+    if (futureResets.length > 0) {
+      const earliest = Math.min(...futureResets);
+      const delayMs = Math.min(Math.max(1_000, (earliest - nowSec + 3) * 1000), 2_147_000_000);
+      resetTimer = window.setTimeout(() => {
+        maybeAutoRefresh(10_000);
+      }, delayMs);
+    } else if (hasOverdueReset()) {
+      // 已过重置时间但服务端暂未更新数值时，60s 后再重试一次
+      resetTimer = window.setTimeout(() => {
+        maybeAutoRefresh(60_000);
+      }, 60_000);
+    }
+
+    const onWindowActive = () => {
+      if (document.visibilityState === "hidden") return;
+      if (!rateLimitsPayload?.rateLimits || hasOverdueReset()) {
+        maybeAutoRefresh(10_000);
+      } else {
+        maybeAutoRefresh(5 * 60_000);
+      }
+    };
+    window.addEventListener("focus", onWindowActive);
+    document.addEventListener("visibilitychange", onWindowActive);
+    return () => {
+      if (resetTimer !== null) window.clearTimeout(resetTimer);
+      window.removeEventListener("focus", onWindowActive);
+      document.removeEventListener("visibilitychange", onWindowActive);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeEnvId,
+    supportsActiveRateLimits,
+    rateLimitsPayload?.rateLimits?.primary?.resetsAt,
+    rateLimitsPayload?.rateLimits?.secondary?.resetsAt,
+    rateLimitsPayload?.rateLimits?.primary?.usedPercent,
+    rateLimitsPayload?.rateLimits?.secondary?.usedPercent,
+  ]);
+
   // 严格区分「真正最后一轮（本轮修改）」与「本会话全部轮次汇总」，彻底避免把早期轮次误标为“Agent 本轮修改”
   const latestTurnSummary = useMemo(() => {
     const last = activeTurns[activeTurns.length - 1];
@@ -443,7 +517,7 @@ export const App: React.FC = () => {
       )}
 
       {/* 中间主工作区 */}
-      <main className={`flex min-w-[352px] flex-1 flex-col bg-background ${isNewChat ? "overflow-y-auto" : ""}`}>
+      <main className={`flex min-h-0 min-w-[352px] flex-1 flex-col bg-background ${isNewChat ? "overflow-y-auto" : "overflow-hidden"}`}>
         {/* 顶部标题栏 */}
         <header
           data-tauri-drag-region
@@ -528,7 +602,9 @@ export const App: React.FC = () => {
                 activeThreadId ? (activeEnvState?.tokenUsageByThread[activeThreadId] ?? null) : null
               }
               supportsRateLimits={activeEnvState?.capabilities?.supportsRateLimits ?? true}
-              onRefresh={() => activeEnvId && void store.refreshRateLimits(activeEnvId)}
+              onRefresh={() =>
+                activeEnvId ? store.refreshRateLimits(activeEnvId) : Promise.resolve()
+              }
               onCompact={activeThreadId ? () => void store.compactActiveThread() : undefined}
             />
             {activeThreadId && (

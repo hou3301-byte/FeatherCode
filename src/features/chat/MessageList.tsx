@@ -668,10 +668,17 @@ export const MessageList: React.FC<MessageListProps> = ({
     lastScrollHeightRef.current = curHeight;
 
     const now = Date.now();
-    const distanceFromBottom = curHeight - curTop - el.clientHeight;
+    const maxTop = Math.max(0, curHeight - el.clientHeight);
+    const distanceFromBottom = maxTop - curTop;
     const inProgrammatic = now <= programmaticScrollUntilRef.current;
 
-    if (!inProgrammatic && curHeight >= prevHeight - 2 && curTop < prevTop - 1) {
+    // 排除底部弹性越界回弹（prevTop > maxTop）：避免拉到底松手回弹误关自动贴底；正常向上滚仍立即释放
+    if (
+      !inProgrammatic &&
+      curHeight >= prevHeight - 2 &&
+      prevTop <= maxTop + 1 &&
+      curTop < prevTop - 1
+    ) {
       releaseAutoScroll();
     } else if (
       distanceFromBottom <= 24 &&
@@ -854,7 +861,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   }
 
   return (
-    <div className="relative flex-1 overflow-hidden">
+    <div className="relative min-h-0 flex-1 overflow-hidden">
       <div
         ref={scrollRef}
         onScroll={handleScroll}

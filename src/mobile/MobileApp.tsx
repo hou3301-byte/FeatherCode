@@ -165,6 +165,9 @@ export const MobileApp: React.FC = () => {
       if (viewport.scale !== 1) return;
       el.style.height = `${viewport.height}px`;
       el.style.top = `${viewport.offsetTop}px`;
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
     };
     fitViewport();
     viewport.addEventListener("resize", fitViewport);

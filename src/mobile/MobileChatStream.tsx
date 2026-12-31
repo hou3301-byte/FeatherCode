@@ -574,8 +574,15 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
     lastScrollHeightRef.current = curHeight;
 
     const now = Date.now();
-    const dist = curHeight - curTop - el.clientHeight;
-    if (now > programmaticUntilRef.current && curHeight >= prevHeight - 2 && curTop < prevTop - 1) {
+    const maxTop = Math.max(0, curHeight - el.clientHeight);
+    const dist = maxTop - curTop;
+    // 排除 iOS 底部弹性越界回弹（prevTop > maxTop），避免拉到底后点输入框弹键盘时已失去贴底
+    if (
+      now > programmaticUntilRef.current &&
+      curHeight >= prevHeight - 2 &&
+      prevTop <= maxTop + 1 &&
+      curTop < prevTop - 1
+    ) {
       userUpAtRef.current = now;
       pinnedRef.current = false;
     } else if (dist <= 32 && curTop > prevTop && now - userUpAtRef.current > 250) {
