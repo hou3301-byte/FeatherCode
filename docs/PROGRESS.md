@@ -45,6 +45,9 @@
 - [x] **v0.3.3 输入框直接粘贴与拖拽图片（全链路跨环境/双引擎）**：
   - **剪贴板粘贴与原生/网页双通道拖拽**：支持在输入框按 `⌘V` 直接粘贴截图、网页图片与访达复制的图片文件，并接入 Tauri 2 原生 `onDragDropEvent` 与 HTML5 拖放双通道，展示拖拽悬停高亮、缩略图预览与点击大图预览，支持纯图片发送。
   - **Local / SSH 与 Codex / AGY 全打通**：Rust 新增魔数校验的 `read_local_image_attachment` 安全读取命令，统一以官方 `image` Data URL（Codex）与标准 ACP `image` Base64 块（AGY）发送并在消息气泡与历史回放中安全渲染。
+- [x] **v0.3.4 运行中追加指令容错与精准排队出队**：
+  - **AGY 运行中自动排队**：区分 Codex (`turn/steer`) 与 AGY 引擎，AGY 运行中直接切换为「排队」并在任务完成后自动续发，不再误发 `turn/steer` 报错。
+  - **Codex 追加状态同步与防丢消息兜底**：`turn/steer` 失败时自动同步服务端轮次状态（已结束则无缝转 `startTurn`，ID 变更则重试，暂不支持追加则自动入队保留文字与图片），同时绑定原 `envId`/`threadId` 防止切会话出队串发。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。

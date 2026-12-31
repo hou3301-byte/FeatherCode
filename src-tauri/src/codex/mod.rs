@@ -1471,6 +1471,29 @@ impl EnvironmentManager {
             .await
     }
 
+    pub async fn steer_turn_unified(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+        expected_turn_id: &str,
+        input: Vec<Value>,
+    ) -> Result<Value, String> {
+        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+            return Err("AGY 协议暂不支持在执行中实时追加，请使用排队发送".to_string());
+        }
+        self.rpc_call(
+            env_id,
+            "turn/steer",
+            Some(json!({
+                "threadId": thread_id,
+                "expectedTurnId": expected_turn_id,
+                "input": input
+            })),
+            30,
+        )
+        .await
+    }
+
     pub async fn interrupt_turn_unified(
         &self,
         env_id: &str,

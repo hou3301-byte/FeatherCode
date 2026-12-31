@@ -756,14 +756,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           onCompositionEnd={() => setIsComposing(false)}
           title="Enter 发送，Shift + Enter 换行"
           placeholder={(() => {
-            const engine = profile?.agentKind === "agy" ? "AGY" : "Codex";
+            const isAgy = profile?.agentKind === "agy";
+            const engine = isAgy ? "AGY" : "Codex";
             const host =
               profile?.kind === "local"
                 ? "Mac"
                 : profile?.sshHost || profile?.name || "";
             const targetLabel = host ? `${engine} (${host})` : engine;
             if (disabled) return `请先连接 ${targetLabel} 环境...`;
-            if (isRunning) return `${targetLabel} 执行中，按 Enter 追加指令…`;
+            if (isRunning) {
+              return isAgy
+                ? `${targetLabel} 执行中，按 Enter 加入发送队列…`
+                : `${targetLabel} 执行中，按 Enter 追加指令…`;
+            }
             if (centered) return "有什么可以帮你？";
             return `向 ${targetLabel} 下达任务，@ 引用文件，/ 查看命令`;
           })()}
@@ -807,17 +812,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               </span>
             )}
 
-            {isRunning && (text.trim() || attachments.length > 0) && (
-              <button
-                type="button"
-                onClick={() => void executeSend("queue")}
-                className="inline-flex items-center gap-1 rounded-xl bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-surface-hover"
-                title="加入排队，等待当前任务结束后发送"
-              >
-                <ListPlus className="h-3.5 w-3.5" />
-                <span>排队</span>
-              </button>
-            )}
+            {isRunning &&
+              profile?.agentKind !== "agy" &&
+              (text.trim() || attachments.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => void executeSend("queue")}
+                  className="inline-flex items-center gap-1 rounded-xl bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-surface-hover"
+                  title="加入排队，等待当前任务结束后发送"
+                >
+                  <ListPlus className="h-3.5 w-3.5" />
+                  <span>排队</span>
+                </button>
+              )}
 
             {isRunning && (
               <button
@@ -834,16 +841,29 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             <button
               type="button"
               disabled={disabled || (!text.trim() && attachments.length === 0)}
-              onClick={() => void executeSend("auto")}
-              aria-label={isRunning ? "追加" : "发送"}
+              onClick={() => void executeSend(isRunning && profile?.agentKind === "agy" ? "queue" : "auto")}
+              aria-label={isRunning ? (profile?.agentKind === "agy" ? "排队" : "追加") : "发送"}
               className={`inline-flex h-8 items-center justify-center gap-1 rounded-full bg-accent text-xs font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:bg-surface-elevated disabled:text-subtle ${isRunning ? "px-3" : "w-8"}`}
-              title={isRunning ? "向当前任务追加指令 (turn/steer)" : "发送消息 (Enter)"}
+              title={
+                isRunning
+                  ? profile?.agentKind === "agy"
+                    ? "加入发送队列，当前任务结束后自动发送 (Enter)"
+                    : "向当前任务追加指令 (turn/steer)"
+                  : "发送消息 (Enter)"
+              }
             >
               {isRunning ? (
-                <>
-                  <CornerDownLeft className="h-3.5 w-3.5" />
-                  <span>追加</span>
-                </>
+                profile?.agentKind === "agy" ? (
+                  <>
+                    <ListPlus className="h-3.5 w-3.5" />
+                    <span>排队</span>
+                  </>
+                ) : (
+                  <>
+                    <CornerDownLeft className="h-3.5 w-3.5" />
+                    <span>追加</span>
+                  </>
+                )
               ) : (
                 <ArrowUp className="size-[17px]" strokeWidth={2.2} />
               )}

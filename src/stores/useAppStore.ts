@@ -267,6 +267,8 @@ interface AppStoreState {
     text: string;
     attachments?: ComposerAttachment[];
     mode?: "auto" | "steer" | "queue";
+    targetEnvId?: string;
+    targetThreadId?: string;
   }) => Promise<void>;
   removeQueuedMessage: (threadId: string, msgId: string) => void;
   interruptActiveTurn: () => Promise<void>;
@@ -433,11 +435,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     }
 
-    // 轮次结束后自动刷新额度，并出队发送排队消息
+    // 轮次结束后自动刷新额度，并出队发送排队消息（严格绑定原 envId/threadId，防止切换会话串发）
     for (const done of completedThreadsToDequeue) {
       void get().refreshRateLimits(done.envId);
       const q = get().queuedMessagesByThread[done.threadId];
-      if (q && q.length > 0 && done.envId === get().activeEnvId) {
+      if (q && q.length > 0) {
         const [first, ...rest] = q;
         set((s) => ({
           queuedMessagesByThread: { ...s.queuedMessagesByThread, [done.threadId]: rest },
@@ -446,6 +448,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           text: first.text,
           attachments: first.attachments,
           mode: "auto",
+          targetEnvId: done.envId,
+          targetThreadId: done.threadId,
         });
       }
     }
@@ -1388,8 +1392,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     },
 
-    sendUserMessage: async ({ text, attachments = [], mode = "auto" }) => {
-      const envId = get().activeEnvId;
+    sendUserMessage: async ({
+      text,
+      attachments = [],
+      mode = "auto",
+      targetEnvId,
+      targetThreadId,
+    }) => {
+      const envId = targetEnvId ?? get().activeEnvId;
       if (!envId) return;
       const envState = get().envStates[envId];
       if (!envState || envState.connectionState !== "connected") {
@@ -1397,13 +1407,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return;
       }
 
-      let threadId = envState.activeThreadId;
+      let threadId = targetThreadId ?? envState.activeThreadId;
       if (!threadId) {
         threadId = await get().createNewThread(envId);
         if (!threadId) return;
       }
 
       const freshEnv = get().envStates[envId];
+      const profile = get().envProfiles.find((p) => p.id === envId);
+      const isAgy = profile?.agentKind === "agy";
       const turns = freshEnv?.turnsByThread[threadId] ?? [];
       const activeTurn = [...turns].reverse().find((t) => t.status === "inProgress");
 
@@ -1429,34 +1441,58 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
       if (inputItems.length === 0) return;
 
-      // 正在执行中：支持追加指令（turn/steer）或消息排队
+      const enqueueForThread = (toastText: string) => {
+        const qItem: QueuedMessage = {
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          text,
+          attachments,
+          createdAt: Date.now(),
+        };
+        set((s) => ({
+          queuedMessagesByThread: {
+            ...s.queuedMessagesByThread,
+            [threadId!]: [...(s.queuedMessagesByThread[threadId!] ?? []), qItem],
+          },
+        }));
+        get().showToast("info", toastText);
+      };
+
+      // 正在执行中：Codex 优先走官方 turn/steer 实时追加，AGY 或显式 queue 直接排队，绝不报错丢消息
       if (activeTurn) {
-        if (mode === "queue") {
-          const qItem: QueuedMessage = {
-            id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            text,
-            attachments,
-            createdAt: Date.now(),
-          };
-          set((s) => ({
-            queuedMessagesByThread: {
-              ...s.queuedMessagesByThread,
-              [threadId!]: [...(s.queuedMessagesByThread[threadId!] ?? []), qItem],
-            },
-          }));
-          get().showToast("info", "已加入发送队列，当前任务结束后自动发送");
+        if (mode === "queue" || isAgy) {
+          enqueueForThread(
+            isAgy && mode !== "queue"
+              ? "AGY 执行中不支持实时打断追加，已自动加入队列，当前任务结束后立即发送"
+              : "已加入发送队列，当前任务结束后自动发送"
+          );
           return;
         }
         try {
           await codexService.steerTurn(envId, threadId, activeTurn.id, inputItems);
           get().showToast("info", "已向当前执行中的任务追加指令");
           return;
-        } catch (e) {
-          get().showToast(
-            "error",
-            `追加指令失败，可改用排队发送：${e instanceof Error ? e.message : String(e)}`
-          );
-          return;
+        } catch {
+          // 可能是前端轮次状态滞后（旧轮次已结束或 turnId 变更），先向服务端同步一次最新状态再决策
+          await get().syncThreadState(envId, threadId);
+          const syncedTurns = get().envStates[envId]?.turnsByThread[threadId] ?? [];
+          const latestActiveTurn = [...syncedTurns]
+            .reverse()
+            .find((t) => t.status === "inProgress");
+
+          if (latestActiveTurn) {
+            if (latestActiveTurn.id !== activeTurn.id) {
+              try {
+                await codexService.steerTurn(envId, threadId, latestActiveTurn.id, inputItems);
+                get().showToast("info", "已向当前执行中的任务追加指令");
+                return;
+              } catch {
+                // 仍无法直接 steer，回退到发送队列确保消息不丢失
+              }
+            }
+            enqueueForThread("当前任务阶段暂不支持实时追加，已自动加入队列，结束后将自动发送");
+            return;
+          }
+          // 同步后确认上一轮已结束：自然落入下方 startTurn 直接发出，无需用户重发
         }
       }
 
@@ -1852,6 +1888,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         const inputItems = [{ type: "text", text: finalText, text_elements: [] }];
 
         if (runningTurn) {
+          if (profile?.agentKind === "agy") {
+            get().showToast("info", "AGY 侧边回答进行中，请等待当前回答完成或先点击停止");
+            return;
+          }
           await codexService.steerTurn(envId, sideThreadId, runningTurn.id, inputItems);
         } else {
           await codexService.startTurn({

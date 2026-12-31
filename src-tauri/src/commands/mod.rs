@@ -539,16 +539,7 @@ pub async fn steer_turn(
 ) -> Result<Value, String> {
     state
         .manager
-        .rpc_call(
-            &env_id,
-            "turn/steer",
-            Some(json!({
-                "threadId": thread_id,
-                "expectedTurnId": expected_turn_id,
-                "input": input
-            })),
-            20,
-        )
+        .steer_turn_unified(&env_id, &thread_id, &expected_turn_id, input)
         .await
 }
 
