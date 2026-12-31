@@ -61,13 +61,16 @@
 - [x] **v0.3.8 取消文件预览目录白名单限制（仅保留凭证安全底线）**：
   - **自由预览本机与远程常规文件**：移除 `workspace/mod.rs` 的目录前缀白名单与工作区外隐藏目录一刀切限制，同时取消 `artifacts.rs` 对 `.gemini` 产物跨项目与后缀拦截，仅保留 `AGENTS.md` 规定的凭证/私钥文件（`~/.codex/auth.json`、`~/.ssh/id_*`、`Cookies.sqlite`、`Library/Keychains/` 等）与命令注入字符底线保护。
   - **路径兼容性增强**：支持 `~/` 自动展开为环境主目录，AGY 文件读取补充 `/mnt/mac/Users/` ↔ `/Users/` 自动回退。
+- [x] **v0.3.9 修复流式工具执行滚动回弹与左侧 Agent 选中态边框混淆**：
+  - **对话流稳定贴底不回弹（桌面 + iOS）**：对话主滚动区与执行过程视口禁用 `overflow-anchor`，补全 `lastTurnFootprint`（覆盖新增工具、命令、文件改动、状态变化），新增 `ResizeObserver` 贴底保护并修复平滑滚底误关 `autoScroll` 的竞态，`PromptJumpRail` 不再调用可能影响外层的 `scrollIntoView`。
+  - **左侧 Agent 轨道栏清晰区分选中与后台运行**：移除后台运行图标的双层外框，当前选中环境采用左侧激活指示条 + 柔和微边框，运行中状态改用右下角呼吸脉冲点。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.8_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.9_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

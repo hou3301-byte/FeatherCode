@@ -156,12 +156,20 @@ export const PromptJumpRail: React.FC<PromptJumpRailProps> = ({
     syncActiveAnchor();
   }, [scrollSignal, anchors.length, syncActiveAnchor]);
 
-  // 轨道圆点很多时，自动让当前高亮圆点保持在轨道可视范围内
+  // 轨道圆点很多时，仅在轨道自身容器内调整 scrollTop（避免 scrollIntoView 波及外层对话滚动）
   useEffect(() => {
     if (!activeId || variant !== "desktop") return;
+    const rail = railContainerRef.current;
     const dot = dotRefs.current.get(activeId);
-    if (dot && typeof dot.scrollIntoView === "function") {
-      dot.scrollIntoView({ block: "nearest" });
+    if (!rail || !dot) return;
+    const railTop = rail.scrollTop;
+    const railBottom = railTop + rail.clientHeight;
+    const dotTop = dot.offsetTop;
+    const dotBottom = dotTop + dot.offsetHeight;
+    if (dotTop < railTop) {
+      rail.scrollTop = Math.max(0, dotTop - 8);
+    } else if (dotBottom > railBottom) {
+      rail.scrollTop = Math.max(0, dotBottom - rail.clientHeight + 8);
     }
   }, [activeId, variant]);
 

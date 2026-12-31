@@ -81,6 +81,17 @@ export const AgentRail: React.FC<AgentRailProps> = ({
 
           return (
             <div key={p.id} className="relative flex w-full items-center justify-center">
+              {/* 当前选中环境的左侧激活指示条 */}
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  data-active-indicator="true"
+                  className={`pointer-events-none absolute left-0 h-5 w-[3px] rounded-r-full ${
+                    isAgy ? "bg-accent" : "bg-codex"
+                  }`}
+                />
+              )}
+
               <button
                 type="button"
                 aria-pressed={isActive}
@@ -89,20 +100,11 @@ export const AgentRail: React.FC<AgentRailProps> = ({
                 className={`group relative flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl transition-all ${
                   isActive
                     ? isAgy
-                      ? "bg-accent-subtle text-accent"
-                      : "bg-codex-subtle text-codex"
+                      ? "bg-accent-subtle text-accent ring-1 ring-accent/35"
+                      : "bg-codex-subtle text-codex ring-1 ring-codex/35"
                     : "text-muted hover:bg-surface/75 hover:text-foreground"
-                } ${isRunning ? "ring-1 ring-accent/60" : ""}`}
+                }`}
               >
-                {/* 后台运行中的轻呼吸光圈 */}
-                {isRunning && (
-                  <span
-                    className={`pointer-events-none absolute inset-0 rounded-xl ring-2 ${
-                      isAgy ? "ring-accent/45" : "ring-codex/45"
-                    } animate-pulse`}
-                  />
-                )}
-
                 <AgentIcon
                   kind={p.agentKind}
                   className={`size-[21px] shrink-0 ${isAgy ? "text-accent" : "text-codex"}`}
@@ -125,22 +127,31 @@ export const AgentRail: React.FC<AgentRailProps> = ({
                   <span className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-success ring-2 ring-sidebar" />
                 ) : null}
 
-                {/* 右下角：连接健康状态小点 */}
-                <span
-                  className={`absolute right-1 bottom-1 h-1.5 w-1.5 rounded-full ring-1 ring-sidebar ${
-                    isRunning
-                      ? isAgy
-                        ? "bg-accent animate-pulse"
-                        : "bg-codex animate-pulse"
-                      : isConnected
-                        ? "bg-success"
-                        : isConnecting
-                          ? "bg-warning animate-pulse"
-                          : isError
-                            ? "bg-danger"
-                            : "bg-border-strong"
-                  }`}
-                />
+                {/* 右下角：连接健康与运行中呼吸状态点（不给非选中图标套大外框） */}
+                <span className="pointer-events-none absolute right-1 bottom-1 flex h-2 w-2 items-center justify-center">
+                  {isRunning && (
+                    <span
+                      className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
+                        isAgy ? "bg-accent" : "bg-codex"
+                      }`}
+                    />
+                  )}
+                  <span
+                    className={`relative h-1.5 w-1.5 rounded-full ring-1 ring-sidebar ${
+                      isRunning
+                        ? isAgy
+                          ? "bg-accent"
+                          : "bg-codex"
+                        : isConnected
+                          ? "bg-success"
+                          : isConnecting
+                            ? "bg-warning animate-pulse"
+                            : isError
+                              ? "bg-danger"
+                              : "bg-border-strong"
+                    }`}
+                  />
+                </span>
               </button>
             </div>
           );

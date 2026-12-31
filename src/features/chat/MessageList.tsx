@@ -546,12 +546,36 @@ export const MessageList: React.FC<MessageListProps> = ({
   onForkTurn,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
+  const autoScrollRef = useRef(true);
+  const programmaticScrollUntilRef = useRef(0);
   const scrollSignalRafRef = useRef(0);
+  const pinRafRef = useRef(0);
   const [autoScroll, setAutoScroll] = useState(true);
   const [scrollSignal, setScrollSignal] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [visibleTurnLimit, setVisibleTurnLimit] = useState(60);
+
+  const setAutoScrollSafe = (next: boolean) => {
+    autoScrollRef.current = next;
+    setAutoScroll((prev) => (prev === next ? prev : next));
+  };
+
+  const pinScrollToBottom = (smooth = false) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    programmaticScrollUntilRef.current = Date.now() + (smooth ? 480 : 120);
+    if (smooth && typeof el.scrollTo === "function") {
+      el.scrollTo({ top: maxTop, behavior: "smooth" });
+    } else {
+      el.scrollTop = maxTop;
+    }
+    lastScrollTopRef.current = smooth ? el.scrollTop : maxTop;
+    lastScrollHeightRef.current = el.scrollHeight;
+  };
 
   const widthClass =
     contentWidth === "full"
@@ -588,25 +612,48 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, [turns, profile?.agentKind]);
 
   const handleBeforePromptJump = (anchorId: string) => {
-    setAutoScroll(false);
+    setAutoScrollSafe(false);
     const targetTurnIdx = turns.findIndex((t) => anchorId.startsWith(`${t.id}-u-`));
     if (targetTurnIdx >= 0 && targetTurnIdx < hiddenTurnCount) {
       setVisibleTurnLimit(turns.length - targetTurnIdx + 10);
     }
   };
 
-  // 监测用户主动向上翻阅：仅当 scrollTop 主动减小且离开底部时暂停自动跟随
+  // 用户在主对话区主动向上滚轮时立即解除贴底，不与用户抢滚动权
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY >= -2) return;
+    // 若滚轮发生在内部独立过程滚动区且该过程区仍可向上滚，不误关外层主对话贴底
+    const target = e.target as HTMLElement | null;
+    const innerProcess = target?.closest?.("[data-process-scroll-area='true']") as HTMLElement | null;
+    if (innerProcess && innerProcess.scrollTop > 0) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom > 12) {
+      setAutoScrollSafe(false);
+    }
+  };
+
+  // 监测用户主动向上翻阅：严格排除程序贴底与 DOM 高度变化导致的浏览器钳制回弹
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const prevTop = lastScrollTopRef.current;
+    const prevHeight = lastScrollHeightRef.current;
     const curTop = el.scrollTop;
+    const curHeight = el.scrollHeight;
     lastScrollTopRef.current = curTop;
-    const distanceFromBottom = el.scrollHeight - curTop - el.clientHeight;
+    lastScrollHeightRef.current = curHeight;
+
+    const distanceFromBottom = curHeight - curTop - el.clientHeight;
     if (distanceFromBottom < 60) {
-      setAutoScroll(true);
-    } else if (curTop < prevTop - 4) {
-      setAutoScroll(false);
+      setAutoScrollSafe(true);
+    } else if (
+      Date.now() > programmaticScrollUntilRef.current &&
+      curHeight >= prevHeight - 2 &&
+      curTop < prevTop - 4
+    ) {
+      setAutoScrollSafe(false);
     }
     if (!scrollSignalRafRef.current) {
       scrollSignalRafRef.current = requestAnimationFrame(() => {
@@ -616,35 +663,36 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
   };
 
-  // 流式输出或新增消息时自动滚动主会话到底部
+  // 覆盖最后一轮的全部结构与内容变化（含新增工具、命令、文件改动、状态、输出与步骤）
   const lastTurnFootprint = useMemo(() => {
     const last = turns[turns.length - 1];
-    if (!last) return 0;
-    const planStepsLen = last.plan?.steps?.length ?? 0;
-    return (
-      planStepsLen +
-      last.items.reduce(
-        (acc, it) =>
-          acc +
-          (it.text?.length ?? 0) +
-          (it.aggregatedOutput?.length ?? 0) +
-          (Array.isArray(it.summary) ? it.summary.join("").length : 0),
-        0
-      )
+    if (!last) return "";
+    const planStepsSig = (last.plan?.steps ?? []).map((s) => `${s.status}:${s.step.length}`).join(",");
+    const itemsSig = last.items.reduce(
+      (acc, it) =>
+        acc +
+        17 +
+        (it.text?.length ?? 0) +
+        (it.command?.length ?? 0) +
+        (it.aggregatedOutput?.length ?? 0) +
+        (it.changes?.length ?? 0) * 31 +
+        (it.status?.length ?? 0) * 7 +
+        (it.error ? 13 : 0) +
+        (Array.isArray(it.summary) ? it.summary.join("").length : 0),
+      0
     );
+    return `${last.id}:${last.status}:${last.items.length}:${itemsSig}:${planStepsSig}:${last.turnDiff?.length ?? 0}`;
   }, [turns]);
 
   useEffect(() => {
-    setAutoScroll(true);
-    const snapBottom = () => {
-      const el = scrollRef.current;
-      if (!el) return;
-      el.scrollTop = el.scrollHeight;
-      lastScrollTopRef.current = el.scrollTop;
-    };
-    snapBottom();
-    const t1 = setTimeout(snapBottom, 40);
-    const t2 = setTimeout(snapBottom, 160);
+    setAutoScrollSafe(true);
+    pinScrollToBottom(false);
+    const t1 = setTimeout(() => {
+      if (autoScrollRef.current) pinScrollToBottom(false);
+    }, 40);
+    const t2 = setTimeout(() => {
+      if (autoScrollRef.current) pinScrollToBottom(false);
+    }, 160);
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
@@ -652,20 +700,40 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, [viewKey]);
 
   useEffect(() => {
-    if (!autoScroll || turns.length === 0) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-    lastScrollTopRef.current = el.scrollTop;
+    if (!autoScrollRef.current || turns.length === 0) return;
+    pinScrollToBottom(false);
   }, [autoScroll, turns.length, lastTurnFootprint]);
 
+  const hasTurns = turns.length > 0;
+
+  // 监听内容高度与容器视口高度变化（如工具展开、步骤变化、底部变更条显隐），贴底态下始终牢牢锁在底部
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content || typeof ResizeObserver === "undefined") return;
+    const schedulePin = () => {
+      if (!autoScrollRef.current) return;
+      if (pinRafRef.current) return;
+      pinRafRef.current = requestAnimationFrame(() => {
+        pinRafRef.current = 0;
+        if (autoScrollRef.current) pinScrollToBottom(false);
+      });
+    };
+    const ro = new ResizeObserver(schedulePin);
+    ro.observe(content);
+    ro.observe(scroller);
+    return () => {
+      ro.disconnect();
+      if (pinRafRef.current) {
+        cancelAnimationFrame(pinRafRef.current);
+        pinRafRef.current = 0;
+      }
+    };
+  }, [viewKey, hasTurns]);
+
   const scrollToBottom = () => {
-    setAutoScroll(true);
-    const el = scrollRef.current;
-    if (el) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-      lastScrollTopRef.current = el.scrollHeight;
-    }
+    setAutoScrollSafe(true);
+    pinScrollToBottom(true);
   };
 
   const runningTurn = useMemo(
@@ -758,10 +826,11 @@ export const MessageList: React.FC<MessageListProps> = ({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        onWheel={handleWheel}
         data-selection-quote-zone="对话内容"
-        className="h-full overflow-y-auto px-7 py-4"
+        className="h-full overflow-y-auto px-7 py-4 [overflow-anchor:none]"
       >
-        <div className={`mx-auto w-full ${widthClass} pb-4`}>
+        <div ref={contentRef} className={`mx-auto w-full ${widthClass} pb-4`}>
           {hiddenTurnCount > 0 && (
             <div className="mb-4 flex justify-center">
               <button

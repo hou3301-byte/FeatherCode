@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MessageList } from "@/features/chat/MessageList";
+import { AgentRail } from "@/features/sessions/AgentRail";
 import { buildDisplayTimeline } from "@/features/tools/toolAggregator";
 import { MobileChatStream } from "@/mobile/MobileChatStream";
 import { createEmptyEnvRuntimeState, reduceAppEvent } from "@/stores/eventReducer";
@@ -335,5 +336,128 @@ describe("轮次过程折叠", () => {
         filePath: "/home/momo/dev/fproject-api/app/models/im/message.php",
       })
     );
+  });
+
+  it("新增无输出工具执行时保持底部贴底且容器禁用 scroll-anchoring，不弹回上一轮", () => {
+    const baseProps = {
+      profile: null,
+      connectionState: "connected" as const,
+      connectionDetail: null,
+      lastExitEvent: null,
+      activePlan: null,
+      compactedAt: null,
+      cwd: "/repo",
+      onReconnect: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onOpenDiff: vi.fn(),
+      onOpenFile: vi.fn(),
+    };
+    const prevTurn: TurnRecord = {
+      id: "turn-1",
+      status: "interrupted",
+      items: [prompt, { id: "cmd-old", type: "commandExecution", command: "ls", exitCode: 1 }],
+    };
+    const runningTurn1: TurnRecord = {
+      id: "turn-2",
+      status: "inProgress",
+      items: [{ id: "u2", type: "userMessage", content: [{ type: "text", text: "继续完成任务" }] }],
+    };
+    const view = render(<MessageList {...baseProps} turns={[prevTurn, runningTurn1]} />);
+    const scroller = view.container.querySelector("[data-selection-quote-zone='对话内容']") as HTMLElement;
+    expect(scroller).not.toBeNull();
+    expect(scroller.className).toContain("[overflow-anchor:none]");
+
+    let mockScrollHeight = 1400;
+    Object.defineProperty(scroller, "clientHeight", { value: 600, configurable: true });
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => mockScrollHeight,
+      configurable: true,
+    });
+    scroller.scrollTop = 800;
+    fireEvent.scroll(scroller);
+
+    // 模拟新增一个刚开始运行、尚无 aggregatedOutput 的命令工具，导致总高度增长 300px
+    mockScrollHeight = 1700;
+    const runningTurn2: TurnRecord = {
+      ...runningTurn1,
+      items: [
+        ...runningTurn1.items,
+        { id: "cmd-new", type: "commandExecution", command: "bash verify.sh", status: "inProgress" },
+      ],
+    };
+    view.rerender(<MessageList {...baseProps} turns={[prevTurn, runningTurn2]} />);
+    expect(scroller.scrollTop).toBe(1100);
+    expect(view.queryByText("回到最新消息")).toBeNull();
+  });
+
+  it("AgentRail 后台运行中的非选中环境不显示选中外框，选中态严格归属当前激活环境", () => {
+    const codexProfile = {
+      id: "env-codex",
+      name: "orb-personal",
+      kind: "ssh" as const,
+      agentKind: "codex" as const,
+      sshHost: "orb-personal",
+      sshUser: null,
+      sshPort: null,
+      codexPath: null,
+      defaultCwd: null,
+      useDaemonProxy: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const agyProfile = {
+      id: "env-agy",
+      name: "orb-personal",
+      kind: "ssh" as const,
+      agentKind: "agy" as const,
+      sshHost: "orb-personal",
+      sshUser: null,
+      sshPort: null,
+      codexPath: null,
+      defaultCwd: null,
+      useDaemonProxy: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const codexState = createEmptyEnvRuntimeState("env-codex");
+    codexState.connectionState = "connected";
+    codexState.threads = [
+      {
+        id: "t1",
+        name: null,
+        preview: "运行中任务",
+        cwd: "/repo",
+        model: null,
+        reasoningEffort: null,
+        status: { type: "active" },
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ];
+    const agyState = createEmptyEnvRuntimeState("env-agy");
+    agyState.connectionState = "connected";
+
+    const view = render(
+      <AgentRail
+        profiles={[codexProfile, agyProfile]}
+        activeEnvId="env-agy"
+        allEnvStates={{ "env-codex": codexState, "env-agy": agyState }}
+        threadMetaByEnv={{}}
+        onSwitchEnv={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+      />
+    );
+
+    const buttons = view.container.querySelectorAll("button[aria-pressed]");
+    expect(buttons.length).toBe(2);
+    const codexBtn = buttons[0];
+    const agyBtn = buttons[1];
+
+    expect(codexBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(codexBtn.className).not.toContain("ring-");
+    expect(agyBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(agyBtn.className).toContain("ring-1");
+    expect(view.container.querySelectorAll("[data-active-indicator='true']").length).toBe(1);
   });
 });

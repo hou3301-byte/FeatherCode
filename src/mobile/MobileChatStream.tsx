@@ -499,30 +499,74 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   }, [runningTurn]);
 
   // 切换会话时自动滚到最底部
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
+  const programmaticUntilRef = useRef(0);
+
+  const pinMobileToBottom = (smooth = false) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    programmaticUntilRef.current = Date.now() + (smooth ? 480 : 120);
+    if (smooth && typeof el.scrollTo === "function") {
+      el.scrollTo({ top: maxTop, behavior: "smooth" });
+    } else {
+      el.scrollTop = maxTop;
+    }
+    lastScrollTopRef.current = smooth ? el.scrollTop : maxTop;
+    lastScrollHeightRef.current = el.scrollHeight;
+  };
+
   useEffect(() => {
     pinnedRef.current = true;
     setShowJumpBottom(false);
-    const el = scrollRef.current;
-    if (!el) return;
     requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
+      pinMobileToBottom(false);
     });
   }, [threadId]);
 
   // 有新消息或流式内容且当前贴底时自动滚动
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !pinnedRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    if (!pinnedRef.current) return;
+    pinMobileToBottom(false);
   }, [turns, streamingDelta]);
+
+  // 监听移动端内容与视口高度变化，防止新增工具/面板增高脱底
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (pinnedRef.current) pinMobileToBottom(false);
+    });
+    ro.observe(content);
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  }, [threadId]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNearBottom = dist < 80;
-    pinnedRef.current = isNearBottom;
-    setShowJumpBottom(!isNearBottom);
+    const prevTop = lastScrollTopRef.current;
+    const prevHeight = lastScrollHeightRef.current;
+    const curTop = el.scrollTop;
+    const curHeight = el.scrollHeight;
+    lastScrollTopRef.current = curTop;
+    lastScrollHeightRef.current = curHeight;
+
+    const dist = curHeight - curTop - el.clientHeight;
+    if (dist < 80) {
+      pinnedRef.current = true;
+      setShowJumpBottom(false);
+    } else if (
+      Date.now() > programmaticUntilRef.current &&
+      curHeight >= prevHeight - 2 &&
+      curTop < prevTop - 4
+    ) {
+      pinnedRef.current = false;
+      setShowJumpBottom(true);
+    }
     if (!scrollSignalRafRef.current) {
       scrollSignalRafRef.current = requestAnimationFrame(() => {
         scrollSignalRafRef.current = 0;
@@ -532,11 +576,9 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
   };
 
   const scrollToBottom = () => {
-    const el = scrollRef.current;
-    if (!el) return;
     pinnedRef.current = true;
     setShowJumpBottom(false);
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    pinMobileToBottom(true);
   };
 
   return (
@@ -545,12 +587,12 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
         ref={scrollRef}
         onScroll={handleScroll}
         data-selection-quote-zone="对话内容"
-        className={`h-full w-full overflow-y-auto overflow-x-hidden overscroll-contain py-4 pl-4 ${
+        className={`h-full w-full overflow-y-auto overflow-x-hidden overscroll-contain py-4 pl-4 [overflow-anchor:none] ${
           promptAnchors.length >= 2 ? "pr-6" : "pr-4"
         }`}
         style={{ WebkitOverflowScrolling: "touch", WebkitTouchCallout: "none" }}
       >
-        <div className="mx-auto min-w-0 max-w-2xl divide-y divide-border/35 pb-4">
+        <div ref={contentRef} className="mx-auto min-w-0 max-w-2xl divide-y divide-border/35 pb-4">
           {hasMoreTurns && onLoadMoreTurns && (
             <div className="flex justify-center pb-4">
               <button

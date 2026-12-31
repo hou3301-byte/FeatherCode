@@ -138,7 +138,11 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   const prevCollapsibleRef = useRef(collapsibleSummary);
   const userToggledPanelRef = useRef(false);
   const processScrollRef = useRef<HTMLDivElement | null>(null);
+  const processContentRef = useRef<HTMLDivElement | null>(null);
+  const followProcessBottomRef = useRef(true);
   const lastProcessScrollTopRef = useRef(0);
+  const lastProcessScrollHeightRef = useRef(0);
+  const processProgrammaticUntilRef = useRef(0);
 
   // 当轮次从「执行中」平滑切换到「已完成且有最终答复」时，自动收起整个执行区把焦点让给回答
   useEffect(() => {
@@ -167,36 +171,65 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   );
   const progressPct = hasSteps ? Math.round((doneCount / steps.length) * 100) : 0;
 
-  // 仅在过程视口内部自动滚动到底部，完全不带动上方的固定步骤列表
-  useEffect(() => {
-    if (!panelExpanded || !isRunning || !followProcessBottom || !hasProcess) return;
+  const pinProcessToBottom = (smooth = false) => {
     const el = processScrollRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
-    lastProcessScrollTopRef.current = el.scrollTop;
-  }, [panelExpanded, isRunning, followProcessBottom, hasProcess, metrics.contentFootprint, processSegments.length]);
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    processProgrammaticUntilRef.current = Date.now() + (smooth ? 420 : 100);
+    if (smooth && typeof el.scrollTo === "function") {
+      el.scrollTo({ top: maxTop, behavior: "smooth" });
+    } else {
+      el.scrollTop = maxTop;
+    }
+    lastProcessScrollTopRef.current = smooth ? el.scrollTop : maxTop;
+    lastProcessScrollHeightRef.current = el.scrollHeight;
+  };
+
+  // 仅在过程视口内部自动滚动到底部，完全不带动上方的固定步骤列表
+  useEffect(() => {
+    if (!panelExpanded || !isRunning || !followProcessBottomRef.current || !hasProcess) return;
+    pinProcessToBottom(false);
+  }, [panelExpanded, isRunning, followProcessBottom, hasProcess, metrics.contentFootprint, metrics.toolCount, processSegments.length]);
+
+  useEffect(() => {
+    const content = processContentRef.current;
+    if (!panelExpanded || !isRunning || !hasProcess || !content || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const ro = new ResizeObserver(() => {
+      if (followProcessBottomRef.current) pinProcessToBottom(false);
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [panelExpanded, isRunning, hasProcess]);
 
   const handleProcessScroll = () => {
     const el = processScrollRef.current;
     if (!el) return;
     const prevTop = lastProcessScrollTopRef.current;
+    const prevHeight = lastProcessScrollHeightRef.current;
     const curTop = el.scrollTop;
+    const curHeight = el.scrollHeight;
     lastProcessScrollTopRef.current = curTop;
-    const distanceFromBottom = el.scrollHeight - curTop - el.clientHeight;
+    lastProcessScrollHeightRef.current = curHeight;
+    const distanceFromBottom = curHeight - curTop - el.clientHeight;
     if (distanceFromBottom <= 28) {
+      followProcessBottomRef.current = true;
       setFollowProcessBottom(true);
-    } else if (curTop < prevTop - 3) {
+    } else if (
+      Date.now() > processProgrammaticUntilRef.current &&
+      curHeight >= prevHeight - 2 &&
+      curTop < prevTop - 3
+    ) {
+      followProcessBottomRef.current = false;
       setFollowProcessBottom(false);
     }
   };
 
   const jumpProcessToBottom = () => {
+    followProcessBottomRef.current = true;
     setFollowProcessBottom(true);
-    const el = processScrollRef.current;
-    if (el) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-      lastProcessScrollTopRef.current = el.scrollHeight;
-    }
+    pinProcessToBottom(true);
   };
 
   if (!hasSteps && !hasProcess && !isRunning) return null;
@@ -479,10 +512,10 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
             ref={processScrollRef}
             onScroll={handleProcessScroll}
             data-process-scroll-area="true"
-            className={`fc-process ${processMaxHeightClass} min-w-0 overflow-y-auto overflow-x-hidden px-3 py-2.5 text-[12.5px] leading-relaxed`}
+            className={`fc-process ${processMaxHeightClass} min-w-0 overflow-y-auto overflow-x-hidden px-3 py-2.5 text-[12.5px] leading-relaxed [overflow-anchor:none]`}
             style={{ WebkitOverflowScrolling: "touch" }}
           >
-            <div className="space-y-1.5">
+            <div ref={processContentRef} className="space-y-1.5">
               {processSegments.map((seg) => {
                 if (seg.kind === "process") {
                   return (
