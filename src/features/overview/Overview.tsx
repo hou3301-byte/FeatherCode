@@ -37,7 +37,7 @@ export function taskRows(s:Source){
  }
  return rows;
 }
-function Quota({source:s,now}:{source:Source;now:number}){
+export function Quota({source:s,now}:{source:Source;now:number}){
  const main=s.limits?.rateLimits;
  const buckets=Object.values(s.limits?.rateLimitsByLimitId??{}).filter(b=>b && (!main||b.limitId!==main.limitId));
  const windows=[main,...buckets].flatMap(b=>[b?.primary,b?.secondary].flatMap((w,i)=>{

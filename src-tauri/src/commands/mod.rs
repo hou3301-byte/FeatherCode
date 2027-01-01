@@ -17,6 +17,9 @@ use tauri::ipc::Channel;
 use tauri::State;
 use uuid::Uuid;
 
+pub mod workflow;
+pub mod web_handoff;
+
 pub struct HtmlPreviewStore {
     entries: Mutex<Vec<(String, Vec<u8>)>>,
 }
@@ -91,10 +94,14 @@ pub struct SaveEnvProfileInput {
 
 #[tauri::command]
 pub async fn register_event_channel(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     on_event: Channel<AppEvent>,
 ) -> Result<(), String> {
-    state.manager.set_event_channel(on_event.clone()).await;
+    state
+        .manager
+        .set_event_channel(window.label().to_owned(), on_event.clone())
+        .await;
     state.terminals.set_event_channel(on_event).await;
     Ok(())
 }

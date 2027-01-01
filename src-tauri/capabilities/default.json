@@ -15,6 +15,9 @@
     "dialog:allow-open",
     "dialog:allow-save",
     "notification:default",
-    "opener:allow-open-url"
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://chatgpt.com/" }]
+    }
   ]
 }

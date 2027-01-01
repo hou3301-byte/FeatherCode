@@ -104,6 +104,7 @@ pub fn run() {
                     diagnostics.warn("tray",None,"无法创建任务中心菜单栏入口");
                 }
             }
+            app.manage(commands::web_handoff::Sessions::default());
             app.manage(AppState {
                 store,
                 manager,
@@ -127,6 +128,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             jobs::schedules,
+            commands::workflow::workflow_output,
+            commands::web_handoff::web_handoff,
+            commands::web_handoff::reveal_web_extension,
+            commands::web_handoff::cancel_web_handoff,
             worktrees::worktree,
             commands::register_event_channel,
             commands::list_ssh_hosts,

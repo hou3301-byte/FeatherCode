@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "FeatherCode · 网页交接",
+  "version": "0.2.0",
+  "description": "在 FeatherCode 打开的 ChatGPT 标签页预填指令。点击某条回复下的按钮即可继续工作流，也可右键交回选区预览。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAi4ClZfP6acxj97lYvsC9mC9tpaQAmnEk/yGIZvkcRpZKPxtlMQiUTZdDYMepJxd2zvRtULezI0iTSjvHETkQNzElqNkT11lym8O6sSL7dAnYgtBFturdUibsi5nD0VCPi5PvVZi+A9M5lakmStEVsXrwXENEtS9eEQ4ZA0Q+PDm+S7B/i28ZLzVOEKMwMUTZN+hngpt2jqW1fucQMezEiDl4trDhqh/go4Y5qbZ0B1HVeEOD0QWNK9PhBeAL/M1KmkkAnfwB5Vvd2MaGIFNGhUb8hz3YiU9M7TrapGN2/zY/+jhJt2+IBX29FrZ1VcaMbawo68H3a04538JGoSHQwQIDAQAB",
+  "permissions": [
+    "contextMenus",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://chatgpt.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1/feathercode-handoff/"
+      ],
+      "js": [
+        "connect.js"
+      ],
+      "run_at": "document_end"
+    }
+  ],
+  "action": {
+    "default_title": "FeatherCode · 交回选中文字"
+  }
+}

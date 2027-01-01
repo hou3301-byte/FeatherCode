@@ -370,7 +370,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
+      if (!mod || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector(".studio") && !(e.key === "," && settingsOpen)) return;
       if (!e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "9") {
         const idx = Number(e.key) - 1;
         const target = envProfiles[idx];
@@ -403,7 +404,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeEnvId, envProfiles, handleOpenNewWindow, store]);
+  }, [activeEnvId, envProfiles, handleOpenNewWindow, settingsOpen, store]);
 
   // 左右侧栏拖拽调整宽度
   const dragState = useRef<{ side: "left" | "right"; startX: number; startW: number } | null>(null);

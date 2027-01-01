@@ -261,7 +261,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
           </div>
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-              <span>手机扫码远程控制（E2EE 零知识加密）</span>
+              <span>手机访问</span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
                   status.running
@@ -273,7 +273,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
               </span>
             </div>
             <div className="mt-1 text-[11px] text-muted">
-              无需 VPS、无需域名、无需配置网络。开启后用 iPhone 相机或 FeatherCode App 扫下方二维码即可加密直连本机全部 Codex / AGY 环境。
+              使用 FeatherCode 扫码，仅可访问你允许的环境。
             </div>
           </div>
         </div>
@@ -288,7 +288,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
           }`}
         >
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}
-          {status.running ? "关闭远控" : "开启扫码远控"}
+          {status.running ? "关闭访问" : "开启访问"}
         </button>
       </div>
 
@@ -298,12 +298,11 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
         </div>
       )}
 
-      {/* 核心卡片：离线高清二维码配对（零门槛扫码即连） */}
-      <div className="rounded-xl border border-border bg-surface p-4">
+      {status.running && <div className="rounded-xl border border-border bg-surface p-4">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-foreground">
             <QrCode className="h-4 w-4 text-accent" />
-            <span>手机扫码配对（扫一次永久绑定）</span>
+            <span>配对设备</span>
           </div>
           <span
             className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
@@ -372,7 +371,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
                 className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11.5px] text-muted hover:bg-surface-hover hover:text-foreground"
               >
                 <RefreshCw className="h-3 w-3" />
-                重置二维码（踢出旧手机）
+                重置配对
               </button>
             </div>
 
@@ -382,12 +381,13 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
                 checked={preventSleep}
                 onChange={(e) => setPreventSleep(e.target.checked)}
               />
-              <span>远控开启期间防止 macOS 空闲休眠（关闭远控自动恢复）</span>
+              <span>远控开启期间防止 macOS 空闲休眠（关闭访问自动恢复）</span>
             </label>
           </div>
         </div>
       </div>
 
+      }
       {/* 高级模式折叠区：自定义中继 / 自有 VPS SSH 反向隧道 / 本地直连密钥 */}
       <div className="rounded-xl border border-border bg-surface">
         <button
@@ -397,7 +397,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
         >
           <span className="inline-flex items-center gap-2">
             <Wifi className="h-3.5 w-3.5 text-codex" />
-            <span>高级配置：自定义中继 / 自有 VPS 反向隧道 / 直连密钥</span>
+            <span>高级连接设置</span>
           </span>
           {showAdvanced ? (
             <ChevronDown className="h-4 w-4 text-subtle" />

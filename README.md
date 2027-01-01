@@ -15,7 +15,7 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.13-2563EB?style=flat-square" alt="Release v0.3.13" /></a>
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.14-2563EB?style=flat-square" alt="Release v0.3.14" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Mobile%20PWA%20%C2%B7%20iOS-1D1C1A?style=flat-square" alt="macOS 13+ / Mobile" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
   <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
@@ -28,6 +28,14 @@
 </div>
 
 ---
+
+## v0.3.14 工作流与网页交接
+
+在桌面主窗口打开「任务中心 → 工作流」，可以从空白任务或模板开始，串行或并行安排 Agent。用 `{{输入}}` 引用任务原文，用 `{{1}}` 引用第一个步骤的结果。每一步都能指定项目和模型，启动前请检查交付对象与调用次数。
+
+如需使用 ChatGPT 网页版，先进入「设置 → 浏览器扩展」，为 Chrome 或 Edge 点击「安装扩展」。在浏览器扩展管理页打开开发者模式，把 Finder 选中的文件夹拖入该页，或用「加载已解压的扩展程序」选择该文件夹。若管理页没有自动打开，可访问 `chrome://extensions/` 或 `edge://extensions/`。保留扩展文件夹，确保浏览器当前配置已登录 ChatGPT。
+
+在网页步骤点击「打开并预填」，核对指令后发送。专用标签页中，点击已完成回复下的「交回 FeatherCode」会交付该条回复并继续工作流，后续模型调用可能消耗额度。选中部分文字右键交回可先编辑。网页结构变化可能影响按钮，仍可手动粘贴或导入。扩展仅在本机临时端口交接，不读取浏览器 Cookie。请遵守所用服务的条款和工作区的数据规则。
 
 ## v0.3.12 界面预览
 
@@ -109,7 +117,7 @@ iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛�
 
 ### 方式一：直接下载安装包（推荐）
 
-[下载 FeatherCode 0.3.13 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.13/FeatherCode_0.3.13_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.13) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
+[下载 FeatherCode 0.3.14 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.14/FeatherCode_0.3.14_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.14) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 此包使用本地临时签名，未经 Apple Developer ID 签名或公证。建议先对照发行说明核对 DMG 的 SHA-256。首次启动若遇系统提示，请在确认来源后前往「系统设置 → 隐私与安全性」处理。

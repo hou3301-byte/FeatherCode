@@ -78,7 +78,7 @@ struct EnvRuntime {
 pub struct EnvironmentManager {
     store: Arc<LocalStore>,
     runtimes: RwLock<HashMap<String, Arc<Mutex<EnvRuntime>>>>,
-    event_channel: RwLock<Option<Channel<AppEvent>>>,
+    event_channels: RwLock<HashMap<String, Channel<AppEvent>>>,
     event_tx: broadcast::Sender<AppEvent>,
     pending_requests: RwLock<HashMap<String, Vec<PendingApprovalSnapshot>>>,
     diagnostics: Arc<DiagnosticsStore>,
@@ -90,7 +90,7 @@ impl EnvironmentManager {
         Self {
             store,
             runtimes: RwLock::new(HashMap::new()),
-            event_channel: RwLock::new(None),
+            event_channels: RwLock::new(HashMap::new()),
             event_tx,
             pending_requests: RwLock::new(HashMap::new()),
             diagnostics,
@@ -127,9 +127,8 @@ impl EnvironmentManager {
         all
     }
 
-    pub async fn set_event_channel(&self, channel: Channel<AppEvent>) {
-        let mut guard = self.event_channel.write().await;
-        *guard = Some(channel);
+    pub async fn set_event_channel(&self, window: String, channel: Channel<AppEvent>) {
+        self.event_channels.write().await.insert(window, channel);
     }
 
     async fn emit(&self, event: AppEvent) {
@@ -175,10 +174,11 @@ impl EnvironmentManager {
         }
 
         let _ = self.event_tx.send(event.clone());
-        let guard = self.event_channel.read().await;
-        if let Some(ch) = guard.as_ref() {
-            let _ = ch.send(event);
-        }
+        // Opening a secondary window must not detach the main workflow consumer.
+        self.event_channels
+            .write()
+            .await
+            .retain(|_, channel| channel.send(event.clone()).is_ok());
     }
 
     pub async fn probe_env(&self, profile: &EnvProfile) -> EnvironmentProbeResult {

@@ -85,6 +85,25 @@ describe("手机新会话与项目管理", () => {
       Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("退出时取消尚未执行的会话刷新", async () => {
+    const view = render(<MobileApp />);
+    await screen.findByRole("textbox");
+    fireEvent.click(button("打开项目与会话菜单"));
+    fireEvent.click(await screen.findByText("旧会话"));
+    await screen.findByText("已处理");
+    vi.useFakeTimers();
+    try {
+      await act(async () => emit({
+        kind: "notification", envId: "local", method: "turn/completed", params: { threadId: previous.id },
+      }));
+      view.unmount();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(companionApi.readThread).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("移动后旧详情和时间戳相同的缓存不会把项目改回去", async () => {
     const read = vi.mocked(companionApi.readThread).mockResolvedValue({
       thread: { ...previous, turns: [{ id: "done", status: "completed", items: [

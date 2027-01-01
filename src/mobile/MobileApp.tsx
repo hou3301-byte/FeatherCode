@@ -771,6 +771,10 @@ export const MobileApp: React.FC = () => {
   }, [handleWsEvent]);
 
   const disconnectWs = useCallback(() => {
+    for (const timer of [refreshTimerRef, sideRefreshTimerRef]) {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = null;
+    }
     companionApi.disconnectRelay();
     if (reconnectTimerRef.current) {
       window.clearTimeout(reconnectTimerRef.current);

@@ -130,6 +130,16 @@ export const codexService = {
   respondApproval: (envId: string, requestId: unknown, response: unknown) =>
     invoke<void>("respond_approval", { envId, requestId, response }),
 
+  beginWebHandoff: (id: string, browser: "chrome" | "edge", prompt: string, report: (state: "claimed" | "filled") => void) => {
+    const progress = new Channel<"claimed" | "filled">();
+    progress.onmessage = report;
+    return invoke<{text: string; direct: boolean}>("web_handoff", { id, browser, prompt, progress });
+  },
+  cancelWebHandoff: (id: string) => invoke<void>("cancel_web_handoff", { id }),
+  installWebExtension: (browser: "chrome" | "edge") => invoke<void>("reveal_web_extension", { browser }),
+  workflowOutput: (envId: string, cwd: string, path: string) =>
+    invoke<string>("workflow_output", {envId, cwd, path}),
+
   workspaceReadDir: (envId: string, workspaceRoot: string, targetPath: string) =>
     invoke<{ entries?: Array<{ fileName: string; isDirectory: boolean; isFile: boolean }> }>(
       "workspace_read_dir",

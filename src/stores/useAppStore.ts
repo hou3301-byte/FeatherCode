@@ -232,7 +232,7 @@ interface AppStoreState {
   saveEnvProfile: (input: Parameters<typeof codexService.saveEnvProfile>[0]) => Promise<EnvProfile>;
   deleteEnvProfile: (envId: string) => Promise<void>;
   switchEnv: (envId: string) => Promise<void>;
-  connectEnv: (envId: string) => Promise<void>;
+  connectEnv: (envId: string, reuse?:boolean) => Promise<void>;
   disconnectEnv: (envId: string) => Promise<void>;
 
   // 项目管理
@@ -299,7 +299,7 @@ let eventBuffer: AppEvent[] = [];
 let flushScheduled = false;
 
 async function notifyNative(title: string, body: string, enabled: boolean) {
-  if (!enabled || !isTauriRuntime()) return;
+  if (!enabled || !isTauriRuntime() || getCurrentWindow().label !== "main") return;
   try {
     let granted = await isPermissionGranted();
     if (!granted) {
@@ -784,14 +784,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       const envState = get().envStates[envId] ?? createEmptyEnvRuntimeState(envId);
       if (envState.connectionState !== "connected" && envState.connectionState !== "connecting") {
-        await get().connectEnv(envId);
+        await get().connectEnv(envId,true);
       } else if (envState.connectionState === "connected" && envState.threads.length === 0) {
         // 已连接且本地已有会话列表时不再强行刷新，避免打断/覆盖正在后台运行中的会话状态
         await get().refreshThreads(envId);
       }
     },
 
-    connectEnv: async (envId) => {
+    connectEnv: async (envId,reuse=false) => {
       set((s) => ({
         envStates: {
           ...s.envStates,
@@ -804,7 +804,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }));
 
       try {
-        const snap = await codexService.connectEnv(envId);
+        const current = reuse && isTauriRuntime() ? await codexService.getEnvSnapshot(envId) : null;
+        const snap = current?.state==="connected" ? current : await codexService.connectEnv(envId);
         set((s) => {
           const cur = s.envStates[envId] ?? createEmptyEnvRuntimeState(envId);
           return {
