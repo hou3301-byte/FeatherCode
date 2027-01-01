@@ -1,3 +1,5 @@
+import { InstantHints } from "./InstantHints";
+import { SlidingPanel } from "./SlidingPanel";
 import { useThreadDraft } from "@/hooks/useThreadDraft";
 import { AgentIcon } from "@/components/AgentIcon";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -29,10 +31,10 @@ import { MessageList } from "@/features/chat/MessageList";
 import { ChatComposer } from "@/features/chat/ChatComposer";
 import { ApprovalBanner } from "@/features/approvals/ApprovalBanner";
 import { UsagePopover } from "@/features/usage/UsagePopover";
-import { RightInspector } from "@/features/diff/RightInspector";
+import { InspectorShortcuts, RightInspector } from "@/features/diff/RightInspector";
 import { SettingsModal } from "@/features/settings/SettingsModal";
 import { CommandPalette } from "@/app/CommandPalette";
-import { SelectionActionPopover } from "@/components/SelectionActionPopover";
+import { SelectionActionPopover, type SelectionQuotePayload } from "@/components/SelectionActionPopover";
 import {
   MarkdownMediaProvider,
   type MarkdownMediaContextValue,
@@ -130,7 +132,16 @@ export const App: React.FC = () => {
   }, [toastMessage]);
 
   const activeProfile = envProfiles.find((p) => p.id === activeEnvId) ?? null;
-  const activeEnvState = activeEnvId ? (envStates[activeEnvId] ?? null) : null;
+  const runtime = activeEnvId ? envStates[activeEnvId] : null;
+  const labels = activeEnvId ? threadMetaByEnv[activeEnvId] : null;
+  const activeEnvState = useMemo(() => {
+    if (!runtime || !labels) return runtime;
+    const threads = runtime.threads.map(t => {
+      const name = labels[t.id]?.customLabel;
+      return name ? {...t, name} : t;
+    });
+    return {...runtime, threads};
+  }, [runtime, labels]);
   const activeThreadId = activeEnvState?.activeThreadId ?? null;
   const activeThreadSummary =
     activeEnvState?.threads.find((t) => t.id === activeThreadId) ?? null;
@@ -277,29 +288,41 @@ export const App: React.FC = () => {
         ? "max-w-5xl"
         : "max-w-3xl";
 
+  const openReplyFile = useCallback((target: string) => {
+    if (!activeEnvId) return;
+    const isAbsOrHome = target.startsWith("/") || target.startsWith("~/");
+    if (!isAbsOrHome && !effectiveCwd) return;
+    const full = isAbsOrHome ? target : `${effectiveCwd!.replace(/\/$/, "")}/${target}`;
+    void useAppStore.getState().openFilePreview(activeEnvId, effectiveCwd ?? "", full);
+  }, [activeEnvId, effectiveCwd]);
+
   const markdownMediaValue = useMemo<MarkdownMediaContextValue>(
     () => ({
       allowExternalImages: true,
       openExternalUrl: (url: string) => {
+        const trimmed = url.trim();
+        if (!trimmed) return;
         if (isTauriRuntime()) {
-          void openUrl(url).catch(() => {
-            window.open(url, "_blank", "noopener,noreferrer");
+          void openUrl(trimmed).catch(() => {
+            window.open(trimmed, "_blank", "noopener,noreferrer");
           });
         } else {
-          window.open(url, "_blank", "noopener,noreferrer");
+          window.open(trimmed, "_blank", "noopener,noreferrer");
         }
       },
       resolveLocalImage:
-        activeEnvId && effectiveCwd && isTauriRuntime()
+        activeEnvId && isTauriRuntime()
           ? async (target: string) => {
-              const full = target.startsWith("/")
+              const isAbsOrHome = target.startsWith("/") || target.startsWith("~/");
+              if (!isAbsOrHome && !effectiveCwd) return null;
+              const full = isAbsOrHome
                 ? target
-                : `${effectiveCwd.replace(/\/$/, "")}/${target}`;
+                : `${effectiveCwd!.replace(/\/$/, "")}/${target}`;
               const cacheKey = `${activeEnvId}:${full}`;
               const cached = imageCacheRef.current.get(cacheKey);
               if (cached) return cached;
               try {
-                const res = await codexService.workspaceReadFile(activeEnvId, effectiveCwd, full);
+                const res = await codexService.workspaceReadFile(activeEnvId, effectiveCwd ?? "", full);
                 if (res.fileKind === "image" && res.dataBase64) {
                   const dataUrl = `data:${res.mimeType || "image/png"};base64,${res.dataBase64}`;
                   imageCacheRef.current.set(cacheKey, dataUrl);
@@ -366,11 +389,24 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const [fillWindow, setFillWindow] = useState(false);
+  const filled = preferences.rightSidebarOpen && fillWindow;
+  useEffect(() => {
+    if (!preferences.rightSidebarOpen) setFillWindow(false);
+  }, [preferences.rightSidebarOpen]);
+
   // 全局快捷键：⌘1~⌘9 切换 Agent 环境、⌘K 命令面板、⌘N 新会话、⌘, 设置、⌘B 左侧栏、⇧⌘D Diff 面板、⇧⌘N 新窗口
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (!mod || e.isComposing || e.keyCode === 229) return;
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || document.querySelector("[data-lightbox]")) return;
+      if (filled && e.key === "Escape" && !document.querySelector('[role="dialog"], [role="menu"]') &&
+        !(e.target instanceof Element && e.target.closest('textarea, input, [contenteditable]'))) {
+        e.preventDefault();
+        setFillWindow(false);
+        return;
+      }
+      if (!mod) return;
       if (document.querySelector(".studio") && !(e.key === "," && settingsOpen)) return;
       if (!e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "9") {
         const idx = Number(e.key) - 1;
@@ -379,6 +415,12 @@ export const App: React.FC = () => {
           e.preventDefault();
           void store.switchEnv(target.id);
         }
+        return;
+      }
+      if (e.altKey && e.code === "KeyF" && !e.shiftKey) {
+        e.preventDefault();
+        if (!preferences.rightSidebarOpen) void store.updatePreferences({ rightSidebarOpen: true });
+        setFillWindow(!filled);
         return;
       }
       const k = e.key.toLowerCase();
@@ -404,12 +446,13 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeEnvId, envProfiles, handleOpenNewWindow, settingsOpen, store]);
+  }, [activeEnvId, envProfiles, handleOpenNewWindow, settingsOpen, store, filled, preferences.rightSidebarOpen]);
 
   // 左右侧栏拖拽调整宽度
   const dragState = useRef<{ side: "left" | "right"; startX: number; startW: number } | null>(null);
   const startResize = (side: "left" | "right", e: React.MouseEvent) => {
     e.preventDefault();
+    document.body.classList.add("fc-resizing");
     dragState.current = {
       side,
       startX: e.clientX,
@@ -428,6 +471,7 @@ export const App: React.FC = () => {
     };
     const onUp = () => {
       dragState.current = null;
+      document.body.classList.remove("fc-resizing");
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -441,6 +485,12 @@ export const App: React.FC = () => {
       ? (threadMetaByEnv[activeEnvId]?.[activeThreadId]?.draft ?? "")
       : newChatDraft;
 
+  const addQuote = (payload: SelectionQuotePayload) => {
+    setMainQuotedSnippets((prev) => prev.some((q) => q.text === payload.text)
+      ? prev
+      : [...prev, { ...payload, id: Date.now() + Math.floor(Math.random() * 1000) }]);
+  };
+
   const threadTitle = activeThreadSummary
     ? (activeThreadSummary.forkedFromId ? "分支 · " : "") + deriveThreadTitle(activeThreadSummary.name, activeThreadSummary.preview)
     : "新会话";
@@ -448,6 +498,8 @@ export const App: React.FC = () => {
   return (
     <MarkdownMediaProvider value={markdownMediaValue}>
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      <InstantHints />
+      <div className="contents" inert={filled}>
       {/* 最左侧极细 Agent 轨道栏（常驻可见，1-click / ⌘1~⌘9 瞬切） */}
       <AgentRail
         profiles={envProfiles}
@@ -460,11 +512,8 @@ export const App: React.FC = () => {
       />
 
       {/* 左侧项目与会话栏 */}
-      {preferences.leftSidebarOpen && (
-        <div
-          style={{ width: `min(${preferences.leftSidebarWidth}px, 30vw)` }}
-          className="relative h-full min-w-[210px]"
-        >
+      <SlidingPanel open={preferences.leftSidebarOpen} side="left"
+        width={`max(210px, min(${preferences.leftSidebarWidth}px, 30vw))`}>
           <LeftSidebar
             profiles={envProfiles}
             activeEnvId={activeEnvId}
@@ -514,11 +563,10 @@ export const App: React.FC = () => {
             onMouseDown={(e) => startResize("left", e)}
             className="absolute top-0 right-0 h-full w-1 cursor-col-resize hover:bg-accent/40"
           />
-        </div>
-      )}
+      </SlidingPanel>
 
       {/* 中间主工作区 */}
-      <main className={`flex min-h-0 min-w-[352px] flex-1 flex-col bg-background ${isNewChat ? "overflow-y-auto" : "overflow-hidden"}`}>
+      <main className={`flex min-h-0 min-w-0 flex-1 flex-col bg-background ${isNewChat ? "overflow-y-auto" : "overflow-hidden"}`}>
         {/* 顶部标题栏 */}
         <header
           data-tauri-drag-region
@@ -561,15 +609,12 @@ export const App: React.FC = () => {
               </button>
             )}
 
-            <h1 className="truncate text-[14px] font-semibold text-foreground" title={threadTitle}>{threadTitle}</h1>
             {!isNewChat && effectiveCwd && (
-              <span
-                className="hidden max-w-[160px] truncate border-l border-border-strong pl-3 text-[12px] text-muted @[720px]:inline"
-                title={effectiveCwd}
-              >
-                {effectiveCwd.split("/").filter(Boolean).pop()}
+              <span title={effectiveCwd} className="hidden max-w-[150px] shrink-0 truncate text-[13px] text-subtle @[620px]:inline">
+                {effectiveCwd.split("/").filter(Boolean).pop()} <span className="ml-1 text-border-strong">/</span>
               </span>
             )}
+            {!isNewChat && <h1 className="truncate text-[13.5px] font-medium text-foreground" title={threadTitle}>{threadTitle}</h1>}
             {gitSnapshot?.isGitRepo && gitSnapshot.branch && (
               <button
                 type="button"
@@ -672,6 +717,7 @@ export const App: React.FC = () => {
           connectionDetail={activeEnvState?.connectionDetail ?? null}
           lastExitEvent={activeEnvState?.lastExitEvent ?? null}
           turns={activeTurns}
+          waitingForInput={activePendingRequests.length > 0}
           activePlan={activeThreadId ? (activeEnvState?.planByThread[activeThreadId] ?? null) : null}
           compactedAt={
             activeThreadId ? (activeEnvState?.compactedNoticeByThread[activeThreadId] ?? null) : null
@@ -690,12 +736,11 @@ export const App: React.FC = () => {
             setPreferredDiffFilePath(opts?.filePath ?? null);
             store.setRightPanelTab("diff", true);
           }}
-          onOpenFile={(target) => {
-            if (!activeEnvId || !effectiveCwd) return;
-            const full = target.startsWith("/")
-              ? target
-              : `${effectiveCwd.replace(/\/$/, "")}/${target}`;
-            void store.openFilePreview(activeEnvId, effectiveCwd, full);
+          onOpenFile={openReplyFile}
+          onQuoteTurn={(turnId, text, side) => {
+            const quote = { turnId, text, source: "对话回复" };
+            if (side) store.openSideChatWithQuote(quote);
+            else addQuote(quote);
           }}
           onForkTurn={
             activeEnvId && activeThreadId && activeEnvState?.connectionState === "connected" &&
@@ -712,6 +757,7 @@ export const App: React.FC = () => {
 
         {/* 审批与用户输入请求条 */}
         <ApprovalBanner
+          layoutClass={`mx-auto mb-2 max-h-[36vh] w-[calc(100%-3.5rem)] overflow-y-auto ${composerWidthClass}`}
           requests={activePendingRequests}
           onRespond={(req, resp) => store.respondApprovalRequest(req, resp)}
         />
@@ -891,6 +937,7 @@ export const App: React.FC = () => {
           draft={currentDraft}
           contentWidth={contentWidth}
           models={activeEnvState?.models ?? []}
+          config={activeEnvState?.config}
           settings={threadSettings}
           tokenUsage={
             activeThreadId ? (activeEnvState?.tokenUsageByThread[activeThreadId] ?? null) : null
@@ -928,13 +975,16 @@ export const App: React.FC = () => {
         />
       </main>
 
+      <SlidingPanel side="right" width="50px" open={!preferences.rightSidebarOpen && activeEnvState?.connectionState === "connected"}>
+        <InspectorShortcuts onOpen={(tab) => store.setRightPanelTab(tab, true)} />
+      </SlidingPanel>
+
+      </div>
       {/* 右侧可折叠审查面板（默认收起） */}
-      {preferences.rightSidebarOpen && (
-        <div
-          style={{ width: `min(${preferences.rightSidebarWidth}px, 42vw)` }}
-          className="relative h-full min-w-[320px]"
-        >
+      <SlidingPanel open={preferences.rightSidebarOpen} side="right" filled={filled}
+        width={`max(320px, min(${preferences.rightSidebarWidth}px, 48vw, calc(100vw - 410px - ${preferences.leftSidebarOpen ? `max(210px, min(${preferences.leftSidebarWidth}px, 30vw))` : "0px"})))`}>
           <div
+            hidden={filled}
             onMouseDown={(e) => startResize("right", e)}
             className="absolute top-0 left-0 z-10 h-full w-1 cursor-col-resize hover:bg-accent/40"
           />
@@ -943,6 +993,11 @@ export const App: React.FC = () => {
             profile={activeProfile}
             cwd={effectiveCwd}
             connected={activeEnvState?.connectionState === "connected"}
+            replyTurns={activeTurns}
+            pinned={store.inspectorPinned}
+            onPin={() => useAppStore.setState({inspectorPinned: !store.inspectorPinned})}
+            filled={filled}
+            onFill={() => setFillWindow(!filled)}
             activeTab={rightPanelTab}
             onTabChange={(tab) => store.setRightPanelTab(tab, true)}
             onClose={() => void store.updatePreferences({ rightSidebarOpen: false })}
@@ -990,6 +1045,15 @@ export const App: React.FC = () => {
                 ? store.openFileInSystem(activeEnvId, effectiveCwd, targetPath)
                 : Promise.resolve()
             }
+            onRevealInFinder={async (targetPath) => {
+              if (!activeEnvId) return;
+              try {
+                await codexService.revealInFinder(activeEnvId, effectiveCwd ?? "", targetPath);
+              } catch (err) {
+                store.showToast("error", err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onNotify={(type, msg) => store.showToast(type, msg)}
             account={activeEnvState?.account ?? null}
             rateLimits={activeEnvState?.rateLimits ?? null}
             tokenUsage={
@@ -1003,26 +1067,11 @@ export const App: React.FC = () => {
               activeEnvId && void store.refreshMcpAndSkills(activeEnvId, effectiveCwd ?? undefined)
             }
           />
-        </div>
-      )}
+      </SlidingPanel>
 
       {/* 全局划词悬浮条（添加到对话 / 在侧边聊天中提问，支持连续多条引用） */}
       <SelectionActionPopover
-        onAddToChat={(payload) => {
-          setMainQuotedSnippets((prev) =>
-            prev.some((q) => q.text === payload.text)
-              ? prev
-              : [
-                  ...prev,
-                  {
-                    id: Date.now() + Math.floor(Math.random() * 1000),
-                    text: payload.text,
-                    source: payload.source,
-                    turnId: payload.turnId,
-                  },
-                ]
-          );
-        }}
+        onAddToChat={addQuote}
         onAskInSideChat={(payload) => {
           store.openSideChatWithQuote(payload);
         }}

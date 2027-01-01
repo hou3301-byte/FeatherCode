@@ -1,5 +1,7 @@
+import type { TurnRecord } from "@/types/codex";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -176,15 +178,10 @@ function looksLikeFilePath(text: string): boolean {
   if (text.startsWith("http://") || text.startsWith("https://")) return false;
   const clean = text.replace(/:\d+(?:-\d+)?$/, "");
   const hasPathPrefix =
-    clean.startsWith("/") ||
-    clean.startsWith("./") ||
-    clean.startsWith("../") ||
-    clean.startsWith("~/");
+    clean.startsWith("/") || clean.startsWith("./") || clean.startsWith("../") || clean.startsWith("~/");
   const hasFileExt = /\.[A-Za-z0-9]{1,8}$/.test(clean);
   if (!hasPathPrefix && !hasFileExt) return false;
-  return /^(\/?[\w.@~()\u4e00-\u9fa5-]+\/)+[\w.@()\u4e00-\u9fa5！？，。_-]+(:\d+(?:-\d+)?)?$/.test(
-    text
-  );
+  return /^(\/?[\w.@~()\u4e00-\u9fa5-]+\/)+[\w.@()\u4e00-\u9fa5！？，。_-]+(:\d+(?:-\d+)?)?$/.test(text);
 }
 
 type CalloutKind = "NOTE" | "TIP" | "IMPORTANT" | "WARNING" | "CAUTION";
@@ -266,9 +263,7 @@ const CodeBlock: React.FC<{ language?: string; code: string }> = ({ language, co
     <div className="my-3.5 max-w-full overflow-hidden rounded-xl border border-border bg-surface-elevated/75">
       <div className="flex items-center justify-between border-b border-border/75 bg-surface-elevated px-3.5 py-1.5 text-[11px] text-muted">
         <div className="flex items-center gap-2">
-          <span className="font-mono font-medium uppercase tracking-wider">
-            {language || "code"}
-          </span>
+          <span className="font-mono font-medium uppercase tracking-wider">{language || "code"}</span>
         </div>
         <button
           type="button"
@@ -290,33 +285,169 @@ const CodeBlock: React.FC<{ language?: string; code: string }> = ({ language, co
   );
 };
 
+function ReplyFile({
+  path,
+  label,
+  open,
+  preview,
+}: {
+  path: string;
+  label: string;
+  open?: (path: string) => void;
+  preview?: React.ReactNode;
+}) {
+  const name = path.split("/").pop() || path;
+  const type = name.split(".").at(-1)?.toUpperCase();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1600);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <span className="fc-reply-file" title={path}>
+      {preview}
+      <span className="flex items-center gap-1 px-2.5">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2.5 py-2.5 text-left"
+          onClick={() => open?.(path)}
+          disabled={!open}
+        >
+          <FileTypeIcon path={path} className="size-7 shrink-0" />
+          <span className="min-w-0">
+            <span className="block truncate text-[13px] font-medium">{label || name}</span>
+            <span className="block truncate text-[11px] text-muted">
+              {label && label !== name ? name : type + " 文件"}
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          className="rounded-lg p-1.5 text-subtle hover:bg-surface-hover hover:text-foreground"
+          aria-label="复制文件路径"
+          title={copied ? "已复制" : "复制文件路径"}
+          onClick={() =>
+            void navigator.clipboard
+              .writeText(path)
+              .then(() => setCopied(true))
+              .catch(() => setCopied(false))
+          }
+        >
+          {copied ? <Check size={14} /> : <Copy size={14} />}
+        </button>
+      </span>
+    </span>
+  );
+}
+
+const ReplyImages = createContext<(() => string[]) | null>(null);
+function answerTexts(turns: TurnRecord[]) {
+  return turns.flatMap(turn => turn.items.flatMap(item =>
+    item.type === "agentMessage" && item.phase !== "commentary" && item.text ? [item.text] : []
+  ));
+}
+export function ReplyImageScope({turns,children}: {turns:TurnRecord[];children:React.ReactNode}) {
+  const messages = React.useCallback(()=>answerTexts(turns),[turns]);
+  return <ReplyImages.Provider value={messages}>{children}</ReplyImages.Provider>;
+}
+const imagePath = /\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i;
+interface Slide { key: string; caption: string; url?: string }
+
+// Parse only on opening the viewer. This also includes older answers that the
+// conversation has loaded but the scrolling list hasn't mounted yet.
+function slidesFor(messages: string[], base: string | null, external: boolean, clicked: Slide, requireMatch=false) {
+  const slides = new Map<string,Slide>();
+  for (const text of messages) {
+    if (!text.includes("[")) continue;
+    const root = fromMarkdown(text);
+    const definitions = new Map(root.children.flatMap(n => n.type === "definition" ? [[n.identifier,n.url] as const] : []));
+    function walk(node: typeof root.children[number]) {
+      if (node.type === "image" || node.type === "link" || node.type === "imageReference" || node.type === "linkReference") {
+        const raw = "url" in node ? node.url : definitions.get(node.identifier);
+        if (!raw) return;
+        const local = extractFileHrefPath(raw);
+        const path = local && resolveRelativeToBase(local, base);
+        const link = node.type === "link" || node.type === "linkReference";
+        if (link && !(path && imagePath.test(path))) {
+          if ("children" in node) node.children.forEach(walk);
+          return;
+        }
+        if (!path && !(external && /^https?:\/\//i.test(raw)) && !/^(data:image\/(png|jpeg|webp|gif|avif|bmp);|blob:)/i.test(raw)) return;
+        const key = path || raw;
+        const label = "children" in node ? node.children.map(n => "value" in n ? n.value : "").join("") : node.alt;
+        if (!slides.has(key)) slides.set(key,{key,caption:label || path?.split("/").pop() || "图片",url:path ? undefined : raw});
+      } else if ("children" in node) node.children.forEach(walk);
+    }
+    root.children.forEach(walk);
+  }
+  if (requireMatch && !slides.has(clicked.key)) return [clicked];
+  slides.set(clicked.key, clicked);
+  return [...slides.values()];
+}
+
+export function PreviewImageGallery({turns, path, base, url, caption, ...actions}:{
+  turns: TurnRecord[]; path:string; base:string|null; url:string; caption:string;
+  close:()=>void; subtitle:string; onOpenExternal?:()=>void;
+}) {
+  const {allowExternalImages} = useContext(MarkdownMediaContext);
+  const [slides] = useState(()=>slidesFor(answerTexts(turns), base, !!allowExternalImages,
+    {key:resolveRelativeToBase(path,base),url,caption},true));
+  return <ImageGallery slides={slides} initial={slides.findIndex(s=>s.url===url)} {...actions}/>;
+}
+
+function ImageGallery({ slides, initial, close, subtitle, onOpenExternal }: {
+  slides:Slide[]; initial:number; close:()=>void; subtitle?:string; onOpenExternal?:()=>void;
+}) {
+  const {resolveLocalImage} = useContext(MarkdownMediaContext);
+  const [index,setIndex] = useState(initial);
+  const [loaded,setLoaded] = useState<{key:string;url:string|null}>();
+  const slide = slides[index];
+  useEffect(() => {
+    if (slide.url || !resolveLocalImage) return;
+    let stale = false;
+    void resolveLocalImage(slide.key).catch(()=>null).then(url=>{
+      if (!stale) setLoaded({key:slide.key,url});
+    });
+    return ()=>{stale=true;};
+  }, [slide,resolveLocalImage]);
+  const src = slide.url ?? (loaded?.key === slide.key ? loaded.url : undefined);
+  return <ImageLightbox open src={src || ""} alt={slide.caption} onClose={close}
+    subtitle={initial === index ? subtitle : undefined} onOpenExternal={initial === index ? onOpenExternal : undefined}
+    placeholder={src ? undefined : src === null || !resolveLocalImage ? "无法读取图片" : "正在加载图片…"}
+    navigation={slides.length > 1 ? {index,count:slides.length,move:by=>setIndex(i=>(i+by+slides.length)%slides.length)} : undefined}/>;
+}
+
 const MarkdownImage: React.FC<{
   src?: string;
   alt?: string;
   baseDir?: string | null;
   onFileClick?: (path: string) => void;
 }> = ({ src, alt, baseDir, onFileClick }) => {
-  const { resolveLocalImage, allowExternalImages = false, openExternalUrl } =
-    useContext(MarkdownMediaContext);
+  const {
+    resolveLocalImage,
+    allowExternalImages = false,
+    openExternalUrl,
+  } = useContext(MarkdownMediaContext);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [loadingLocal, setLoadingLocal] = useState(false);
   const [localError, setLocalError] = useState(false);
   const [externalApproved, setExternalApproved] = useState(allowExternalImages);
   const [externalFailed, setExternalFailed] = useState(false);
   const [retrySeq, setRetrySeq] = useState(0);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const messages = useContext(ReplyImages);
+  const [gallery, setGallery] = useState<{ slides: Slide[]; initial: number }>();
 
   const trimmed = (src ?? "").trim();
   const isInlineData = trimmed.startsWith("data:image/") || trimmed.startsWith("blob:");
-  const isExternalHttp =
-    /^https?:\/\//i.test(trimmed);
+  const isExternalHttp = /^https?:\/\//i.test(trimmed);
   const extractedFile = useMemo(
     () => (isInlineData || isExternalHttp ? null : extractFileHrefPath(trimmed)),
-    [trimmed, isInlineData, isExternalHttp]
+    [trimmed, isInlineData, isExternalHttp],
   );
   const filePath = useMemo(
     () => (extractedFile ? resolveRelativeToBase(extractedFile, baseDir) : null),
-    [extractedFile, baseDir]
+    [extractedFile, baseDir],
   );
 
   useEffect(() => {
@@ -333,6 +464,7 @@ const MarkdownImage: React.FC<{
       return;
     }
     let cancelled = false;
+    setResolvedUrl(null);
     setLoadingLocal(true);
     setLocalError(false);
     void resolveLocalImage(filePath)
@@ -355,14 +487,12 @@ const MarkdownImage: React.FC<{
     };
   }, [filePath, resolveLocalImage, retrySeq]);
 
-  const renderLightbox = (imgSrc: string, caption: string) => (
-    <ImageLightbox
-      open={lightboxOpen}
-      src={imgSrc}
-      alt={caption}
-      onClose={() => setLightboxOpen(false)}
-    />
-  );
+  function openGallery(url:string,caption:string) {
+    const key = filePath || trimmed;
+    const slides = slidesFor(messages?.() ?? [], baseDir ?? null, allowExternalImages, {key,caption,url});
+    setGallery({slides,initial:slides.findIndex(s=>s.key===key)});
+  }
+  const viewer = gallery && <ImageGallery {...gallery} close={()=>setGallery(undefined)}/>;
 
   // 1. 内嵌 data:image/ 或 blob: 图片直接展示
   if (isInlineData) {
@@ -371,13 +501,13 @@ const MarkdownImage: React.FC<{
       <>
         <button
           type="button"
-          onClick={() => setLightboxOpen(true)}
+          onClick={() => openGallery(trimmed,caption)}
           title="点击放大查看图片"
           className="my-2.5 block max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-border bg-surface text-left transition-opacity hover:opacity-95"
         >
           <img src={trimmed} alt={caption} className="block max-h-96 max-w-full object-contain" />
         </button>
-        {renderLightbox(trimmed, caption)}
+        {viewer}
       </>
     );
   }
@@ -385,74 +515,47 @@ const MarkdownImage: React.FC<{
   // 2. 本地 / 远程工作区或 AGY 产物图片：自动通过安全后端通道内联展示
   if (filePath) {
     const caption = alt || filePath.split("/").pop() || "图片";
-    if (resolvedUrl) {
-      return (
-        <>
-          <span className="my-2.5 inline-block max-w-full overflow-hidden rounded-xl border border-border bg-surface align-top">
-            <button
-              type="button"
-              onClick={() => setLightboxOpen(true)}
-              title="点击放大查看图片"
-              className="block max-w-full cursor-zoom-in"
-            >
-              <img
-                src={resolvedUrl}
-                alt={caption}
-                className="block max-h-96 max-w-full object-contain"
-              />
-            </button>
-            <span className="flex items-center justify-between gap-2 border-t border-border/70 bg-surface-elevated/60 px-3 py-1 text-[11px] text-muted">
-              <span className="truncate">{caption}</span>
-              {onFileClick && (
-                <button
-                  type="button"
-                  onClick={() => onFileClick(filePath)}
-                  className="shrink-0 font-medium text-accent hover:underline"
-                >
-                  查看原文件
-                </button>
-              )}
-            </span>
-          </span>
-          {renderLightbox(resolvedUrl, caption)}
-        </>
-      );
-    }
-
-    if (loadingLocal) {
-      return (
-        <span className="my-2 inline-flex items-center gap-2 rounded-xl border border-border bg-surface-elevated/70 px-3 py-2 text-xs text-muted">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-          <span>正在加载图片：{caption}</span>
-        </span>
-      );
-    }
-
     return (
-      <span className="my-2 inline-flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface-elevated/75 px-3 py-1.5 text-xs text-muted">
-        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
-        <span className="truncate font-medium text-foreground">{caption}</span>
-        {localError && <span className="text-[11px] text-subtle">（未能直接读取）</span>}
-        {resolveLocalImage && (
-          <button
-            type="button"
-            onClick={() => setRetrySeq((n) => n + 1)}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-accent hover:bg-accent-subtle"
-          >
-            <RefreshCw className="h-3 w-3" />
-            重试
-          </button>
-        )}
-        {onFileClick && (
-          <button
-            type="button"
-            onClick={() => onFileClick(filePath)}
-            className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-subtle"
-          >
-            打开预览
-          </button>
-        )}
-      </span>
+      <>
+        <ReplyFile
+          path={filePath}
+          label={caption}
+          open={onFileClick}
+          preview={
+            resolvedUrl ? (
+              <button
+                type="button"
+                className="fc-file-preview cursor-zoom-in"
+                title="点击放大查看图片"
+                onClick={() => openGallery(resolvedUrl,caption)}
+              >
+                <img
+                  src={resolvedUrl}
+                  alt={caption}
+                  onError={() => {
+                    setResolvedUrl(null);
+                    setLocalError(true);
+                  }}
+                />
+              </button>
+            ) : loadingLocal ? (
+              <span className="fc-file-preview">
+                <Loader2 className="size-4 animate-spin" />
+              </span>
+            ) : localError ? (
+              <button
+                type="button"
+                className="flex items-center justify-center gap-2 bg-surface-elevated py-3 text-xs text-muted"
+                onClick={() => setRetrySeq((n) => n + 1)}
+              >
+                <RefreshCw size={13} />
+                重新加载预览
+              </button>
+            ) : null
+          }
+        />
+        {viewer}
+      </>
     );
   }
 
@@ -465,7 +568,7 @@ const MarkdownImage: React.FC<{
           <span className="my-2.5 inline-block max-w-full overflow-hidden rounded-xl border border-border bg-surface align-top">
             <button
               type="button"
-              onClick={() => setLightboxOpen(true)}
+              onClick={() => openGallery(trimmed,caption)}
               title="点击放大查看图片"
               className="block max-w-full cursor-zoom-in"
             >
@@ -484,7 +587,7 @@ const MarkdownImage: React.FC<{
               </span>
             )}
           </span>
-          {renderLightbox(trimmed, caption)}
+          {viewer}
         </>
       );
     }
@@ -551,13 +654,168 @@ const MarkdownImage: React.FC<{
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
   ({ content, isStreaming = false, baseDir = null, onFileClick }) => {
     const { openExternalUrl } = useContext(MarkdownMediaContext);
+    const replies = useContext(ReplyImages);
+    const ownText = React.useCallback(() => [content], [content]);
     const safeContent = useMemo(
       () => stabilizeStreamingMarkdown(content, isStreaming),
-      [content, isStreaming]
+      [content, isStreaming],
+    );
+
+    const components = useMemo<Components>(
+      () => ({
+        p({ node, children }) {
+          const filesOnly =
+            node?.children.some((it) => it.type === "element") &&
+            node.children.every((it) =>
+              it.type === "text"
+                ? /^[\s·•|、,，]*$/.test(it.value)
+                : it.type === "element" &&
+                  (it.tagName === "br" ||
+                    it.tagName === "img" ||
+                    (it.tagName === "a" && extractFileHrefPath(String(it.properties.href ?? "")))),
+            );
+          if (!filesOnly) return <p>{children}</p>;
+          return (
+            <div className="fc-file-gallery">
+              {React.Children.toArray(children).filter(
+                (el) => typeof el !== "string" && !(React.isValidElement(el) && el.type === "br"),
+              )}
+            </div>
+          );
+        },
+        img({ src, alt }) {
+          return <MarkdownImage key={src} src={src} alt={alt} baseDir={baseDir} onFileClick={onFileClick} />;
+        },
+        a({ href, children }) {
+          const extracted = extractFileHrefPath(href);
+          if (extracted) {
+            const filePath = resolveRelativeToBase(extracted, baseDir);
+            const label = extractPlainText(children).trim();
+            if (imagePath.test(filePath)) {
+              return (
+                <MarkdownImage
+                  key={filePath}
+                  src={href}
+                  alt={label}
+                  baseDir={baseDir}
+                  onFileClick={onFileClick}
+                />
+              );
+            }
+            if (/\.(pdf|docx?|pptx?|xlsx?|csv|md|txt|zip|tar|gz|7z|mp[34]|wav|mov|html?)$/i.test(filePath)) {
+              return <ReplyFile path={filePath} label={label} open={onFileClick} />;
+            }
+            return (
+              <button
+                type="button"
+                onClick={() => onFileClick?.(filePath)}
+                title={`点击预览文件：${filePath}`}
+                className="fc-source-link"
+              >
+                <FileTypeIcon
+                  path={filePath}
+                  className="mr-1 inline-block h-[13.5px] w-[13.5px] shrink-0 align-[-2.5px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
+                />
+                <span className="break-words">{children}</span>
+              </button>
+            );
+          }
+          if (!isSafeHref(href)) {
+            return <span className="text-muted">{children}</span>;
+          }
+          const targetHref = href!.trim();
+          const isHash = targetHref.startsWith("#");
+          return (
+            <a
+              href={targetHref}
+              target={isHash ? undefined : "_blank"}
+              rel={isHash ? undefined : "noopener noreferrer"}
+              onClick={(e) => {
+                if (!isHash && openExternalUrl) {
+                  e.preventDefault();
+                  openExternalUrl(targetHref);
+                }
+              }}
+              className="inline items-center rounded-[5px] px-[2px] font-medium text-codex underline decoration-codex/30 decoration-[1px] underline-offset-[3px] transition-colors duration-150 hover:bg-codex-subtle hover:decoration-codex/85"
+            >
+              {children}
+              {!isHash && (
+                <ExternalLink className="ml-0.5 inline-block h-[11.5px] w-[11.5px] align-[-1.5px] opacity-65" />
+              )}
+            </a>
+          );
+        },
+        blockquote({ children }) {
+          const rawText = extractPlainText(children).trim();
+          const match = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i.exec(rawText);
+          if (match) {
+            const kind = match[1].toUpperCase() as CalloutKind;
+            const style = CALLOUT_STYLES[kind];
+            const cleanBody = rawText.slice(match[0].length).trim();
+            return (
+              <div
+                className={`my-3 rounded-xl border border-border/70 border-l-[3.5px] px-3.5 py-2.5 ${style.border} ${style.bg}`}
+              >
+                <div className={`mb-1 flex items-center gap-1.5 text-xs font-semibold ${style.titleColor}`}>
+                  {style.icon}
+                  <span>{style.label}</span>
+                </div>
+                <div className="whitespace-pre-wrap text-[0.95em] leading-relaxed text-foreground">
+                  {cleanBody}
+                </div>
+              </div>
+            );
+          }
+          return (
+            <blockquote className="my-3 rounded-r-xl border-l-[3px] border-accent/70 bg-surface-elevated/60 py-2 pr-3.5 pl-3.5 text-muted">
+              {children}
+            </blockquote>
+          );
+        },
+        code({ className, children }) {
+          const match = /language-([\w+-]+)/.exec(className || "");
+          const rawText = String(children).replace(/\n$/, "");
+          const isBlock = Boolean(match) || rawText.includes("\n");
+          if (isBlock) {
+            return <CodeBlock language={match?.[1]} code={rawText} />;
+          }
+          if (onFileClick && looksLikeFilePath(rawText)) {
+            return (
+              <button
+                type="button"
+                onClick={() =>
+                  onFileClick(resolveRelativeToBase(rawText.replace(/:\d+(?:-\d+)?$/, ""), baseDir))
+                }
+                title={`在右侧预览文件：${rawText}`}
+                className="fc-source-link"
+              >
+                <FileTypeIcon
+                  path={rawText}
+                  className="mr-1 inline-block h-[13px] w-[13px] shrink-0 align-[-2px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
+                />
+                <span className="break-all">{rawText}</span>
+              </button>
+            );
+          }
+          return (
+            <code className="mx-0.5 break-all rounded-md bg-surface-elevated px-1.5 py-0.5 font-mono text-[0.89em] text-foreground">
+              {children}
+            </code>
+          );
+        },
+        table({ children }) {
+          return (
+            <div className="my-3.5 max-w-full overflow-x-auto rounded-2xl border border-border bg-surface shadow-2xs">
+              <table>{children}</table>
+            </div>
+          );
+        },
+      }),
+      [baseDir, onFileClick, openExternalUrl],
     );
 
     return (
-      <div className="fc-markdown">
+      <ReplyImages.Provider value={replies ?? ownText}><div className="fc-markdown">
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[rehypeKatex]}
@@ -587,134 +845,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
             }
             return "";
           }}
-          components={{
-            img({ src, alt }) {
-              return (
-                <MarkdownImage
-                  src={src}
-                  alt={alt}
-                  baseDir={baseDir}
-                  onFileClick={onFileClick}
-                />
-              );
-            },
-            a({ href, children }) {
-              const extracted = extractFileHrefPath(href);
-              if (extracted) {
-                const filePath = resolveRelativeToBase(extracted, baseDir);
-                return (
-                  <button
-                    type="button"
-                    onClick={() => onFileClick?.(filePath)}
-                    title={`点击预览文件：${filePath}`}
-                    className="group mx-[2px] inline cursor-pointer break-words rounded-[6px] bg-surface-elevated/90 px-1.5 py-[1px] text-left align-baseline text-[0.92em] font-medium leading-[1.45] text-foreground/92 no-underline ring-1 ring-inset ring-black/[0.07] transition-all duration-150 hover:bg-surface hover:text-foreground hover:shadow-[0_1px_3px_rgba(0,0,0,0.06)] hover:ring-black/[0.15] active:scale-[0.99] dark:bg-white/[0.065] dark:ring-white/[0.11] dark:hover:bg-white/[0.12] dark:hover:ring-white/[0.24]"
-                  >
-                    <FileTypeIcon
-                      path={filePath}
-                      className="mr-1 inline-block h-[13.5px] w-[13.5px] shrink-0 align-[-2.5px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
-                    />
-                    <span className="break-words">{children}</span>
-                  </button>
-                );
-              }
-              if (!isSafeHref(href)) {
-                return <span className="text-muted">{children}</span>;
-              }
-              const targetHref = href!;
-              const isHash = targetHref.trim().startsWith("#");
-              return (
-                <a
-                  href={targetHref}
-                  target={isHash ? undefined : "_blank"}
-                  rel={isHash ? undefined : "noopener noreferrer"}
-                  onClick={(e) => {
-                    if (!isHash && openExternalUrl) {
-                      e.preventDefault();
-                      openExternalUrl(targetHref);
-                    }
-                  }}
-                  className="inline items-center rounded-[5px] px-[2px] font-medium text-codex underline decoration-codex/30 decoration-[1px] underline-offset-[3px] transition-colors duration-150 hover:bg-codex-subtle hover:decoration-codex/85"
-                >
-                  {children}
-                  {!isHash && (
-                    <ExternalLink className="ml-0.5 inline-block h-[11.5px] w-[11.5px] align-[-1.5px] opacity-65" />
-                  )}
-                </a>
-              );
-            },
-            blockquote({ children }) {
-              const rawText = extractPlainText(children).trim();
-              const match = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i.exec(rawText);
-              if (match) {
-                const kind = match[1].toUpperCase() as CalloutKind;
-                const style = CALLOUT_STYLES[kind];
-                const cleanBody = rawText.slice(match[0].length).trim();
-                return (
-                  <div
-                    className={`my-3 rounded-xl border border-border/70 border-l-[3.5px] px-3.5 py-2.5 ${style.border} ${style.bg}`}
-                  >
-                    <div
-                      className={`mb-1 flex items-center gap-1.5 text-xs font-semibold ${style.titleColor}`}
-                    >
-                      {style.icon}
-                      <span>{style.label}</span>
-                    </div>
-                    <div className="whitespace-pre-wrap text-[0.95em] leading-relaxed text-foreground">
-                      {cleanBody}
-                    </div>
-                  </div>
-                );
-              }
-              return (
-                <blockquote className="my-3 rounded-r-xl border-l-[3px] border-accent/70 bg-surface-elevated/60 py-2 pr-3.5 pl-3.5 text-muted">
-                  {children}
-                </blockquote>
-              );
-            },
-            code({ className, children }) {
-              const match = /language-([\w+-]+)/.exec(className || "");
-              const rawText = String(children).replace(/\n$/, "");
-              const isBlock = Boolean(match) || rawText.includes("\n");
-              if (isBlock) {
-                return <CodeBlock language={match?.[1]} code={rawText} />;
-              }
-              if (onFileClick && looksLikeFilePath(rawText)) {
-                return (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onFileClick(resolveRelativeToBase(rawText.replace(/:\d+(?:-\d+)?$/, ""), baseDir))
-                    }
-                    title={`在右侧预览文件：${rawText}`}
-                    className="group mx-[2px] inline max-w-full cursor-pointer break-all rounded-[6px] bg-surface-elevated/90 px-1.5 py-[1px] text-left align-baseline font-mono text-[0.86em] font-medium text-foreground/90 ring-1 ring-inset ring-black/[0.07] transition-all duration-150 hover:bg-surface hover:text-foreground hover:shadow-[0_1px_3px_rgba(0,0,0,0.06)] hover:ring-black/[0.15] dark:bg-white/[0.065] dark:ring-white/[0.11] dark:hover:bg-white/[0.12] dark:hover:ring-white/[0.24]"
-                  >
-                    <FileTypeIcon
-                      path={rawText}
-                      className="mr-1 inline-block h-[13px] w-[13px] shrink-0 align-[-2px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
-                    />
-                    <span className="break-all">{rawText}</span>
-                  </button>
-                );
-              }
-              return (
-                <code className="mx-0.5 break-all rounded-md bg-surface-elevated px-1.5 py-0.5 font-mono text-[0.89em] text-foreground">
-                  {children}
-                </code>
-              );
-            },
-            table({ children }) {
-              return (
-                <div className="my-3.5 max-w-full overflow-x-auto rounded-2xl border border-border bg-surface shadow-2xs">
-                  <table>{children}</table>
-                </div>
-              );
-            },
-          }}
+          components={components}
         >
           {safeContent}
         </ReactMarkdown>
-      </div>
+      </div></ReplyImages.Provider>
     );
-  }
+  },
 );
 MarkdownRenderer.displayName = "MarkdownRenderer";

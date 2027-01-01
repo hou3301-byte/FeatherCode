@@ -170,6 +170,7 @@ pub fn map_acp_sessions_to_threads(result: &Value) -> Value {
         .filter_map(|s| {
             let id = s.get("sessionId").and_then(|v| v.as_str())?;
             let cwd = s.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            if cwd.starts_with("/tmp/feathercode-title-") || cwd.starts_with("/private/tmp/feathercode-title-") { return None; }
             let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let updated_at = s
                 .get("updatedAt")
@@ -196,11 +197,39 @@ pub fn map_acp_sessions_to_threads(result: &Value) -> Value {
 }
 
 /// 收集 ACP `session/load` 期间的回放块，拼装成标准 TurnRecord 列表（含步骤 plan 与文件改动 turnDiff）
+fn parse_acp_timestamp_secs(update: &Value) -> Option<i64> {
+    let raw = update
+        .get("timestamp")
+        .or_else(|| update.get("createdAt"))
+        .or_else(|| update.pointer("/_meta/timestamp"))
+        .or_else(|| update.pointer("/_meta/createdAt"))?;
+    if let Some(n) = raw.as_i64() {
+        if n <= 0 {
+            return None;
+        }
+        return Some(if n >= 1_000_000_000_000 { n / 1000 } else { n });
+    }
+    if let Some(s) = raw.as_str() {
+        let trimmed = s.trim();
+        if let Ok(n) = trimmed.parse::<i64>() {
+            if n > 0 {
+                return Some(if n >= 1_000_000_000_000 { n / 1000 } else { n });
+            }
+        }
+        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+            return Some(dt.timestamp());
+        }
+    }
+    None
+}
+
 pub struct AcpReplayCollector {
     pub turns: Vec<Value>,
     current_items: Vec<Value>,
     current_plan: Option<Value>,
     current_diffs: Vec<String>,
+    current_started_at: Option<i64>,
+    current_completed_at: Option<i64>,
     current_turn_idx: usize,
     scope_cwd: Option<String>,
     scope_session_id: Option<String>,
@@ -213,6 +242,8 @@ impl AcpReplayCollector {
             current_items: Vec::new(),
             current_plan: None,
             current_diffs: Vec::new(),
+            current_started_at: None,
+            current_completed_at: None,
             current_turn_idx: 0,
             scope_cwd: None,
             scope_session_id: None,
@@ -227,7 +258,20 @@ impl AcpReplayCollector {
         }
     }
 
+    pub fn set_started_at(&mut self, ts: i64) {
+        if ts > 0 {
+            self.current_started_at = Some(ts);
+        }
+    }
+
+    pub fn set_completed_at(&mut self, ts: i64) {
+        if ts > 0 {
+            self.current_completed_at = Some(ts);
+        }
+    }
+
     pub fn push_update(&mut self, update: &Value) {
+        let update_ts = parse_acp_timestamp_secs(update);
         let kind = update
             .get("sessionUpdate")
             .and_then(|v| v.as_str())
@@ -247,6 +291,9 @@ impl AcpReplayCollector {
                     == Some("userMessage");
                 if !last_is_user && !self.current_items.is_empty() {
                     self.flush_turn();
+                }
+                if let Some(ts) = update_ts {
+                    self.current_started_at.get_or_insert(ts);
                 }
                 if !last_is_user {
                     self.current_items.push(json!({
@@ -307,6 +354,10 @@ impl AcpReplayCollector {
                 let text = extract_acp_text(update);
                 if text.is_empty() {
                     return;
+                }
+                if let Some(ts) = update_ts {
+                    self.current_started_at.get_or_insert(ts);
+                    self.current_completed_at = Some(ts);
                 }
                 let last_is_agent = self
                     .current_items
@@ -400,6 +451,12 @@ impl AcpReplayCollector {
             "items": std::mem::take(&mut self.current_items),
             "status": "completed"
         });
+        if let Some(ts) = self.current_started_at.take() {
+            turn["startedAt"] = json!(ts);
+        }
+        if let Some(ts) = self.current_completed_at.take() {
+            turn["completedAt"] = json!(ts);
+        }
         if let Some(plan) = self.current_plan.take() {
             turn["plan"] = plan;
         }
@@ -441,6 +498,12 @@ impl AcpReplayCollector {
             "items": items,
             "status": status
         });
+        if let Some(ts) = self.current_started_at {
+            turn["startedAt"] = json!(ts);
+        }
+        if let Some(ts) = self.current_completed_at {
+            turn["completedAt"] = json!(ts);
+        }
         if let Some(plan) = &self.current_plan {
             turn["plan"] = plan.clone();
         }

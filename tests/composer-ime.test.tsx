@@ -83,4 +83,32 @@ describe("消息输入框中文 IME 防误发与斜杠命令测试", () => {
     expect(onSlashAction).toHaveBeenCalledWith("compact");
     expect(onSend).not.toHaveBeenCalled();
   });
+
+  it.each(["metaKey", "ctrlKey"])("长文模式下 Enter 换行，%s + Enter 发送，组合输入不误发", (modifier) => {
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    render(<ChatComposer {...baseProps} draft={"第一行\n第二行"} onSend={onSend} />);
+    const input = screen.getByRole("textbox", { name: "消息" });
+    fireEvent.click(screen.getByRole("button", { name: "展开输入框" }));
+    expect(input).toHaveFocus();
+    expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(true);
+    fireEvent.keyDown(input, { key: "Enter", [modifier]: true, keyCode: 229 });
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter", [modifier]: true });
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({ text: "第一行\n第二行", attachments: [], mode: "auto" });
+    expect(screen.getByRole("button", { name: "展开输入框" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("长文按 Esc 保留草稿，切换会话不继承完全访问确认", () => {
+    const view = render(<ChatComposer {...baseProps} draftKey="first" draft="草稿" />);
+    fireEvent.click(screen.getByRole("button", { name: "展开输入框" }));
+    const input = screen.getByRole("textbox", { name: "消息" });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input).toHaveValue("草稿");
+    fireEvent.click(screen.getByRole("button", { name: /权限模式/ }));
+    fireEvent.click(screen.getByText("完全访问"));
+    expect(screen.getByText("确认开启")).toBeVisible();
+    view.rerender(<ChatComposer {...baseProps} draftKey="second" />);
+    expect(screen.queryByText("确认开启")).toBeNull();
+    expect(baseProps.onSettingsChange).not.toHaveBeenCalled();
+  });
 });

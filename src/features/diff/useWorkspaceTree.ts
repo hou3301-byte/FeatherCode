@@ -100,5 +100,6 @@ export function useWorkspaceTree(env:string|null,root:string|null,enabled:boolea
    return ()=>{stale=true;clearTimeout(timer);};
  },[enabled,fileSearch,env,root,revision]);
  const toggleDir=(dir:string)=>setExpanded(prev=>({...prev,[dir]:!prev[dir]}));
- return {dirEntries,expandedDirs,toggleDir,scrollTarget,target,refresh,error,fileSearch,setFileSearch,searchResults};
+ const collapseAll=()=>setExpanded(root?{[root]:true}:{});
+ return {collapseAll,dirEntries,expandedDirs,toggleDir,scrollTarget,target,refresh,error,fileSearch,setFileSearch,searchResults};
 }

@@ -46,7 +46,13 @@ export const AgentRail: React.FC<AgentRailProps> = ({
       <div className="flex min-h-0 w-full flex-1 flex-col items-center border-r border-border/75">
         <DesktopOverview/>
         {/* Agent 环境图标列表（单击 1 次直达，支持 ⌘1~⌘9 瞬切） */}
-        <div className="flex w-full flex-1 flex-col items-center gap-2 overflow-y-auto px-1.5 py-1.5">
+        <div className="fc-agents relative flex w-full flex-1 flex-col items-center gap-2 overflow-y-auto px-1.5 py-1.5">
+        {profiles.some((p) => p.id === activeEnvId) && (
+          <span aria-hidden="true" data-active-indicator="true" className="fc-active-agent pointer-events-none absolute top-1.5 size-11 rounded-xl bg-surface shadow-xs"
+            style={{ transform: `translateY(${profiles.findIndex((p) => p.id === activeEnvId) * 3.25}rem)` }}>
+            <span className="absolute top-3 -left-0.5 h-5 w-[3px] rounded-full bg-accent" />
+          </span>
+        )}
         {profiles.map((p, idx) => {
           const isActive = p.id === activeEnvId;
           const isAgy = p.agentKind === "agy";
@@ -83,15 +89,6 @@ export const AgentRail: React.FC<AgentRailProps> = ({
 
           return (
             <div key={p.id} className="relative flex w-full items-center justify-center">
-              {/* 当前选中环境的左侧激活指示条 */}
-              {isActive && (
-                <span
-                  aria-hidden="true"
-                  data-active-indicator="true"
-                  className="pointer-events-none absolute left-0 h-5 w-[3px] rounded-r-full bg-accent"
-                />
-              )}
-
               <button
                 type="button"
                 aria-pressed={isActive}
@@ -99,7 +96,7 @@ export const AgentRail: React.FC<AgentRailProps> = ({
                 title={`${p.options?.work?"工作 · ":""}${engineLabel} · ${p.name}（${statusDesc}）${shortcutHint}`}
                 className={`group relative flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl transition-all ${
                   isActive
-                    ? "bg-surface text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.08] dark:bg-white/[0.11] dark:ring-white/[0.14]"
+                    ? "text-foreground ring-1 ring-border"
                     : "text-muted hover:bg-surface/75 hover:text-foreground"
                 }`}
               >

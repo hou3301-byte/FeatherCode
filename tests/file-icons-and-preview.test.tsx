@@ -120,7 +120,7 @@ describe("RichFilePreview & ImageLightbox", () => {
     expect(document.querySelector(".hljs-name")).not.toBeNull();
   });
 
-  it("renders file links as subtle neutral chips and web links with codex accent", () => {
+  it("renders file links as file cards and web links with codex accent", () => {
     const { container } = render(
       <MarkdownRenderer
         content="查看 [状态与事实账本.md](file:///tmp/状态与事实账本.md) 或访问 [官网](https://example.com)"
@@ -128,7 +128,7 @@ describe("RichFilePreview & ImageLightbox", () => {
       />
     );
     const fileBtn = screen.getByRole("button", { name: /状态与事实账本\.md/ });
-    expect(fileBtn.className).toContain("no-underline");
+    expect(fileBtn.closest(".fc-reply-file")).not.toBeNull();
     expect(fileBtn.querySelector("svg")).not.toBeNull();
 
     const webLink = container.querySelector("a");

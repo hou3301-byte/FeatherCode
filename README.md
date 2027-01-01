@@ -15,7 +15,7 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.3.14-2563EB?style=flat-square" alt="Release v0.3.14" /></a>
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.4.1-2563EB?style=flat-square" alt="Release v0.4.1" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Mobile%20PWA%20%C2%B7%20iOS-1D1C1A?style=flat-square" alt="macOS 13+ / Mobile" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
   <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
@@ -29,9 +29,19 @@
 
 ---
 
-## v0.3.14 工作流与网页交接
+## v0.4.1 体验重塑、项目看板、工具模型与 iOS 全量对齐
 
-在桌面主窗口打开「任务中心 → 工作流」，可以从空白任务或模板开始，串行或并行安排 Agent。用 `{{输入}}` 引用任务原文，用 `{{1}}` 引用第一个步骤的结果。每一步都能指定项目和模型，启动前请检查交付对象与调用次数。
+- **权限三档与对话质感升级**：输入框权限简化为「请求确认 / 自动模式 / 完全访问（需二次确认）」，新增展开长文编辑、正文直接引用与侧边追问、流式回答自动折叠执行过程，以及按 Alma 逻辑展示的提问与回答具体时间（当天 `HH:mm`、跨日含日期、悬停即刻显示完整年月日时分秒）。
+- **附件画廊、多图灯箱与即刻悬停提示**：回复内的图片与文档以大图画廊和文件卡片展示；放大灯箱支持跨轮次切换当前会话全部输出图片；全局 `title` 控件移入零延迟显示提示框；修复回复内外部链接与 `~/` 路径打开问题。
+- **右侧双栏工具、全窗口与右键菜单**：文件树与变更列表升级为可拖拽调宽、可折叠的左右分栏结构，顶栏支持固定当前工具与 `⌥⌘F` 铺满窗口；文件树与变更列表右键支持复制路径、复制相对路径与在访达中打开。
+- **项目看板、小队与标题工具模型**：任务中心重做为项目四列看板与小队编排（接力/并行/逐步确认/ChatGPT 网页交接），新会话首条文字发送后可选由 Codex `GPT-5.6-Luna` / AGY `Gemini Helium (Low)` 后台生成标题。
+- **iOS / 移动端全面对齐**：移动端同步三档权限菜单、图片附件、长文编辑、跨轮多图切图、项目弹簧折叠动效、项目文件浏览、项目看板与小队标签页，以及跨端标题同步。
+
+### 看板、小队与网页交接说明
+
+在「任务中心 → 看板」选择项目或新建看板，点「添加卡片」输入标题和可选详情。拖到「进行中」或点击播放按钮启动。完成后可以验收或附说明退回。「自动运行」需确认当批待办，离开看板即停止后续排队。正在工作的会话和等待处理的提问集中在「任务」。
+
+原工作流入口移到「任务中心 → 小队」。选项目、队形并填写目标后，可直接存到待办或启动。可从「我的小队」使用旧模板，点「自定义步骤」串行或并行安排 Agent。用 `{{输入}}` 引用任务原文，用 `{{1}}` 引用第一个步骤的结果。每一步都能指定项目和模型，启动前请检查交付对象与调用次数。
 
 如需使用 ChatGPT 网页版，先进入「设置 → 浏览器扩展」，为 Chrome 或 Edge 点击「安装扩展」。在浏览器扩展管理页打开开发者模式，把 Finder 选中的文件夹拖入该页，或用「加载已解压的扩展程序」选择该文件夹。若管理页没有自动打开，可访问 `chrome://extensions/` 或 `edge://extensions/`。保留扩展文件夹，确保浏览器当前配置已登录 ChatGPT。
 
@@ -96,7 +106,7 @@ iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛�
   - **左侧统一可折叠项目树**：项目目录与历史会话统一收纳，支持展开/折叠记忆、项目行 `+` 一键新建会话、同名目录来源区分，以及搜索、置顶、重命名、归档与未读完成提示。
   - **中间富排版对话区**：采用原生文档流 + 智能分页窗口渲染（彻底消除长会话动态高度错位），支持舒适 / 宽屏 / 全宽阅读宽度切换、回答完成后自动折叠过程、同类工具调用聚合、GFM 表格、Callout 提示块、KaTeX 公式、代码块复制以及中文文件路径点击直达预览（支持图片、目录浏览与调用 macOS 原生应用打开 PDF/Office 文档）。
   - **增强型中文输入框**：严格中文 IME 组合输入防误发、`Enter` 发送 / `Shift+Enter` 换行、草稿自动保存、拖拽/粘贴文件与图片、`@` 文件引用、`/` 快捷指令、执行中追加指令（`turn/steer`）、消息排队与中断。
-  - **动态模型、权限与配置持久化**：实时读取当前账号真实支持的模型、思考强度、Fast 速度档位与额度，支持每会话及跨会话环境级偏好 SQLite 持久化；**绝不硬编码模型名，绝不默认提升为 Full Access**。
+  - **动态模型、权限与配置持久化**：实时读取当前账号真实支持的模型、思考强度、Fast 速度档位与额度，支持每会话及跨会话环境级偏好 SQLite 持久化；**工具模型须匹配环境清单，绝不默认提升为 Full Access**。
   - **右侧多功能审查面板**：
     - **代码 Diff**：Unified / 对比双视图、忽略空白、严格区分「Agent 本轮修改 / Agent 本会话修改 / 工作区原有修改（只读保护）」，严禁 `git reset --hard`。
     - **文件预览 / Git / 上下文 / MCP & Skills**：延迟加载工作区文件树、Git 分支与 Worktree 状态、Token 拆分与额度窗口、MCP 工具与 Skills 清单。
@@ -108,7 +118,7 @@ iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛�
 - **零遥测 · 零凭证接触 · 低资源占用**
   - 无任何第三方统计、埋点、错误上报或隐式自动更新。
   - 不读取、不复制 `~/.codex/auth.json`、SSH 私钥或浏览器 Cookie。
-  - 不调用额外模型生成标题、摘要或翻译，不向 Prompt 注入隐藏指令。
+  - 「设置 → 工具模型」可独立关闭 Codex 或 AGY 的标题总结。默认在桌面新对话首次发送成功后，用当前环境的 GPT-5.6-Luna 或 Gemini Helium 最低思考档额外调用一次，仅取首条文字前 1200 个字符并进行脱敏。手动标题优先，缺少匹配模型时沿用首句。
   - 完整 macOS `.app`（内嵌移动伴侣前端与全部 KaTeX 字体）约 **12 MiB**。
 
 ---
@@ -117,7 +127,7 @@ iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛�
 
 ### 方式一：直接下载安装包（推荐）
 
-[下载 FeatherCode 0.3.14 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.3.14/FeatherCode_0.3.14_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.3.14) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
+[下载 FeatherCode 0.4.1 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.1/FeatherCode_0.4.1_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.4.1) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 此包使用本地临时签名，未经 Apple Developer ID 签名或公证。建议先对照发行说明核对 DMG 的 SHA-256。首次启动若遇系统提示，请在确认来源后前往「系统设置 → 隐私与安全性」处理。

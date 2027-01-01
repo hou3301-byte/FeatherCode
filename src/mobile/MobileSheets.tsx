@@ -7,16 +7,19 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileDiff,
   Gauge,
   Loader2,
   RefreshCw,
+  Search,
   X,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/FileTypeIcon";
 import { RichFilePreview } from "@/components/RichFilePreview";
 import { parseUnifiedDiff } from "@/features/diff/diffParser";
-import type { EnvConnectionSnapshot, GitWorkspaceSnapshot } from "@/types/codex";
+import type { EnvConnectionSnapshot, GitWorkspaceSnapshot, TurnRecord } from "@/types/codex";
 import type { MobileFilePreviewData } from "./api";
 
 interface MobileDiffSheetProps {
@@ -37,6 +40,7 @@ export const MobileDiffSheet: React.FC<MobileDiffSheetProps> = ({
   onRefresh,
 }) => {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const effectiveDiff = diffText.trim() || gitSnapshot?.unifiedDiff?.trim() || "";
   const files = useMemo(
     () => parseUnifiedDiff(effectiveDiff, "agentTurn", false),
@@ -48,14 +52,15 @@ export const MobileDiffSheet: React.FC<MobileDiffSheetProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end">
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+        className="fc-scrim-in fixed inset-0 bg-black/45 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
       <div
-        className="relative z-10 flex max-h-[86dvh] flex-col rounded-t-2xl border-t border-border bg-background shadow-2xl"
+        className="fc-sheet-up relative z-10 flex max-h-[88dvh] flex-col rounded-t-3xl border-t border-border bg-background shadow-2xl"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
+        <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-strong/80" />
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
             <FileDiff className="h-4 w-4 text-accent" />
@@ -100,14 +105,14 @@ export const MobileDiffSheet: React.FC<MobileDiffSheetProps> = ({
                     key={f.path}
                     className="overflow-hidden rounded-xl border border-border bg-surface"
                   >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCollapsed((prev) => ({ ...prev, [f.path]: !prev[f.path] }))
-                      }
-                      className="flex w-full items-center justify-between gap-2 bg-surface-elevated/60 px-3 py-2 text-left text-xs"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5 font-mono text-foreground">
+                    <div className="flex w-full items-center justify-between gap-2 bg-surface-elevated/60 px-3 py-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsed((prev) => ({ ...prev, [f.path]: !prev[f.path] }))
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-mono text-foreground"
+                      >
                         {isClosed ? (
                           <ChevronRight className="h-3.5 w-3.5 shrink-0 text-subtle" />
                         ) : (
@@ -115,12 +120,28 @@ export const MobileDiffSheet: React.FC<MobileDiffSheetProps> = ({
                         )}
                         <FileTypeIcon path={f.path} className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">{f.path}</span>
-                      </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(f.path);
+                          setCopiedPath(f.path);
+                          setTimeout(() => setCopiedPath((prev) => (prev === f.path ? null : prev)), 1500);
+                        }}
+                        className="shrink-0 rounded-md p-1 text-subtle active:bg-surface-hover active:text-foreground"
+                        aria-label={`复制路径 ${f.path}`}
+                      >
+                        {copiedPath === f.path ? (
+                          <Check className="h-3.5 w-3.5 text-success" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                       <span className="shrink-0 font-mono text-[11px]">
                         <span className="text-success">+{f.additions}</span>{" "}
                         <span className="text-danger">-{f.deletions}</span>
                       </span>
-                    </button>
+                    </div>
 
                     {!isClosed && (
                       <div className="overflow-x-auto border-t border-border font-mono text-[11.5px] leading-[1.55]">
@@ -187,14 +208,15 @@ export const MobileStatusSheet: React.FC<MobileStatusSheetProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end">
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+        className="fc-scrim-in fixed inset-0 bg-black/45 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
       <div
-        className="relative z-10 rounded-t-2xl border-t border-border bg-background p-4 shadow-2xl"
+        className="fc-sheet-up relative z-10 rounded-t-3xl border-t border-border bg-background p-4 shadow-2xl"
         style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 16px)" }}
       >
+        <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-border-strong/80" />
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
             <Gauge className="h-4 w-4 text-accent" />
@@ -290,6 +312,8 @@ interface MobileFilePreviewSheetProps {
   loading: boolean;
   error: string | null;
   file: MobileFilePreviewData | null;
+  replyTurns?: TurnRecord[];
+  cwd?: string | null;
   rawUrl: string | null;
   onDownloadRaw?: () => Promise<void>;
   onClose: () => void;
@@ -301,14 +325,19 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
   loading,
   error,
   file,
+  replyTurns = [],
+  cwd = null,
   rawUrl,
   onDownloadRaw,
   onClose,
   onOpenPath,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [mdRawMode, setMdRawMode] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [dirSearch, setDirSearch] = useState("");
+  const [hideDots, setHideDots] = useState(false);
 
   if (!open) return null;
 
@@ -318,18 +347,26 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
     file?.path && file.path.includes("/")
       ? file.path.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/"
       : null;
+  const filteredEntries = (file?.entries ?? []).filter((entry) => {
+    if (hideDots && entry.name.startsWith(".")) return false;
+    if (dirSearch.trim()) {
+      return entry.name.toLowerCase().includes(dirSearch.trim().toLowerCase());
+    }
+    return true;
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end">
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+        className="fc-scrim-in fixed inset-0 bg-black/45 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
       <div
-        className="relative z-10 flex h-[86dvh] flex-col rounded-t-2xl border-t border-border bg-background shadow-2xl"
+        className="fc-sheet-up relative z-10 flex h-[88dvh] flex-col rounded-t-3xl border-t border-border bg-background shadow-2xl"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
+        <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-strong/80" />
         {/* 顶栏 */}
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
@@ -341,7 +378,18 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold text-foreground">{fileName}</div>
               {file?.path && (
-                <div className="truncate font-mono text-[10.5px] text-subtle">{file.path}</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(file.path);
+                    setCopiedPath(true);
+                    setTimeout(() => setCopiedPath(false), 1500);
+                  }}
+                  className="block max-w-full truncate text-left font-mono text-[10.5px] text-subtle active:text-foreground"
+                  title="点击复制路径"
+                >
+                  {copiedPath ? "已复制路径" : file.path}
+                </button>
               )}
             </div>
           </div>
@@ -407,24 +455,55 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
             <div className="py-16 text-center text-xs text-subtle">未选择文件</div>
           ) : file.fileKind === "directory" ? (
             <div className="space-y-1.5">
-              {parentDir && parentDir !== file.path && (
+              <div className="mb-2 flex items-center gap-2">
+                {parentDir && parentDir !== file.path && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirSearch("");
+                      onOpenPath(parentDir);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-border bg-surface px-2.5 py-1.5 text-xs text-muted active:bg-surface-hover hover:text-foreground"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    上级
+                  </button>
+                )}
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
+                  <input
+                    type="search"
+                    value={dirSearch}
+                    onChange={(e) => setDirSearch(e.target.value)}
+                    placeholder="筛选当前目录…"
+                    className="w-full rounded-xl border border-border bg-surface py-1.5 pr-3 pl-8 text-xs text-foreground outline-none focus:border-accent"
+                  />
+                </div>
                 <button
                   type="button"
-                  onClick={() => onOpenPath(parentDir)}
-                  className="mb-2 inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-muted hover:text-foreground"
+                  onClick={() => setHideDots((v) => !v)}
+                  aria-pressed={hideDots}
+                  aria-label={hideDots ? "显示隐藏文件" : "隐藏点文件"}
+                  className={`inline-flex shrink-0 items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs ${
+                    hideDots ? "border-accent/50 bg-accent-subtle text-accent" : "border-border bg-surface text-muted"
+                  }`}
                 >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  返回上级目录
+                  {hideDots ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
-              )}
-              {(file.entries ?? []).length === 0 ? (
-                <div className="py-12 text-center text-xs text-subtle">该目录为空</div>
+              </div>
+              {filteredEntries.length === 0 ? (
+                <div className="py-12 text-center text-xs text-subtle">
+                  {dirSearch.trim() ? "没有匹配的文件或目录" : "该目录为空"}
+                </div>
               ) : (
-                (file.entries ?? []).map((entry) => (
+                filteredEntries.map((entry) => (
                   <button
                     key={entry.path}
                     type="button"
-                    onClick={() => onOpenPath(entry.path)}
+                    onClick={() => {
+                      setDirSearch("");
+                      onOpenPath(entry.path);
+                    }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-left text-xs active:bg-surface-hover"
                   >
                     <span className="flex min-w-0 items-center gap-2 text-foreground">
@@ -443,6 +522,8 @@ export const MobileFilePreviewSheet: React.FC<MobileFilePreviewSheetProps> = ({
           ) : (
             <RichFilePreview
               file={file}
+              replyTurns={replyTurns}
+              cwd={cwd}
               onOpenFile={onOpenPath}
               showHeader={false}
               rawModeOverride={isMarkdown ? mdRawMode : undefined}

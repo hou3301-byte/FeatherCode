@@ -10,9 +10,10 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { MarkdownRenderer, ReplyImageScope } from "@/components/MarkdownRenderer";
 import { TurnExecutionPanel } from "@/features/tools/TurnExecutionPanel";
 import { buildTurnRenderBlocks } from "@/features/tools/toolAggregator";
+import { formatMessageTime, resolveTurnTimestamps } from "@/i18n/zhCN";
 import type { EnvProfile, TurnRecord } from "@/types/codex";
 
 export interface SideChatQuote {
@@ -186,6 +187,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
         ref={scrollRef}
         className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-3 py-3"
       >
+        <ReplyImageScope key={sideThreadId} turns={turns}>
         {turns.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center px-4 text-center">
             <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-2xl bg-surface-elevated text-accent">
@@ -203,6 +205,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
             const isLast = tIdx === turns.length - 1;
             const collapsibleSummary =
               turn.status === "completed" && !turn.error && hasFinalAnswer;
+            const { startedAtMs, completedAtMs } = resolveTurnTimestamps(turn);
             return (
               <div key={`${sideThreadId}:${turn.id}`} className="min-w-0 max-w-full space-y-2">
                 {blocks.map((block) => {
@@ -213,11 +216,23 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
                       .join("\n")
                       .trim();
                     if (!txt) return null;
+                    const userTime = formatMessageTime(
+                      block.item.startedAtMs ?? block.item.completedAtMs ?? startedAtMs
+                    );
                     return (
-                      <div key={block.key} className="flex justify-end">
+                      <div key={block.key} className="flex flex-col items-end">
                         <div className="max-w-[92%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-border/70 bg-user-bubble px-3 py-2 text-xs leading-relaxed text-foreground">
                           {txt}
                         </div>
+                        {userTime && (
+                          <time
+                            dateTime={userTime.iso}
+                            title={userTime.full}
+                            className="mt-1 px-1 font-mono text-[10.5px] tabular-nums text-subtle/80"
+                          >
+                            {userTime.short}
+                          </time>
+                        )}
                       </div>
                     );
                   }
@@ -237,6 +252,10 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
                     );
                   }
                   if (block.kind === "answer" && block.item.text) {
+                    const answerTime =
+                      !(turnRunning && isLast)
+                        ? formatMessageTime(block.item.completedAtMs ?? completedAtMs)
+                        : null;
                     return (
                       <div
                         key={block.key}
@@ -247,6 +266,15 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
                           isStreaming={turnRunning && isLast}
                           onFileClick={onOpenFile}
                         />
+                        {answerTime && (
+                          <time
+                            dateTime={answerTime.iso}
+                            title={answerTime.full}
+                            className="mt-1.5 inline-block font-mono text-[10.5px] tabular-nums text-subtle/80"
+                          >
+                            {answerTime.short}
+                          </time>
+                        )}
                       </div>
                     );
                   }
@@ -256,6 +284,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
             );
           })
         )}
+        </ReplyImageScope>
       </div>
 
       {/* 底部多条划选引用卡片 + 输入框 */}

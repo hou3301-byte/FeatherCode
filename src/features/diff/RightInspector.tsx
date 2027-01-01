@@ -1,9 +1,11 @@
+import { InspectorSplit } from "./InspectorSplit";
 import React, { useState } from "react";
+import { FileContextMenu, type FileContextMenuState } from "@/components/FileContextMenu";
 import {
+  Folder, FolderOpen, Pin, Maximize2, Minimize2, FolderTree, ChevronsUp, Eye, EyeOff,
   ChevronDown,
   ChevronRight,
   FileDiff,
-  Folder,
   Gauge,
   GitBranch,
   MessageSquareText,
@@ -34,12 +36,42 @@ import type {
   TurnRecord,
 } from "@/types/codex";
 
+const tabs: Array<{ id: RightPanelTab; label: string; icon: React.ReactNode }> = [
+  { id: "files", label: "文件", icon: <FolderTree className="h-3.5 w-3.5" /> },
+  { id: "diff", label: "变更", icon: <FileDiff className="h-3.5 w-3.5" /> },
+  { id: "git", label: "Git", icon: <GitBranch className="h-3.5 w-3.5" /> },
+  { id: "terminal", label: "终端", icon: <Terminal className="h-3.5 w-3.5" /> },
+  { id: "context", label: "上下文", icon: <Gauge className="h-3.5 w-3.5" /> },
+  { id: "mcp", label: "MCP / Skills", icon: <Plug className="h-3.5 w-3.5" /> },
+  { id: "sidechat", label: "侧边", icon: <MessageSquareText className="h-3.5 w-3.5" /> },
+];
+
+export function InspectorShortcuts({ onOpen }: { onOpen: (tab: RightPanelTab) => void }) {
+  return (
+    <div role="group" aria-label="工作区工具"
+      className="fc-reveal mt-12 mr-3 hidden shrink-0 flex-col gap-0.5 self-start rounded-xl border border-border bg-sidebar/75 p-1 lg:flex">
+      {tabs.map((tab) => (
+        <button type="button" key={tab.id} title={tab.label} aria-label={tab.label}
+          onClick={() => onOpen(tab.id)}
+          className="grid size-7 place-items-center rounded-lg text-muted transition-colors hover:bg-surface-hover hover:text-foreground">
+          {tab.icon}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface RightInspectorProps {
   envId: string | null;
   profile?: EnvProfile | null;
   cwd: string | null;
   connected: boolean;
   activeTab: RightPanelTab;
+  replyTurns:TurnRecord[];
+  pinned: boolean;
+  onPin: () => void;
+  filled: boolean;
+  onFill: () => void;
   onTabChange: (tab: RightPanelTab) => void;
   onClose: () => void;
   // Side Chat
@@ -78,6 +110,8 @@ interface RightInspectorProps {
   } | null;
   onOpenFile: (targetPath: string) => Promise<void>;
   onOpenFileInSystem?: (targetPath: string) => Promise<void>;
+  onRevealInFinder?: (targetPath: string) => Promise<void>;
+  onNotify?: (type: "info" | "error", text: string) => void;
   // Context & Usage
   account: AccountPayload | null;
   rateLimits: RateLimitsPayload | null;
@@ -96,6 +130,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   cwd,
   connected,
   activeTab,
+  replyTurns, pinned, onPin,
+  filled,
+  onFill,
   onTabChange,
   onClose,
   mainThreadId = null,
@@ -122,6 +159,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   previewFile,
   onOpenFile,
   onOpenFileInSystem,
+  onRevealInFinder,
+  onNotify,
   account,
   rateLimits,
   tokenUsage,
@@ -131,23 +170,71 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   skills,
   onRefreshMcpAndSkills,
 }) => {
-  const {dirEntries,expandedDirs,toggleDir,scrollTarget,target,refresh,error,fileSearch,setFileSearch,searchResults} =
+  const [searching, setSearching] = useState(false);
+  const [hideDots, setHideDots] = useState(false);
+  const [contextMenu, setContextMenu] = useState<FileContextMenuState | null>(null);
+  const {collapseAll,dirEntries,expandedDirs,toggleDir,scrollTarget,target,refresh,error,fileSearch,setFileSearch,searchResults} =
     useWorkspaceTree(envId,cwd,activeTab==="files" && connected,previewFile,turnDiffText,fileRevision);
   const [expandedMcp, setExpandedMcp] = useState<Record<string, boolean>>({});
 
+  const resolveFullPath = (rawPath: string) => {
+    if (!cwd) return rawPath;
+    const cwdClean = cwd.replace(/\/+$/, "");
+    const cwdNoLead = cwdClean.replace(/^\/+/, "");
+    if (rawPath.startsWith("/") || rawPath.startsWith("~/")) return rawPath;
+    if (rawPath.startsWith(`${cwdNoLead}/`) || rawPath === cwdNoLead) return `/${rawPath}`;
+    return `${cwdClean}/${rawPath}`;
+  };
+
+  const toRelativePath = (fullPath: string): string | null => {
+    if (!cwd) return null;
+    const base = cwd.replace(/\/+$/, "");
+    if (!base) return null;
+    if (fullPath === base) return ".";
+    if (fullPath.startsWith(`${base}/`)) return fullPath.slice(base.length + 1);
+    return null;
+  };
+
+  const canRevealPath = (fullPath: string) =>
+    profile?.kind === "local" ||
+    fullPath.startsWith("/Users/") ||
+    fullPath.startsWith("/mnt/mac/Users/");
+
+  const handleCopyPath = (text: string, label = "已复制路径") => {
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => onNotify?.("info", label))
+      .catch(() => onNotify?.("error", "复制路径失败"));
+  };
+
+  const openPathMenu = (e: React.MouseEvent, rawPath: string, isDirectory?: boolean) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const full = resolveFullPath(rawPath);
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      path: full,
+      relativePath: toRelativePath(full),
+      isDirectory,
+    });
+  };
+
   const renderTree = (dirPath: string, depth = 0): React.ReactNode => {
     const list = dirEntries[dirPath] ?? [];
-    return list.map((node) => (
-      <div key={node.path} className="px-1.5">
+    return list.filter(node=>!hideDots || !node.name.startsWith(".")).map((node) => (
+      <div key={node.path}>
         <button
           type="button"
+          title={node.path}
           ref={target?.full===node.path ? scrollTarget : undefined}
           aria-current={target?.full===node.path || undefined}
           onClick={() => (node.isDirectory ? toggleDir(node.path) : void onOpenFile(node.path))}
+          onContextMenu={(e) => openPathMenu(e, node.path, node.isDirectory)}
           style={{ paddingLeft: `${depth * 14 + 8}px` }}
           className={`flex w-full items-center gap-1.5 rounded-md py-[5px] pr-2 text-left text-[12.5px] transition-all ${
             target?.full === node.path
-              ? "bg-surface font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-inset ring-black/[0.06] dark:bg-white/[0.10] dark:ring-white/[0.12]"
+              ? "bg-foreground/[0.075] font-medium text-foreground"
               : "text-foreground/85 hover:bg-surface/70 hover:text-foreground"
           }`}
         >
@@ -160,12 +247,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           ) : (
             <span className="w-3 shrink-0" />
           )}
-          <FileTypeIcon
-            path={node.name}
-            isDirectory={node.isDirectory}
-            open={Boolean(expandedDirs[node.path])}
-            className="h-4 w-4 shrink-0"
-          />
+          {node.isDirectory ?
+            (expandedDirs[node.path] ? <FolderOpen className="size-4 shrink-0 text-muted"/> : <Folder className="size-4 shrink-0 text-muted"/>)
+            : <FileTypeIcon path={node.name} className="size-4 shrink-0"/>}
           <span className="truncate">{node.name}</span>
         </button>
         {node.isDirectory && expandedDirs[node.path] && renderTree(node.path, depth + 1)}
@@ -173,48 +257,20 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     ));
   };
 
-  const tabs: Array<{ id: RightPanelTab; label: string; icon: React.ReactNode }> = [
-    { id: "sidechat", label: "侧边", icon: <MessageSquareText className="h-3.5 w-3.5" /> },
-    { id: "diff", label: "变更", icon: <FileDiff className="h-3.5 w-3.5" /> },
-    { id: "files", label: "文件", icon: <Folder className="h-3.5 w-3.5" /> },
-    { id: "git", label: "Git", icon: <GitBranch className="h-3.5 w-3.5" /> },
-    { id: "context", label: "上下文", icon: <Gauge className="h-3.5 w-3.5" /> },
-    { id: "mcp", label: "生态", icon: <Plug className="h-3.5 w-3.5" /> },
-    { id: "terminal", label: "终端", icon: <Terminal className="h-3.5 w-3.5" /> },
-  ];
-
   return (
-    <aside className="flex h-full flex-col border-l border-border/75 bg-sidebar">
+    <aside className="fc-inspector flex h-full flex-col border-l border-border/75 bg-background">
       {/* 顶部标签栏 */}
-      <div className="@container flex h-12 shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2.5">
-        <div className="flex min-w-0 flex-1 items-center justify-between gap-0.5 overflow-x-auto py-1">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onTabChange(tab.id)}
-              aria-pressed={activeTab === tab.id}
-              title={tab.label}
-              aria-label={tab.label}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] transition-all ${
-                activeTab === tab.id
-                  ? "bg-surface font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-inset ring-black/[0.06] dark:bg-white/[0.10] dark:ring-white/[0.12]"
-                  : "text-muted hover:bg-surface/70 hover:text-foreground"
-              }`}
-            >
-              {tab.icon}
-              <span className={activeTab === tab.id ? "" : "hidden @[490px]:inline"}>{tab.label}</span>
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-lg p-1.5 text-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
-          title="收起右侧面板"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+      <div className="fc-inspector-tools" data-tauri-drag-region data-filled={filled}>
+        {tabs.map(tab=>(
+          <button type="button" key={tab.id} title={tab.label} aria-label={tab.label} aria-pressed={activeTab===tab.id}
+            onClick={()=>onTabChange(tab.id)}>{tab.icon}</button>
+        ))}
+        <div data-tauri-drag-region className="h-full flex-1"/>
+        <button type="button" onClick={onPin} aria-pressed={pinned} aria-label={pinned?"取消固定":"固定当前工具"}
+          title={pinned?"取消固定":"固定当前工具，收到变更时保持当前页面"}><Pin/></button>
+        <button type="button" onClick={onFill} aria-pressed={filled} aria-label={filled?"还原窗口":"铺满窗口"}
+          title={(filled?"还原窗口":"铺满窗口")+" (⌥⌘F)"}>{filled?<Minimize2/>:<Maximize2/>}</button>
+        <button type="button" onClick={onClose} title="收起右侧面板" aria-label="收起右侧面板"><X/></button>
       </div>
 
       {/* 标签内容区 */}
@@ -256,37 +312,27 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onRefreshGit={onRefreshGit}
               onOpenOriginalFile={(rel) => {
                 if (!cwd) return;
-                const cwdNoLead = cwd.replace(/^\/+/, "").replace(/\/+$/, "");
-                const full = rel.startsWith("/")
-                  ? rel
-                  : rel.startsWith(`${cwdNoLead}/`) || rel === cwdNoLead
-                    ? `/${rel}`
-                    : `${cwd.replace(/\/$/, "")}/${rel}`;
-                void onOpenFile(full);
+                void onOpenFile(resolveFullPath(rel));
               }}
+              onFileContextMenu={(e, relPath) => openPathMenu(e, relPath, false)}
             />
           </div>
         )}
 
         {activeTab === "files" && (
           <div data-selection-quote-zone="文件预览" className="flex h-full flex-col">
-            <div className="border-b border-border/75 p-2.5">
-              <div className="flex h-8 items-center gap-1.5 rounded-lg border border-border/85 bg-surface px-2.5 shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-colors focus-within:border-accent/55 focus-within:ring-2 focus-within:ring-accent/12">
-                <Search className="h-3.5 w-3.5 shrink-0 text-subtle" />
-                <input
-                  type="text"
-                  value={fileSearch}
-                  onChange={(e) => setFileSearch(e.target.value)}
-                  placeholder="模糊搜索工作区文件..."
-                  className="w-full bg-transparent text-[12px] text-foreground placeholder:text-subtle outline-none"
-                />
-                <button type="button" onClick={refresh} title="刷新文件树" aria-label="刷新文件树" className="text-muted hover:text-foreground"><RefreshCw size={14}/></button>
-              </div>
-              {error && <button type="button" className="mt-1 text-xs text-warning" onClick={refresh}>{error}</button>}
-              {target && !target.parents.length && <div className="mt-1 truncate text-xs text-accent" title={target.full}>项目外文件 · {target.full}</div>}
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="max-h-56 shrink-0 overflow-y-auto border-b border-border/75 py-1.5">
+            <InspectorSplit title="文件树" actions={<>
+              <button type="button" title="搜索文件" aria-label="搜索文件" aria-pressed={searching} onClick={()=>{setFileSearch("");setSearching(!searching);}}><Search/></button>
+              <button type="button" title="折叠全部目录" aria-label="折叠全部目录" onClick={collapseAll}><ChevronsUp/></button>
+              <button type="button" title={hideDots?"显示隐藏文件":"隐藏点文件"} aria-label={hideDots?"显示隐藏文件":"隐藏点文件"} aria-pressed={hideDots} onClick={()=>setHideDots(!hideDots)}>{hideDots?<EyeOff/>:<Eye/>}</button>
+              <button type="button" title="刷新文件树" aria-label="刷新文件树" onClick={refresh}><RefreshCw/></button>
+            </>} list={<>
+              {searching && <input type="search" autoFocus aria-label="搜索工作区文件" value={fileSearch}
+                placeholder="搜索文件…" onChange={e=>setFileSearch(e.target.value)}
+                onKeyDown={e=>{if(e.key==="Escape"&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.stopPropagation();setFileSearch("");setSearching(false);}}}
+                className="mx-1.5 mb-1 w-[calc(100%-12px)] rounded-md border border-border bg-surface px-2 py-1 text-xs"/>}
+              {error && <button type="button" className="p-2 text-xs text-warning" onClick={refresh}>{error}</button>}
+              {target && !target.parents.length && <div className="truncate px-2 text-xs text-accent" title={target.full}>项目外文件 · {target.full}</div>}
                 {!cwd ? (
                   <div className="p-3 text-xs text-subtle">请先选择工作目录</div>
                 ) : fileSearch.trim() ? (
@@ -298,6 +344,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         key={f.path}
                         type="button"
                         onClick={() => void onOpenFile(f.path)}
+                        onContextMenu={(e) => openPathMenu(e, f.path, false)}
                         className="mx-1.5 flex w-[calc(100%-12px)] items-center gap-1.5 rounded-md px-2.5 py-[5px] text-left text-[12.5px] text-foreground/85 transition-colors hover:bg-surface/70 hover:text-foreground"
                       >
                         <FileTypeIcon path={f.path} className="h-4 w-4 shrink-0" />
@@ -308,10 +355,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 ) : (
                   renderTree(cwd)
                 )}
-              </div>
-              <div className="flex min-h-0 flex-1 flex-col">
+            </>}>
                 {previewFile ? (
                   <RichFilePreview
+                    key={JSON.stringify([envId,mainThreadId])}
+                    replyTurns={replyTurns}
                     file={previewFile}
                     cwd={cwd}
                     onOpenFile={(p) => void onOpenFile(p)}
@@ -321,11 +369,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   />
                 ) : (
                   <div className="flex flex-1 items-center justify-center text-xs text-subtle">
-                    点击对话中的文件链接或上方目录即可安全预览文件内容
+                    选择要预览的文件
                   </div>
                 )}
-              </div>
-            </div>
+            </InspectorSplit>
           </div>
         )}
 
@@ -408,6 +455,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       {gitSnapshot.files.map((f) => (
                         <div
                           key={f.path}
+                          onContextMenu={(e) => openPathMenu(e, f.path, false)}
                           className="flex items-center justify-between gap-2 rounded bg-surface-elevated/50 px-2 py-1 font-mono text-[11px]"
                         >
                           <span className="flex min-w-0 items-center gap-1.5">
@@ -618,6 +666,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         {activeTab === "terminal" && <InteractiveTerminal envId={envId} cwd={cwd} />}
       </div>
+      <FileContextMenu
+        menu={contextMenu}
+        canRevealInFinder={contextMenu ? canRevealPath(contextMenu.path) : false}
+        onClose={() => setContextMenu(null)}
+        onCopyPath={handleCopyPath}
+        onRevealInFinder={
+          onRevealInFinder ? (path) => void onRevealInFinder(path) : undefined
+        }
+      />
     </aside>
   );
 };

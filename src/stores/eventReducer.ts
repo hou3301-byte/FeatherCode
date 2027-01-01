@@ -126,7 +126,13 @@ function upsertItemInTurn(
   if (idx === -1) {
     turn.items.push(item);
   } else {
-    turn.items[idx] = { ...turn.items[idx], ...item };
+    const prev = turn.items[idx];
+    turn.items[idx] = {
+      ...prev,
+      ...item,
+      startedAtMs: prev.startedAtMs ?? item.startedAtMs,
+      completedAtMs: item.completedAtMs ?? prev.completedAtMs,
+    };
   }
   turns[turnIndex] = turn;
   return { ...map, [threadId]: turns };
@@ -338,12 +344,30 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
       const threadId = String(params.threadId ?? "");
       const turn = params.turn as TurnRecord | undefined;
       if (!threadId || !turn?.id) return state;
+      const nowSec = Math.floor(Date.now() / 1000);
       const existing = state.turnsByThread[threadId] ?? [];
       const idx = existing.findIndex((t) => t.id === turn.id);
       const nextList =
         idx === -1
-          ? [...existing, { ...turn, items: turn.items ?? [], status: "inProgress" }]
-          : existing.map((t, i) => (i === idx ? { ...t, ...turn, status: "inProgress" } : t));
+          ? [
+              ...existing,
+              {
+                ...turn,
+                items: turn.items ?? [],
+                status: "inProgress",
+                startedAt: turn.startedAt ?? nowSec,
+              },
+            ]
+          : existing.map((t, i) =>
+              i === idx
+                ? {
+                    ...t,
+                    ...turn,
+                    status: "inProgress",
+                    startedAt: turn.startedAt ?? t.startedAt ?? nowSec,
+                  }
+                : t
+            );
       // 新轮次开启时，清除上一轮遗留的线程级步骤计划，彻底杜绝旧步骤在后续提问中残留显示
       let nextPlanByThread = state.planByThread;
       const existingPlan = state.planByThread[threadId];
@@ -367,6 +391,7 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
       const threadId = String(params.threadId ?? "");
       const turn = params.turn as TurnRecord | undefined;
       if (!threadId || !turn?.id) return state;
+      const nowSec = Math.floor(Date.now() / 1000);
       const existing = state.turnsByThread[threadId] ?? [];
       const idx = existing.findIndex((t) => t.id === turn.id);
       const terminalItemStatus =
@@ -379,12 +404,21 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
         );
       const nextList =
         idx === -1
-          ? [...existing, { ...turn, items: settleItems(turn.items ?? []) }]
+          ? [
+              ...existing,
+              {
+                ...turn,
+                completedAt: turn.completedAt ?? nowSec,
+                items: settleItems(turn.items ?? []),
+              },
+            ]
           : existing.map((t, i) =>
               i === idx
                 ? {
                     ...t,
                     ...turn,
+                    startedAt: turn.startedAt ?? t.startedAt,
+                    completedAt: turn.completedAt ?? t.completedAt ?? nowSec,
                     items: settleItems(turn.items && turn.items.length > 0 ? turn.items : t.items),
                   }
                 : t
@@ -456,8 +490,15 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
     case "item/completed": {
       const threadId = String(params.threadId ?? "");
       const turnId = String(params.turnId ?? "");
-      const item = params.item as ThreadItem | undefined;
-      if (!threadId || !turnId || !item?.id) return state;
+      const rawItem = params.item as ThreadItem | undefined;
+      if (!threadId || !turnId || !rawItem?.id) return state;
+      const nowMs = Date.now();
+      const item: ThreadItem =
+        rawItem.type === "userMessage"
+          ? { ...rawItem, startedAtMs: rawItem.startedAtMs ?? nowMs }
+          : rawItem.type === "agentMessage" && method === "item/completed"
+            ? { ...rawItem, completedAtMs: rawItem.completedAtMs ?? nowMs }
+            : rawItem;
       let nextModified = state.agentModifiedPathsByThread;
       const baseTurns =
         item.type !== "reasoning"

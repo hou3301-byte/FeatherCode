@@ -68,3 +68,27 @@
 - [x] macOS Release 打包与覆盖安装：`bash scripts/package-macos.sh` 产出 `FeatherCode.app`（`15.32 MiB`，确认内置全部 4 个扩展文件）与 `FeatherCode_0.3.14_aarch64.dmg`（`9,904,011` 字节，SHA-256 `b513df7ec2ac448312f2cf6b67a3a4c030f1a75db2827493bb25dff9f38f0331`）；`hdiutil verify` 与 `codesign --verify --deep --strict` 通过；本机 `/Applications/FeatherCode.app` 已由 `0.3.11` 覆盖升级至 `0.3.14`（旧版已备份至 `~/Library/Caches/FeatherCode/Backups/FeatherCode-0.3.11-20270101-213917.zip`）。
 - [x] GitHub Release 与官网全链路发布核验：GitHub Release `v0.3.14`（Latest）已发布并上传 DMG，公开下载流式 SHA-256 与本地构建完全一致；GitHub Pages 部署成功，官网 `https://hou3301-byte.github.io/FeatherCode/` 已更新为 `v0.3.14` 且下载链接可用。
 - [ ] **待真实账号环境验证**：已登录态真实 ChatGPT 网页（DOM 结构适配与发送流）及 Microsoft Edge 实机侧载与交接。
+
+## 9. 桌面对话体验本地预览（2027-01-01）
+
+- [x] `pnpm lint`、`pnpm test`（15 个文件，98 项）、`cargo test --manifest-path src-tauri/Cargo.toml`（49 项）及静态零遥测检查通过。
+- [x] 覆盖三档权限组合、默认与旧设置显示、完全访问取消和确认、切换会话隔离、AGY 模拟引擎拒绝降级、长文输入及 IME、提问选项编辑、过程折叠与回复引用。
+- [x] 隔离的 macOS Chrome 使用本地演示数据检查明暗主题、权限菜单、引用聚焦、右侧变更面板、减少动态效果、940 × 620 和 706 × 620 窄窗口。短草稿展开后按 Esc 可恢复正常高度。
+- [x] `pnpm tauri build --bundles app` 完成桌面与移动 Web 资源及 Apple Silicon 应用构建。本地 ad-hoc 签名后 `codesign --verify --deep --strict` 通过，未公证。
+- [ ] 真实 Codex / AGY 在线轮次与原生 WebKit 交互尚未实测。本次未调用模型、覆盖安装或发布。
+
+## 2027-01-01 附件、项目看板与工具模型
+
+- [x] `pnpm lint`、`pnpm test`（17 个文件，106 项）、Rust 单测（51 项）及静态隐私检查通过。
+- [x] 模拟引擎验证 Codex 临时会话、AGY 独立会话的模型选择和最终消息收集。覆盖首条文字仅触发一次、关闭开关、手动改名优先、模型缺失及错误档位。
+- [x] macOS Chrome 使用演示数据检查四图与文档卡片、任务提问、三成员并行小队、工具模型页、940 × 620 看板、拖到进行中发送原文和拖动验收。观察侧栏中间宽度和 Agent 指示器中间位置，减少动态效果时侧栏直接切换。
+- [x] 读取实际 CLI 模型清单，用 Codex app-server 创建指定模型的临时只读会话并退出，没有发送模型轮次。
+- [ ] 尚未以真实模型验证端到端任务交付、AGY 标题生成与原生 WebKit 逐帧动效。
+- [x] 本轮已重新构建 Apple Silicon 的 FeatherCode.app，完成本机 ad-hoc 签名并通过 `codesign --verify --deep --strict`。未公证，未替换已安装版本。
+
+## 2027-01-01 图片灯箱切图、即时悬停提示与右侧工具栏
+
+- [x] `bash scripts/health-check.sh` 全部通过：静态零遥测扫描 `PASS`、`pnpm lint` 0 错误、`pnpm test`（18 个文件，116 项，含新增 `tests/viewer-and-inspector.test.tsx` 10 项）全部通过、`pnpm build:mobile` 与 `pnpm build` 通过、`cargo test --manifest-path src-tauri/Cargo.toml`（51 项）及 `cargo check --manifest-path src-tauri-mobile/Cargo.toml` 通过。
+- [x] 修复 `src/app/InstantHints.tsx` 在无全局 `PointerEvent` 的 jsdom 环境下触发 `ReferenceError` 的问题，并避免跨位置复测时的坐标残余。
+- [x] 单元测试与 macOS 浏览器实测覆盖：多轮回复图片跨轮切换（含跳过用户输入/过程解说/行内代码/未许可外链/重复项及切图重置缩放）、从右侧文件预览放大本会话产物图切图与独立文件隔离、悬停即时提示与移出恢复 `title`、右侧「文件」与「变更」左右分栏折叠不重建预览、固定当前工具及铺满窗口（`⌥⌘F` / `Esc`）、Alma 风格消息时间格式化与提问/回答时间展示、外部链接点击及 `capabilities/default.json` 协议白名单校验、文件树与变更列表右键菜单（复制路径/复制相对路径/在访达中打开及远程禁用）、以及移动端项目看板快速加卡与四列切换。
+- [x] 本轮已正式构建 Apple Silicon `v0.4.1` `FeatherCode.app`（`15.46 MiB`，内置最新 `dist-mobile/` 移动端前端）与 `FeatherCode_0.4.1_aarch64.dmg`（`9,994,519` 字节，SHA-256 `44019c10c28fb7fe5f39af746355f4e2b577ff870d8eeabbae988072976fc4b9`），`hdiutil verify` 与 `codesign --verify --deep --strict` 全部通过，并已完成本机 `/Applications/FeatherCode.app` 备份与覆盖安装。

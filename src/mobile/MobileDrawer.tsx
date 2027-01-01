@@ -1,9 +1,9 @@
 import { activityTime } from "./threadList";
 import { MoveThreadButton } from "@/features/sessions/MoveThreadButton";
+import { ProjectFold } from "@/features/sessions/ProjectFold";
 import { AgentIcon } from "@/components/AgentIcon";
 import React, { useMemo, useState } from "react";
 import {
-  ChevronDown,
   ChevronRight,
   Folder,
   FolderPlus,
@@ -155,14 +155,14 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
     <div className="fixed inset-0 z-50 flex">
       {/* 背景遮罩 */}
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+        className="fc-scrim-in fixed inset-0 bg-black/45 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
 
       {/* 左侧滑出面板 */}
       <aside
-        className="relative z-10 flex h-full w-[84vw] max-w-[330px] flex-col border-r border-border bg-sidebar shadow-2xl"
+        className="fc-drawer-in relative z-10 flex h-full w-[84vw] max-w-[330px] flex-col border-r border-border bg-sidebar shadow-2xl"
         style={{
           paddingTop: "env(safe-area-inset-top)",
           paddingBottom: "env(safe-area-inset-bottom)",
@@ -300,20 +300,17 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                 const collapsed = !!collapsedGroups[g.path];
                 const duplicate = grouped.some((other) => other.path !== g.path && other.label === g.label);
                 return (
-                  <div key={g.path}>
-                    <div className="flex items-center justify-between rounded-lg px-2 py-1.5 text-[13px] hover:bg-surface-hover/70">
+                  <ProjectFold key={g.path} open={!collapsed}>
+                    <div className="flex items-center justify-between rounded-lg px-2 py-1.5 text-[13px] transition-colors hover:bg-surface-hover/70">
                       <button
                         type="button"
+                        aria-expanded={!collapsed}
                         onClick={() =>
                           setCollapsedGroups((prev) => ({ ...prev, [g.path]: !prev[g.path] }))
                         }
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-muted"
                       >
-                        {collapsed ? (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-subtle" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle" />
-                        )}
+                        <ChevronRight className="fc-folder-arrow h-3.5 w-3.5 shrink-0 text-subtle" />
                         <Folder className="h-3.5 w-3.5 shrink-0 text-subtle" />
                         <span className="min-w-0">
                           <span className="block truncate text-foreground">{g.label}</span>
@@ -336,8 +333,8 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                       )}
                     </div>
 
-                    {!collapsed && (
-                      <div className="mt-0.5 space-y-0.5 pl-4">
+                    <div className="fc-folder overflow-hidden" inert={collapsed}>
+                      <div className="min-h-0 space-y-0.5 pl-4">
                         {g.items.map((t) => {
                           const active = t.id === activeThreadId;
                           const running =
@@ -353,7 +350,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                                 }}
                                 className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors ${
                                   active
-                                    ? "bg-surface-hover font-medium text-foreground"
+                                    ? "bg-surface font-medium text-foreground shadow-2xs ring-1 ring-border/70"
                                     : "text-muted hover:bg-surface-hover/70 hover:text-foreground"
                                 }`}
                               >
@@ -372,8 +369,8 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                           );
                         })}
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  </ProjectFold>
                 );
               })}
             </div>

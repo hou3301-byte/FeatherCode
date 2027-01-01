@@ -1,3 +1,4 @@
+import { titleModel } from "@/services/titleModel";
 import { create } from "zustand";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
@@ -182,6 +183,7 @@ interface AppStoreState {
   queuedMessagesByThread: Record<string, QueuedMessage[]>;
 
   // 右侧与全局 UI 面板状态
+  inspectorPinned: boolean;
   rightPanelTab: RightPanelTab;
   sideChatThreadIdByEnv: Record<string, string | null>;
   sideChatThreadIdsByEnv: Record<string, string[]>;
@@ -338,6 +340,40 @@ function buildSandboxPolicy(mode: SandboxModeOption, cwd: string | null) {
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => {
+  const titleRequests = new Map<string, symbol>();
+  const labelThread = async (envId: string, threadId: string, customLabel: string) => {
+    const prev = get().threadMetaByEnv[envId]?.[threadId];
+    const next: ThreadLocalMeta = {
+      pinned: prev?.pinned ?? false, unreadCompleted: prev?.unreadCompleted ?? false, draft: prev?.draft ?? "",
+      envId, threadId, customLabel, updatedAt: Math.floor(Date.now() / 1000),
+    };
+    set((s) => ({threadMetaByEnv: {
+      ...s.threadMetaByEnv, [envId]: {...s.threadMetaByEnv[envId], [threadId]: next},
+    }}));
+    if (isTauriRuntime()) await codexService.saveThreadMeta(next);
+  };
+  async function summarizeFirstMessage(envId: string, threadId: string, text: string) {
+    const kind = get().envProfiles.find(p => p.id === envId)?.agentKind;
+    if (!isTauriRuntime() || !text.trim() || (kind !== "codex" && kind !== "agy") ||
+        get().preferences.titleModels?.[kind] === false) return;
+    const selected = titleModel(kind, get().envStates[envId]?.models ?? []);
+    const thread = () => get().envStates[envId]?.threads.find(t => t.id === threadId);
+    const key = JSON.stringify([envId,threadId]);
+    if (!selected || titleRequests.has(key) || get().threadMetaByEnv[envId]?.[threadId]?.customLabel || !thread()) return;
+    const request = Symbol();
+    titleRequests.set(key, request);
+    try {
+      const title = await codexService.summarizeTitle(envId, selected.model, selected.effort, Array.from(text).slice(0,1200).join(""));
+      if (title && titleRequests.get(key) === request && thread() && !thread()?.archived &&
+          get().preferences.titleModels?.[kind] !== false && !get().threadMetaByEnv[envId]?.[threadId]?.customLabel) {
+        await labelThread(envId, threadId, title);
+      }
+    } catch {
+      // Keep the local first-line preview. No retries or secondary model.
+    } finally {
+      if (titleRequests.get(key) === request) titleRequests.delete(key);
+    }
+  }
   const listRequests = new Map<string, number>();
   let previewSequence=0;
   const projectChanged = (envId: string, threadId: string, cwd: string) => {
@@ -382,7 +418,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       if (ev.kind === "notification") {
         if (ev.method === "turn/diff/updated" && typeof ev.params.diff === "string" && ev.params.diff.trim()) {
           if (ev.envId === prevState.activeEnvId && ev.params.threadId === updated.activeThreadId &&
-              !(prevState.preferences.rightSidebarOpen && prevState.rightPanelTab === "files")) {
+              !(prevState.preferences.rightSidebarOpen && (prevState.inspectorPinned || prevState.rightPanelTab === "files"))) {
             shouldOpenDiff = true;
           }
         }
@@ -497,6 +533,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     threadMetaByEnv: {},
     threadSettingsByKey: {},
     queuedMessagesByThread: {},
+    inspectorPinned: false,
     rightPanelTab: "diff",
     sideChatThreadIdByEnv: {},
     sideChatThreadIdsByEnv: loadSideChatThreadsByEnv(),
@@ -1220,7 +1257,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     renameThread: async (envId, threadId, name) => {
-      await codexService.renameThread(envId, threadId, name);
+      titleRequests.delete(JSON.stringify([envId,threadId]));
+      if (get().envProfiles.find(p => p.id === envId)?.agentKind === "codex") {
+        await codexService.renameThread(envId, threadId, name);
+      }
+      await labelThread(envId, threadId, name);
       set((s) => {
         const cur = s.envStates[envId];
         if (!cur) return s;
@@ -1423,6 +1464,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
 
       let threadId = targetThreadId ?? envState.activeThreadId;
+      const newChat = !threadId;
       if (!threadId) {
         threadId = await get().createNewThread(envId);
         if (!threadId) return;
@@ -1628,6 +1670,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           sandboxPolicy: buildSandboxPolicy(settings.sandboxMode, cwd),
         });
 
+        if (newChat) void summarizeFirstMessage(envId, threadId, text);
         // 清空该会话草稿
         void get().saveThreadDraft(envId, threadId, "");
       } catch (e) {

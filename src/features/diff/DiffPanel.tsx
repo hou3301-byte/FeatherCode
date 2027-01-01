@@ -1,3 +1,4 @@
+import { InspectorSplit } from "./InspectorSplit";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Columns2,
@@ -35,6 +36,7 @@ interface DiffPanelProps {
   onClearScopedTurn?: () => void;
   onRefreshGit: () => void;
   onOpenOriginalFile: (relPath: string) => void;
+  onFileContextMenu?: (e: React.MouseEvent, relPath: string) => void;
 }
 
 const ORIGIN_META: Record<DiffChangeOrigin, { label: string; desc: string; badge: string }> = {
@@ -74,6 +76,7 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
   onClearScopedTurn,
   onRefreshGit,
   onOpenOriginalFile,
+  onFileContextMenu,
 }) => {
   const [viewMode, setViewMode] = useState<"unified" | "split">("unified");
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
@@ -220,9 +223,8 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
           <div>当前会话与 Git 工作区暂无文件变更</div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {/* 变更文件归属分组列表 */}
-          <div className="max-h-52 shrink-0 overflow-y-auto border-b border-border px-2 py-2">
+        <InspectorSplit title="变更文件" list={
+          <div className="px-1.5 py-1">
             {(
               [
                 ["agentTurn", grouped.agentTurnFiles],
@@ -254,8 +256,9 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
                           key={`${origin}-${f.path}`}
                           type="button"
                           onClick={() => setSelectedPath(f.path)}
+                          onContextMenu={(e) => onFileContextMenu?.(e, f.path)}
                           title={f.path}
-                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors ${
+                          className={`fc-diff-path flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors ${
                             active
                               ? "bg-surface-elevated font-medium text-foreground"
                               : "text-muted hover:bg-surface-hover hover:text-foreground"
@@ -281,6 +284,7 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
             })}
           </div>
 
+        }>
           {/* 选中文件的 Diff 内容 */}
           {activeFile && (
             <div className="flex min-h-0 flex-1 flex-col">
@@ -399,11 +403,11 @@ export const DiffPanel: React.FC<DiffPanelProps> = ({
 
               <div className="flex items-center gap-1.5 border-t border-border bg-surface px-3 py-1.5 text-[11px] text-subtle">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-success" />
-                <span>只读安全审查视图：严禁自动执行 git reset --hard 等破坏性回滚操作</span>
+                <span title="这里只展示变更，不会执行回滚">只读审查</span>
               </div>
             </div>
           )}
-        </div>
+        </InspectorSplit>
       )}
     </div>
   );

@@ -1,10 +1,9 @@
 import { effortLabel } from "./effortLabel";
 import React, { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { Brain, Check, ChevronDown, Search, Shield, Zap } from "lucide-react";
-import { zhCN } from "@/i18n/zhCN";
+import { Brain, Check, ChevronDown, Search, Zap } from "lucide-react";
 import type { ThreadRuntimeSettings } from "@/stores/useAppStore";
-import type { ApprovalPolicyOption, CodexModel, SandboxModeOption } from "@/types/codex";
+import type { CodexModel } from "@/types/codex";
 
 interface ModelConfigBarProps {
   models: CodexModel[];
@@ -20,7 +19,6 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
   const [modelOpen, setModelOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [permOpen, setPermOpen] = useState(false);
 
   const selectedModel = useMemo(() => {
     return (
@@ -49,20 +47,17 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
   );
   const isFastEnabled = Boolean(fastTier && settings.serviceTier === fastTier.id);
 
-  const hasCustomPermissions =
-    settings.approvalPolicy !== "default" || settings.sandboxMode !== "default";
-
   return (
-    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+    <div className="flex min-w-0 flex-wrap items-center gap-0.5 text-xs">
       {/* 动态模型选择 */}
-      <Popover.Root open={modelOpen} onOpenChange={setModelOpen}>
+      <Popover.Root open={modelOpen} onOpenChange={(open) => { setModelOpen(open); if (!open) setQuery(""); }}>
         <Popover.Trigger asChild>
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-foreground transition-colors hover:bg-surface-hover"
-            title="选择当前会话模型（从官方 Codex 动态读取）"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] data-[state=open]:bg-surface-elevated font-medium text-foreground transition-colors hover:bg-surface-hover"
+            title="选择模型"
           >
-            <span className="max-w-[160px] truncate">
+            <span className="max-w-[145px] truncate">
               {selectedModel ? selectedModel.displayName : "未加载模型"}
             </span>
             <ChevronDown className="h-3 w-3 text-subtle" />
@@ -70,7 +65,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Content
-            align="start"
+            side="top" align="start" collisionPadding={10}
             sideOffset={8}
             className="fc-popover-card z-50 w-72 rounded-2xl border border-border bg-surface p-2 outline-none"
           >
@@ -154,8 +149,8 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
               <button
                 type="button"
                 aria-label="思考强度"
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-                title="切换思考强度（仅显示当前模型真实支持档位）"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] data-[state=open]:bg-surface-elevated text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                title="思考强度"
               >
                 <Brain className="h-3 w-3 text-subtle" />
                 <span className="text-foreground">
@@ -166,7 +161,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
             </Popover.Trigger>
             <Popover.Portal>
               <Popover.Content
-                align="start"
+                side="top" align="start" collisionPadding={10}
                 sideOffset={8}
                 className="fc-popover-card z-50 w-64 rounded-2xl border border-border bg-surface p-1.5 outline-none"
               >
@@ -216,7 +211,7 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
           type="button"
           onClick={() => onChange({ serviceTier: isFastEnabled ? null : fastTier.id })}
           title={fastTier.description || "切换快速模式"}
-          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] transition-colors ${
+          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] data-[state=open]:bg-surface-elevated transition-colors ${
             isFastEnabled
               ? "bg-accent-subtle font-medium text-accent"
               : "text-muted hover:bg-surface-hover hover:text-foreground"
@@ -226,75 +221,6 @@ export const ModelConfigBar: React.FC<ModelConfigBarProps> = ({
           <span>{fastTier.name}</span>
         </button>
       )}
-
-      {/* 权限与沙箱模式（默认遵循 Codex 原生权限配置，绝不擅自变更） */}
-      <Popover.Root open={permOpen} onOpenChange={setPermOpen}>
-        <Popover.Trigger asChild>
-          <button
-            type="button"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] transition-colors ${
-              hasCustomPermissions
-                ? "bg-warning/15 font-medium text-warning"
-                : "text-muted hover:bg-surface-hover hover:text-foreground"
-            }`}
-            title="审批策略与沙箱权限（默认遵循 Codex 原生配置）"
-          >
-            <Shield className="h-3 w-3" />
-            <span>
-              {hasCustomPermissions
-                ? `${settings.approvalPolicy !== "default" ? settings.approvalPolicy : "默认审批"} / ${settings.sandboxMode !== "default" ? settings.sandboxMode : "默认沙箱"}`
-                : "原生权限"}
-            </span>
-          </button>
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Content
-            align="start"
-            sideOffset={8}
-            className="fc-popover-card z-50 w-72 space-y-3 rounded-2xl border border-border bg-surface p-3.5 text-xs outline-none"
-          >
-            <div className="space-y-1">
-              <div className="font-semibold text-foreground">审批策略 (Approval Policy)</div>
-              <select
-                value={settings.approvalPolicy}
-                onChange={(e) =>
-                  onChange({ approvalPolicy: e.target.value as ApprovalPolicyOption })
-                }
-                className="w-full rounded border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-accent"
-              >
-                {(Object.keys(zhCN.approvalPolicy) as ApprovalPolicyOption[]).map((key) => (
-                  <option key={key} value={key}>
-                    {zhCN.approvalPolicy[key]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <div className="font-semibold text-foreground">沙箱模式 (Sandbox)</div>
-              <select
-                value={settings.sandboxMode}
-                onChange={(e) =>
-                  onChange({ sandboxMode: e.target.value as SandboxModeOption })
-                }
-                className="w-full rounded border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-accent"
-              >
-                {(Object.keys(zhCN.sandboxMode) as SandboxModeOption[]).map((key) => (
-                  <option key={key} value={key}>
-                    {zhCN.sandboxMode[key]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <p className="text-[11px] leading-relaxed text-subtle">
-              默认遵循远端或本机{" "}
-              <code className="rounded bg-surface-elevated px-1 py-0.5 font-mono text-[10.5px]">
-                ~/.codex/config.toml
-              </code>{" "}
-              / AGY 原生权限，绝不默认开启 Full Access；当前会话的权限与模型设置会自动持久化保存。
-            </p>
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
     </div>
   );
 };

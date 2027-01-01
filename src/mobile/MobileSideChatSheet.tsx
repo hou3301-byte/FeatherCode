@@ -10,9 +10,10 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { MarkdownRenderer, ReplyImageScope } from "@/components/MarkdownRenderer";
 import { TurnExecutionPanel } from "@/features/tools/TurnExecutionPanel";
 import { buildTurnRenderBlocks } from "@/features/tools/toolAggregator";
+import { formatMessageTime, resolveTurnTimestamps } from "@/i18n/zhCN";
 import type { AgentKind, TurnRecord } from "@/types/codex";
 
 export interface MobileQuoteItem {
@@ -145,13 +146,13 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
     <div className="fixed inset-0 z-50 flex flex-col justify-end">
       {/* 遮罩 */}
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+        className="fc-scrim-in fixed inset-0 bg-black/45 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
 
       {/* 底部滑出抽屉 */}
-      <section className="relative z-10 flex h-[84dvh] max-h-[84dvh] w-full flex-col overflow-hidden rounded-t-3xl border-t border-border bg-background shadow-2xl">
+      <section className="fc-sheet-up relative z-10 flex h-[84dvh] max-h-[84dvh] w-full flex-col overflow-hidden rounded-t-3xl border-t border-border bg-background shadow-2xl">
         {/* 顶部拖拽指示条 */}
         <div className="flex shrink-0 justify-center pt-2 pb-1">
           <span className="h-1 w-9 rounded-full bg-border-strong/80" />
@@ -241,6 +242,7 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
           className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-3.5"
           style={{ WebkitOverflowScrolling: "touch" }}
         >
+          <ReplyImageScope key={sideThreadId} turns={turns}>
           {turns.length === 0 && !streamingDelta ? (
             <div className="flex h-full flex-col items-center justify-center px-5 text-center">
               <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-surface-elevated text-accent">
@@ -258,8 +260,10 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
               const { blocks, hasFinalAnswer } = buildTurnRenderBlocks(turn, agentKind);
               const turnRunning = turn.status === "inProgress";
               const isLast = tIdx === turns.length - 1;
+              const streamingAnswer = turnRunning && blocks.at(-1)?.kind === "answer";
               const collapsibleSummary =
-                turn.status === "completed" && !turn.error && hasFinalAnswer;
+                !turn.error && hasFinalAnswer && (turn.status === "completed" || streamingAnswer);
+              const { startedAtMs, completedAtMs } = resolveTurnTimestamps(turn);
               return (
                 <div
                   key={`${sideThreadId}:${turn.id}`}
@@ -273,11 +277,23 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
                         .join("\n")
                         .trim();
                       if (!txt) return null;
+                      const userTime = formatMessageTime(
+                        block.item.startedAtMs ?? block.item.completedAtMs ?? startedAtMs
+                      );
                       return (
-                        <div key={block.key} className="flex justify-end">
+                        <div key={block.key} className="flex flex-col items-end">
                           <div className="max-w-[90%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-border/70 bg-user-bubble px-3.5 py-2 text-[14px] leading-relaxed text-foreground">
                             {txt}
                           </div>
+                          {userTime && (
+                            <time
+                              dateTime={userTime.iso}
+                              title={userTime.full}
+                              className="mt-1 px-1 font-mono text-[10.5px] tabular-nums text-subtle/80"
+                            >
+                              {userTime.short}
+                            </time>
+                          )}
                         </div>
                       );
                     }
@@ -287,7 +303,7 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
                           key={block.key}
                           plan={block.plan}
                           processSegments={block.segments}
-                          isRunning={turnRunning && block.isPrimary}
+                          isRunning={turnRunning && !streamingAnswer && block.isPrimary}
                           collapsibleSummary={collapsibleSummary}
                           variant="mobile"
                           agentKind={agentKind}
@@ -297,6 +313,10 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
                       );
                     }
                     if (block.kind === "answer" && block.item.text) {
+                      const answerTime =
+                        !(turnRunning && isLast)
+                          ? formatMessageTime(block.item.completedAtMs ?? completedAtMs)
+                          : null;
                       return (
                         <div
                           key={block.key}
@@ -307,6 +327,15 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
                             isStreaming={turnRunning && isLast}
                             onFileClick={onOpenFile}
                           />
+                          {answerTime && (
+                            <time
+                              dateTime={answerTime.iso}
+                              title={answerTime.full}
+                              className="mt-1 inline-block font-mono text-[10.5px] tabular-nums text-subtle/80"
+                            >
+                              {answerTime.short}
+                            </time>
+                          )}
                         </div>
                       );
                     }
@@ -316,6 +345,7 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
               );
             })
           )}
+          </ReplyImageScope>
 
           {streamingDelta && (
             <div className="min-w-0 max-w-full overflow-x-hidden text-[14.5px] leading-[1.7] text-foreground">

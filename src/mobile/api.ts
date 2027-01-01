@@ -639,7 +639,17 @@ export class CompanionApiClient {
   async sendTurn(
     envId: string,
     threadId: string,
-    payload: { text: string; cwd?: string | null; activeTurnId?: string | null; model?: string; effort?: string }
+    payload: {
+      text: string;
+      cwd?: string | null;
+      activeTurnId?: string | null;
+      model?: string;
+      effort?: string;
+      approvalPolicy?: string;
+      sandboxMode?: string;
+      images?: string[];
+      isNewChat?: boolean;
+    }
   ): Promise<void> {
     await this.request(
       `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/turn`,
@@ -648,6 +658,17 @@ export class CompanionApiClient {
         bodyObj: payload,
       }
     );
+  }
+
+  async getWorkflows(): Promise<{ boards: unknown[]; list: unknown[] }> {
+    return this.request<{ boards: unknown[]; list: unknown[] }>("/api/workflows");
+  }
+
+  async saveWorkflows(payload: { boards?: unknown[]; list?: unknown[] }): Promise<void> {
+    await this.request("/api/workflows", {
+      method: "POST",
+      bodyObj: payload,
+    });
   }
 
   async interruptTurn(envId: string, threadId: string, turnId: string): Promise<void> {

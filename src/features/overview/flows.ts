@@ -10,6 +10,7 @@ export type Step = {
   cwd: string;
   model: string;
   prompt: string;
+  literal?: boolean;
   thread?: string;
   write?: boolean;
   parallel?: boolean;
@@ -17,7 +18,14 @@ export type Step = {
   file?: string;
   reuse?: number;
 };
-export type Spec = { title: string; input: string; steps: Step[] };
+export type Board = { id: string; name: string; env: string; cwd: string };
+export type Spec = {
+  boardId?: string;
+  attachments?: string[];
+  title: string;
+  input: string;
+  steps: Step[];
+};
 export type Result = {
   state: "sending" | "running" | "waiting" | "error" | "done";
   thread?: string;
@@ -61,6 +69,7 @@ export function ready(flow: Flow) {
   return flow.steps.flatMap((_, i) => (groupStart(flow.steps, i) === group && !flow.results[i] ? [i] : []));
 }
 export function instruction(f: Flow, i: number) {
+  if (f.steps[i].literal) return f.steps[i].prompt;
   return f.steps[i].prompt.replace(/\{\{(输入|\d+)\}\}/g, (_, key: string) => {
     if (key === "输入") return f.input;
     const text = f.results[Number(key) - 1]?.output;
@@ -70,6 +79,16 @@ export function instruction(f: Flow, i: number) {
 }
 export function validate(spec: Spec, profiles: EnvProfile[]) {
   if (!spec.title.trim() || !spec.steps.length) return "请填写任务名称并添加步骤";
+  if (
+    spec.attachments?.length &&
+    (profiles.find((p) => p.id === spec.steps[0].env)?.kind !== "local" ||
+      spec.attachments.some(
+        (path) =>
+          !path.startsWith("/") ||
+          /(^|\/)(\.ssh|\.codex|auth\.json|id_rsa|id_ed25519|cookies)(\/|$)/i.test(path),
+      ))
+  )
+    return "请移除敏感路径或跨环境附件";
   for (const [i, s] of spec.steps.entries()) {
     const prefix = "第 " + (i + 1) + " 步";
     if (!s.name.trim() || !s.prompt.trim()) return prefix + "需要名称和指令";
@@ -84,7 +103,7 @@ export function validate(spec: Spec, profiles: EnvProfile[]) {
       return prefix + "需要项目内的普通文本文件";
     if (s.thread && (i !== 0 || s.parallel || spec.steps[i + 1]?.parallel || manual(s.env)))
       return prefix + "只能以串行首步接续已有会话";
-    const refs = Array.from(s.prompt.matchAll(/\{\{(\d+)\}\}/g), (m) => Number(m[1]) - 1);
+    const refs = s.literal ? [] : Array.from(s.prompt.matchAll(/\{\{(\d+)\}\}/g), (m) => Number(m[1]) - 1);
     if (s.reuse !== undefined) refs.push(s.reuse);
     if (refs.some((ref) => ref < 0 || ref >= groupStart(spec.steps, i)))
       return prefix + "只能引用前一组已完成的步骤";
@@ -110,6 +129,35 @@ export function validate(spec: Spec, profiles: EnvProfile[]) {
   }
   return "";
 }
+export function projectPath(env: string) {
+  const s = useAppStore.getState();
+  const runtime = s.envStates[env];
+  return (
+    s.selectedProjectPathByEnv[env] ||
+    runtime?.threads.find((t) => t.id === runtime.activeThreadId)?.cwd ||
+    s.projectsByEnv[env]?.[0]?.path ||
+    s.envProfiles.find((p) => p.id === env)?.defaultCwd ||
+    ""
+  );
+}
+
+export function launchIssue(f: Spec) {
+  const { envProfiles, envStates } = useAppStore.getState();
+  const issue = validate(f, envProfiles);
+  if (issue) return issue;
+  if (!f.input.trim() && f.steps.some((s) => !s.literal && s.prompt.includes("{{输入}}")))
+    return "请填写任务目标";
+  for (const step of f.steps) {
+    if (manual(step.env)) continue;
+    const runtime = envStates[step.env];
+    const name = envProfiles.find((p) => p.id === step.env)?.name ?? step.env;
+    if (runtime?.connectionState !== "connected") return "请先连接 " + name;
+    if (step.model && !runtime.models.some((m) => m.id === step.model || m.model === step.model))
+      return name + " 的模型不可用，请重新选择";
+  }
+  return "";
+}
+
 export function extract(turn: TurnRecord) {
   if (turn.status !== "completed" || turn.error)
     throw Error(turn.error?.message || "此轮未成功完成，已暂停交接");
@@ -122,7 +170,14 @@ export function extract(turn: TurnRecord) {
 }
 // Only the main window schedules steps. Persist the claim before any model call.
 const key = "workflow.library.v1";
-export const useFlows = create<{ list: Flow[]; error: string; loaded: boolean }>(() => ({
+const boardsKey = "workflow.boards.v1";
+export async function saveBoard(board: Board) {
+  const boards = [board, ...useFlows.getState().boards.filter((b) => b.id !== board.id)];
+  if (isTauriRuntime()) await api.setPreference(boardsKey, JSON.stringify(boards));
+  useFlows.setState({ boards });
+}
+export const useFlows = create<{ boards: Board[]; list: Flow[]; error: string; loaded: boolean }>(() => ({
+  boards: [],
   list: [],
   error: "",
   loaded: false,
@@ -214,7 +269,14 @@ async function dispatch(f: Flow, i: number) {
     const sent = await api.startTurn({
       ...common,
       threadId: thread,
-      input: [{ type: "text", text: prompt }],
+      input: [
+        { type: "text", text: prompt },
+        ...(i === 0 ? (f.attachments ?? []) : []).map((path) =>
+          /\.(png|jpe?g|webp|gif)$/i.test(path)
+            ? { type: "localImage", path }
+            : { type: "mention", name: path.split("/").pop(), path },
+        ),
+      ],
       sandboxPolicy: writable
         ? { type: "workspaceWrite", writableRoots: [s.cwd], networkAccess: false }
         : { type: "readOnly", networkAccess: false },
@@ -279,11 +341,16 @@ export async function recover(f: Flow, i: number) {
 export function stopWaiting(f: Flow, i: number) {
   const r = f.results[i];
   if (r?.state !== "running" || get(f.id)?.results[i] !== r || inFlight.has(running(f.id, i))) return;
-  return result(f.id, i, {
-    ...r,
-    state: "error",
-    error: "已放弃等待。原会话可能仍在运行，请检查后再重试。",
-  }, true);
+  return result(
+    f.id,
+    i,
+    {
+      ...r,
+      state: "error",
+      error: "已放弃等待。原会话可能仍在运行，请检查后再重试。",
+    },
+    true,
+  );
 }
 export function retry(f: Flow, i: number) {
   if (get(f.id)?.results[i]?.state !== "error") return;
@@ -310,7 +377,8 @@ export async function initFlows() {
     if (isTauriRuntime() && getCurrentWindow().label !== "main") throw Error("请在主窗口管理工作流");
     const raw = isTauriRuntime() ? await api.getPreference(key) : null;
     const list: Flow[] = raw ? JSON.parse(raw).map(restore) : [];
-    useFlows.setState({ list, loaded: true });
+    const saved = isTauriRuntime() ? await api.getPreference(boardsKey) : null;
+    useFlows.setState({ boards: saved ? JSON.parse(saved) : [], list, loaded: true });
     useAppStore.subscribe((state, last) => {
       if (state.envStates === last.envStates) return;
       for (const f of useFlows.getState().list) if (f.state === "active" || f.state === "paused") pump(f.id);

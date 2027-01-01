@@ -1,5 +1,5 @@
 import { useThreadDraft } from "@/hooks/useThreadDraft";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
@@ -7,6 +7,8 @@ import {
   CornerDownLeft,
   Image as ImageIcon,
   ListPlus,
+  Maximize2,
+  Minimize2,
   Paperclip,
   Square,
   X,
@@ -23,6 +25,7 @@ import {
   isImageFile,
   isImagePath,
 } from "./imageAttachment";
+import { PermissionPicker } from "@/features/models/PermissionPicker";
 import { ModelConfigBar } from "@/features/models/ModelConfigBar";
 import type { QueuedMessage, ThreadRuntimeSettings } from "@/stores/useAppStore";
 import type {
@@ -56,6 +59,7 @@ interface ChatComposerProps {
   onChooseProject?: (path: string) => void;
   contentWidth?: ContentWidthMode;
   models: CodexModel[];
+  config?: Record<string, unknown> | null;
   settings: ThreadRuntimeSettings;
   tokenUsage: ThreadTokenUsage | null;
   queuedMessages: QueuedMessage[];
@@ -88,6 +92,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onChooseProject,
   contentWidth = "comfortable",
   models,
+  config,
   settings,
   tokenUsage,
   queuedMessages,
@@ -102,6 +107,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onSlashAction,
   onNotify,
 }) => {
+  const [expanded, setExpanded] = useState(false);
   const [text, setText] = useState(draft);
   const [attachments, setAttachments] = useThreadDraft<ComposerAttachment[]>(draftKey, []);
   const [history, setHistory] = useThreadDraft<string[]>(draftKey, []);
@@ -117,6 +123,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [selectedSuggestion, setSelectedSuggestion] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const wasExpanded = useRef(false);
+  const suggestionRef = useRef<HTMLDivElement>(null);
   const domDragDepthRef = useRef(0);
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
@@ -128,6 +136,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, [draft, draftKey]);
 
   useEffect(() => {
+    setExpanded(false);
     setHistoryIdx(-1);
     setMentionQuery(null);
     setMentionResults([]);
@@ -142,13 +151,35 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
   }, [latestQuoteId]);
 
-  // 自动调整输入框高度
-  useEffect(() => {
+  // 在绘制前测量，避免切换长文模式时闪回到单行。
+  useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-  }, [text]);
+    const changed = wasExpanded.current !== expanded;
+    const from = changed ? el.clientHeight : 0;
+    wasExpanded.current = expanded;
+    if (expanded) {
+      el.style.height = "min(42vh, 460px)";
+    } else {
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    }
+    if (changed && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      el.animate?.([{ height: `${from}px` }, { height: el.style.height }], {
+        duration: 180, easing: "cubic-bezier(.2,.75,.25,1)",
+      });
+    }
+  }, [text, expanded]);
+
+  useLayoutEffect(() => {
+    const list = suggestionRef.current;
+    const option = list?.children[selectedSuggestion];
+    if (!list || !(option instanceof HTMLElement)) return;
+    if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+    if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
+    }
+  }, [selectedSuggestion, mentionResults, slashOpen]);
 
   // 实时 @ 模糊文件搜索（走官方 fuzzyFileSearch）
   useEffect(() => {
@@ -156,9 +187,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       setMentionResults([]);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         const res = await codexService.workspaceFuzzySearch(envId, cwd, mentionQuery);
+        if (cancelled) return;
         const files = (res.files ?? []).slice(0, 10).map((f) => ({
           path: f.path,
           fileName: f.file_name || f.path.split("/").pop() || f.path,
@@ -166,13 +199,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         setMentionResults(files);
         setSelectedSuggestion(0);
       } catch {
-        setMentionResults([]);
+        if (!cancelled) setMentionResults([]);
       }
     }, 120);
-    return () => clearTimeout(timer);
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [mentionQuery, envId, cwd]);
 
   const handleChange = (val: string) => {
+    setHistoryIdx(-1);
     setText(val);
     onDraftChange(val);
 
@@ -218,6 +252,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     // 匹配精确斜杠命令，不作为普通 Prompt 发送给模型
     const matchedSlash = zhCN.slashCommands.find((c) => c.command === trimmed.toLowerCase());
     if (matchedSlash && attachments.length === 0 && quotedSnippets.length === 0) {
+      setExpanded(false);
       setText("");
       onDraftChange("");
       setSlashOpen(false);
@@ -247,6 +282,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       : trimmed;
     const toSendAttachments = [...attachments];
     setHistory((prev) => (trimmed ? [trimmed, ...prev.slice(0, 49)] : prev));
+    setExpanded(false);
     setHistoryIdx(-1);
     setText("");
     setAttachments([]);
@@ -264,6 +300,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
 
+    if (e.key === "Enter" && (e.shiftKey || (expanded && !e.metaKey && !e.ctrlKey))) {
+      return; // 长文模式保留原生换行，包括光标在建议词末尾时。
+    }
+    const selectSuggestion = (e.key === "Enter" && !expanded) || e.key === "Tab";
     if (slashOpen && filteredSlash.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -275,10 +315,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         setSelectedSuggestion((i) => (i - 1 + filteredSlash.length) % filteredSlash.length);
         return;
       }
-      if (e.key === "Enter" || e.key === "Tab") {
+      if (selectSuggestion) {
         e.preventDefault();
         const chosen = filteredSlash[selectedSuggestion];
         if (chosen) {
+          setExpanded(false);
           setText("");
           onDraftChange("");
           setSlashOpen(false);
@@ -303,7 +344,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         setSelectedSuggestion((i) => (i - 1 + mentionResults.length) % mentionResults.length);
         return;
       }
-      if (e.key === "Enter" || e.key === "Tab") {
+      if (selectSuggestion) {
         e.preventDefault();
         const chosen = mentionResults[selectedSuggestion];
         if (chosen) applyMention(chosen.path, chosen.fileName);
@@ -313,6 +354,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         setMentionQuery(null);
         return;
       }
+    }
+
+    if (e.key === "Escape" && expanded) {
+      e.preventDefault();
+      setExpanded(false);
+      return;
     }
 
     // Enter 发送，Shift+Enter 换行
@@ -325,16 +372,20 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
 
     // 输入框为空且按上方向键翻阅历史
-    if (e.key === "ArrowUp" && text === "" && history.length > 0) {
+    if (expanded) return;
+    if (e.key === "ArrowUp" && (text === "" || historyIdx >= 0) && history.length > 0) {
       e.preventDefault();
       const nextIdx = Math.min(history.length - 1, historyIdx + 1);
       setHistoryIdx(nextIdx);
       setText(history[nextIdx]);
+      onDraftChange(history[nextIdx]);
     } else if (e.key === "ArrowDown" && historyIdx >= 0) {
       e.preventDefault();
       const nextIdx = historyIdx - 1;
       setHistoryIdx(nextIdx);
-      setText(nextIdx < 0 ? "" : history[nextIdx]);
+      const value = nextIdx < 0 ? "" : history[nextIdx];
+      setText(value);
+      onDraftChange(value);
     }
   };
 
@@ -526,7 +577,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100))
       : null;
 
-  const configBar = profile?.agentKind==="acp"?<span className="text-xs text-muted">ACP · 沿用 Agent 模型与权限</span>:<ModelConfigBar models={models} settings={settings} onChange={onSettingsChange} />;
+  const hasContent = Boolean(text.trim() || attachments.length || quotedSnippets.length);
+  const queueOnly = isRunning && profile?.agentKind !== "codex";
+  const shortcut = expanded ? "⌘ / Ctrl + Enter" : "Enter";
+  const sendLabel = isRunning ? (queueOnly ? "排队" : "追加") : "发送";
   const widthClass =
     contentWidth === "full"
       ? "max-w-none"
@@ -536,9 +590,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   return (
     <div
-      className={`mx-auto w-[calc(100%-3.5rem)] ${centered
-        ? "my-auto max-w-3xl shrink-0 pt-4 pb-12"
-        : `${widthClass} pb-6 pt-1`}`}
+      className={`fc-composer mx-auto w-[calc(100%-3.5rem)] ${centered
+        ? "my-auto max-w-3xl pt-4 pb-12"
+        : `${widthClass} pb-2 pt-1`}`}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -547,9 +601,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       {centered && <NewChatGreeting />}
       {/* 排队消息列表 */}
       {queuedMessages.length > 0 && (
-        <div className="mb-2.5 space-y-1.5 rounded-2xl border border-border/80 bg-surface-elevated/70 p-3">
+        <div className="mb-2 max-h-[16vh] space-y-1.5 overflow-y-auto rounded-xl bg-surface-elevated/70 p-2.5">
           <div className="text-[11px] font-medium text-muted">
-            排队等待发送（{queuedMessages.length} 条，当前任务完成后自动发送）
+            待发送 · {queuedMessages.length} 条
           </div>
           {queuedMessages.map((q) => (
             <div
@@ -573,14 +627,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         </div>
       )}
 
+      <div className="relative" data-suggestions-inside={expanded}>
       {/* 快捷斜杠命令浮层 */}
       {slashOpen && filteredSlash.length > 0 && (
-        <div className="fc-popover-card mb-2 overflow-hidden rounded-2xl border border-border bg-surface p-1.5">
+        <div ref={suggestionRef} className="fc-popover-card fc-suggestions rounded-2xl border border-border bg-surface p-1.5">
           {filteredSlash.map((cmd, idx) => (
             <button
               key={cmd.command}
               type="button"
               onClick={() => {
+                setExpanded(false);
                 setText("");
                 onDraftChange("");
                 setSlashOpen(false);
@@ -602,7 +658,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       {/* @ 文件搜索浮层 */}
       {mentionQuery !== null && mentionResults.length > 0 && (
-        <div className="fc-popover-card mb-2 max-h-48 overflow-y-auto rounded-2xl border border-border bg-surface p-1.5">
+        <div ref={suggestionRef} className="fc-popover-card fc-suggestions rounded-2xl border border-border bg-surface p-1.5">
           {mentionResults.map((f, idx) => (
             <button
               key={f.path}
@@ -622,10 +678,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       {/* 悬浮软影大圆角输入卡片 */}
       <div
-        className={`fc-composer-card relative rounded-[18px] border bg-surface transition-colors ${
+        className={`fc-composer-card relative rounded-[17px] border bg-surface ${
           isDragOver && !disabled
             ? "border-dashed border-accent bg-accent-subtle/20 ring-2 ring-accent/25"
-            : "border-border-strong/75 focus-within:border-subtle/60"
+            : "border-border-strong/70"
         }`}
       >
         {isDragOver && !disabled && (
@@ -638,7 +694,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         )}
         {/* 多条划词引用片段卡片（「添加到对话」） */}
         {quotedSnippets.length > 0 && (
-          <div className="mx-3 mt-2.5 space-y-1.5">
+          <div className="fc-reveal mx-3 mt-2.5 space-y-1.5">
             {quotedSnippets.length > 1 && (
               <div className="flex items-center justify-between px-1 text-[10.5px] text-subtle">
                 <span>已引用 {quotedSnippets.length} 处片段（可继续划选添加）</span>
@@ -651,7 +707,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 </button>
               </div>
             )}
-            <div className="max-h-36 space-y-1.5 overflow-y-auto">
+            <div className="max-h-[12vh] space-y-1.5 overflow-y-auto">
               {quotedSnippets.map((q, idx) => (
                 <div
                   key={q.id}
@@ -682,7 +738,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
         {/* 附件与引用标签（图片支持缩略图与点击大图预览） */}
         {attachments.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-1">
+          <div className="flex max-h-[12vh] flex-wrap items-center gap-2 overflow-y-auto px-4 pt-3 pb-1">
             {attachments.map((att, idx) =>
               att.dataUrl ? (
                 <div
@@ -744,40 +800,38 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           </div>
         )}
 
-        <textarea
-          ref={textareaRef}
-          rows={2}
-          value={text}
-          disabled={disabled}
-          onChange={(e) => handleChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          onCompositionStart={() => setIsComposing(true)}
-          onCompositionEnd={() => setIsComposing(false)}
-          title="Enter 发送，Shift + Enter 换行"
-          placeholder={(() => {
-            const isAgy = profile?.agentKind !== "codex";
-            const engine = profile?.agentKind==="acp"?"ACP":isAgy ? "AGY" : "Codex";
-            const host =
-              profile?.kind === "local"
-                ? "Mac"
-                : profile?.sshHost || profile?.name || "";
-            const targetLabel = host ? `${engine} (${host})` : engine;
-            if (disabled) return `请先连接 ${targetLabel} 环境...`;
-            if (isRunning) {
-              return isAgy
-                ? `${targetLabel} 执行中，按 Enter 加入发送队列…`
-                : `${targetLabel} 执行中，按 Enter 追加指令…`;
-            }
-            if (centered) return "有什么可以帮你？";
-            return `向 ${targetLabel} 下达任务，@ 引用文件，/ 查看命令`;
-          })()}
-          className="block max-h-[220px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[var(--fc-font-size)] text-foreground placeholder:text-subtle outline-none disabled:opacity-50"
-        />
-
-        {/* 底部柔和工具与模型配置栏（无硬分隔线） */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-          <div className="flex flex-wrap items-center gap-1">
+        <div className="relative">
+          <button type="button" aria-expanded={expanded}
+            aria-label={expanded ? "收起输入框" : "展开输入框"}
+            title={expanded ? "收起输入框 (Esc)" : "展开输入框，编辑长消息"}
+            onClick={() => {
+              setExpanded((prev) => !prev);
+              textareaRef.current?.focus({ preventScroll: true });
+            }}
+            className="absolute top-2 right-2 rounded-lg p-1.5 text-subtle hover:bg-surface-hover hover:text-foreground">
+            {expanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+          </button>
+          <textarea
+            aria-label="消息"
+            ref={textareaRef}
+            rows={2}
+            value={text}
+            disabled={disabled}
+            onChange={(e) => handleChange(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            onCompositionStart={() => setIsComposing(true)}
+            onCompositionEnd={() => setIsComposing(false)}
+            title={expanded ? "Enter 换行，⌘ / Ctrl + Enter 发送，Esc 收起" : "Enter 发送，Shift + Enter 换行"}
+            placeholder={disabled ? "连接环境后即可发送消息" : isRunning
+              ? queueOnly ? "输入下一条消息，完成后自动发送" : "追加指令，或排队等待本轮完成"
+              : centered ? "有什么可以帮你？" : "下达任务，@ 引用文件，/ 查看命令"}
+            className="block w-full resize-none bg-transparent pt-3 pr-10 pb-1 pl-4 text-[length:var(--fc-font-size)] leading-relaxed text-foreground placeholder:text-subtle outline-none disabled:opacity-50"
+          />
+        </div>
+        {expanded && <div className="px-4 py-1 text-[11.5px] text-subtle">Enter 换行 · ⌘ / Ctrl + Enter {sendLabel} · Esc 收起</div>}
+        <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 pb-2.5 pt-1">
+          <div className="flex flex-wrap items-center gap-0.5">
             <button
               type="button"
               onClick={handlePickFile}
@@ -785,7 +839,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
               title="添加文件或图片（也支持直接粘贴或拖拽图片）"
             >
-              <Paperclip className="h-3.5 w-3.5" />
+              <Paperclip className="size-4" />
             </button>
             <button
               type="button"
@@ -797,85 +851,56 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-40"
               title="引用工作区文件 (@)"
             >
-              <AtSign className="h-3.5 w-3.5" />
+              <AtSign className="size-4" />
             </button>
-            {!centered && configBar}
+            {profile?.agentKind !== "acp" && (
+              <>
+                <span className="mx-1 h-3.5 w-px bg-border" />
+                <PermissionPicker key={JSON.stringify([draftKey, cwd])} agy={profile?.agentKind === "agy"}
+                  config={config} settings={settings} running={isRunning} onChange={onSettingsChange} />
+              </>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {ctxPct !== null && (
-              <span
-                className="hidden rounded-full bg-surface-elevated px-2 py-0.5 font-mono text-[11px] text-subtle sm:inline"
-                title={`当前上下文 ${formatNumberCompact(ctxUsed)} / ${formatNumberCompact(ctxWindow)}`}
-              >
-                {ctxPct}%
-              </span>
-            )}
-
-            {isRunning &&
-              profile?.agentKind === "codex" &&
-              (text.trim() || attachments.length > 0) && (
-                <button
-                  type="button"
-                  onClick={() => void executeSend("queue")}
-                  className="inline-flex items-center gap-1 rounded-xl bg-surface-elevated px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-surface-hover"
-                  title="加入排队，等待当前任务结束后发送"
-                >
-                  <ListPlus className="h-3.5 w-3.5" />
-                  <span>排队</span>
-                </button>
-              )}
-
-            {isRunning && (
-              <button
-                type="button"
-                onClick={() => void onInterrupt()}
-                className="inline-flex items-center gap-1 rounded-xl bg-danger px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
-                title="停止当前执行中的任务"
-              >
-                <Square className="h-3 w-3 fill-current" />
-                <span>停止</span>
+          <div className="ml-auto flex items-center gap-1.5">
+            {isRunning && !queueOnly && hasContent && (
+              <button type="button" onClick={() => void executeSend("queue")}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-muted hover:bg-surface-hover"
+                title="当前任务结束后发送">
+                <ListPlus className="size-4" />排队
               </button>
             )}
-
-            <button
-              type="button"
-              disabled={disabled || (!text.trim() && attachments.length === 0)}
-              onClick={() => void executeSend(isRunning && profile?.agentKind !== "codex" ? "queue" : "auto")}
-              aria-label={isRunning ? (profile?.agentKind !== "codex" ? "排队" : "追加") : "发送"}
-              className={`inline-flex h-8 items-center justify-center gap-1 rounded-full bg-accent text-xs font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:bg-surface-elevated disabled:text-subtle ${isRunning ? "px-3" : "w-8"}`}
-              title={
-                isRunning
-                  ? profile?.agentKind !== "codex"
-                    ? "加入发送队列，当前任务结束后自动发送 (Enter)"
-                    : "向当前任务追加指令 (turn/steer)"
-                  : "发送消息 (Enter)"
-              }
-            >
-              {isRunning ? (
-                profile?.agentKind !== "codex" ? (
-                  <>
-                    <ListPlus className="h-3.5 w-3.5" />
-                    <span>排队</span>
-                  </>
-                ) : (
-                  <>
-                    <CornerDownLeft className="h-3.5 w-3.5" />
-                    <span>追加</span>
-                  </>
-                )
-              ) : (
-                <ArrowUp className="size-[17px]" strokeWidth={2.2} />
-              )}
-            </button>
+            {isRunning && (
+              <button type="button" onClick={() => void onInterrupt()}
+                className="fc-send bg-foreground text-background hover:bg-danger hover:text-white"
+                title="停止当前任务" aria-label="停止">
+                <Square className="size-3 fill-current" />
+              </button>
+            )}
+            {(!isRunning || hasContent) && (
+              <button type="button" disabled={disabled || !hasContent}
+                onClick={() => void executeSend(queueOnly ? "queue" : "auto")}
+                aria-label={sendLabel} title={`${sendLabel} (${shortcut})`}
+                className={`fc-send bg-accent text-accent-fg hover:bg-accent-hover disabled:bg-surface-elevated disabled:text-subtle ${isRunning ? "px-3" : ""}`}>
+                {isRunning ? (
+                  <>{queueOnly ? <ListPlus className="size-4" /> : <CornerDownLeft className="size-4" />}{sendLabel}</>
+                ) : <ArrowUp className="size-[18px]" strokeWidth={2.2} />}
+              </button>
+            )}
           </div>
         </div>
       </div>
-      {centered && (
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-2">
-          {onChooseProject ? (
-            <label className="relative inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-muted hover:bg-surface-hover focus-within:ring-1 focus-within:ring-accent">
-              {cwd ? <ProjectLabel cwd={cwd} showPath /> : <span className="text-[13px]">选择项目</span>}
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1">
+        {profile?.agentKind === "acp" ? (
+          <span className="px-2 text-xs text-muted">ACP · 沿用 Agent 模型与权限</span>
+        ) : (
+          <ModelConfigBar key={draftKey} models={models} settings={settings} onChange={onSettingsChange} />
+        )}
+        {centered && (
+          onChooseProject ? (
+            <label className="relative ml-auto inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-muted hover:bg-surface-hover focus-within:ring-1 focus-within:ring-accent">
+              {cwd ? <ProjectLabel cwd={cwd} /> : <span className="text-[13px]">选择项目</span>}
               <ChevronDown className="size-3.5 shrink-0" />
               <select aria-label="选择工作目录" title={cwd || "选择项目"} value={cwd || ""}
                 className="absolute inset-0 w-full cursor-pointer opacity-0"
@@ -885,10 +910,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   <option key={path} value={path}>{path}</option>)}
               </select>
             </label>
-          ) : cwd && <ProjectLabel cwd={cwd} />}
-          <div className="ml-auto min-w-0">{configBar}</div>
-        </div>
-      )}
+          ) : cwd && <ProjectLabel cwd={cwd} />
+        )}
+        {!centered && ctxPct !== null && (
+          <span className="ml-auto inline-flex items-center gap-1.5 px-1 text-[11.5px] text-subtle tabular-nums"
+            title={`当前上下文 ${formatNumberCompact(ctxUsed)} / ${formatNumberCompact(ctxWindow)}`}>
+            <span className="fc-context-ring" style={{ background: `conic-gradient(currentColor ${ctxPct}%, var(--fc-border) 0)` }} />
+            上下文 {ctxPct}%
+          </span>
+        )}
+      </div>
       {lightboxImage && (
         <div
           role="dialog"

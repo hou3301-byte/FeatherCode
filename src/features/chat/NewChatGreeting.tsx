@@ -2,9 +2,9 @@ import { Feather, Folder } from "lucide-react";
 
 export function NewChatGreeting() {
   return (
-    <div className="@container mb-5 flex items-center justify-center gap-2.5 sm:mb-6">
-      <Feather className="size-7 text-accent @[360px]:size-8" strokeWidth={1.7} />
-      <h2 className="font-editorial text-[24px] font-medium tracking-tight @[360px]:text-[29px]">
+    <div className="fc-reveal @container mb-5 flex items-center justify-center gap-2.5 sm:mb-6">
+      <Feather className="size-7 text-codex @[360px]:size-8" strokeWidth={1.7} />
+      <h2 className="text-[24px] font-semibold tracking-tight @[360px]:text-[29px]">
         今天想做点什么？
       </h2>
     </div>

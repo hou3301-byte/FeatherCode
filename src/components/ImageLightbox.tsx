@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ExternalLink, Maximize2, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink, Maximize2, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
 
 interface ImageLightboxProps {
   open: boolean;
   src: string;
   alt: string;
   subtitle?: string;
+  navigation?: { index: number; count: number; move: (by: number) => void };
+  placeholder?: string;
   onClose: () => void;
   onOpenExternal?: () => void;
 }
@@ -24,9 +26,12 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   src,
   alt,
   subtitle,
+  navigation,
+  placeholder,
   onClose,
   onOpenExternal,
 }) => {
+  const [failed, setFailed] = useState(false);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -51,8 +56,19 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   useEffect(() => {
     if (!open) return;
     resetView();
+    setFailed(false);
+    setNaturalSize(null);
+  }, [open, src, resetView]);
+
+  useEffect(() => {
+    if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.isComposing || e.keyCode === 229 || e.altKey || e.metaKey || e.ctrlKey) return;
+      if (navigation && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        e.stopPropagation();
+        navigation.move(e.key === "ArrowLeft" ? -1 : 1);
+      } else if (e.key === "Escape") {
         e.preventDefault();
         onClose();
       } else if (e.key === "+" || e.key === "=") {
@@ -66,9 +82,9 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
         resetView();
       }
     };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [open, onClose, resetView, zoomBy]);
+    window.addEventListener("keydown", handleKey, true);
+    return () => window.removeEventListener("keydown", handleKey, true);
+  }, [open, onClose, resetView, zoomBy, navigation]);
 
   if (!open) return null;
 
@@ -103,11 +119,12 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   const content = (
     <div
       role="dialog"
+      data-lightbox=""
       aria-modal="true"
       aria-label={alt}
       onClick={onClose}
       onWheel={handleWheel}
-      className="fixed inset-0 z-[120] flex flex-col bg-black/88 text-white backdrop-blur-xs select-none"
+      className="fixed inset-0 z-[200] flex flex-col bg-black/88 text-white backdrop-blur-xs select-none"
     >
       {/* 顶部工具栏 */}
       <div
@@ -189,8 +206,17 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
 
       {/* 图片画布区 */}
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-5">
-        <img
+        {navigation && [-1, 1].map(by => {
+          const Icon = by < 0 ? ChevronLeft : ChevronRight;
+          const label = by < 0 ? "上一张" : "下一张";
+          return <button key={by} type="button" aria-label={label} title={label + (by < 0 ? " (←)" : " (→)")}
+            className={`absolute top-1/2 z-10 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-white/20 bg-black/45 text-white transition hover:bg-black/75 ${by < 0 ? "left-4" : "right-4"}`}
+            onClick={event => {event.stopPropagation();navigation.move(by);}}><Icon size={24}/></button>;
+        })}
+        {failed || placeholder ? <span role="status">{failed ? "图片无法显示" : placeholder}</span> : <img
+          key={src}
           src={src}
+          onError={() => setFailed(true)}
           alt={alt}
           referrerPolicy="no-referrer"
           draggable={false}
@@ -220,11 +246,12 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
             cursor: scale > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
           }}
           className="max-h-full max-w-full rounded-xl object-contain shadow-2xl"
-        />
+        />}
       </div>
 
       <div className="shrink-0 pb-3 text-center text-[11px] text-white/45">
-        滚轮缩放 · 双击放大/还原 · 放大后可拖拽平移 · Esc 关闭
+        {navigation && <div aria-live="polite" className="mb-1 text-[13px] tabular-nums text-white/90">{navigation.index + 1} / {navigation.count}</div>}
+        {navigation && "← → 切换 · "}滚轮缩放 · 双击放大/还原 · 放大后可拖拽平移 · Esc 关闭
       </div>
     </div>
   );

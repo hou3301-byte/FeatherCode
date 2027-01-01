@@ -103,3 +103,23 @@ describe("Markdown 渲染与安全防护测试", () => {
     expect(screen.getByText("复制")).toBeInTheDocument();
   });
 });
+
+it("并排的普通图片链接显示大图，保留标题、文件名和工作区打开操作", async () => {
+  const resolveLocalImage = vi.fn().mockResolvedValue("data:image/png;base64,iVBORw0KGgo=");
+  const onFileClick = vi.fn();
+  const {container} = render(
+    <MarkdownMediaProvider value={{resolveLocalImage}}>
+      <MarkdownRenderer baseDir="/project" onFileClick={onFileClick}
+        content="[权限菜单](sandbox:/tmp/menu.png) · [深色主题](./dark.png) · [交付文件](notes.pdf)" />
+    </MarkdownMediaProvider>
+  );
+  expect(container.querySelectorAll(".fc-file-gallery .fc-reply-file")).toHaveLength(3);
+  expect(await screen.findByAltText("权限菜单")).toBeTruthy();
+  expect(resolveLocalImage).toHaveBeenCalledWith("/tmp/menu.png");
+  expect(resolveLocalImage).toHaveBeenCalledWith("/project/dark.png");
+  expect(resolveLocalImage).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByText("dark.png"));
+  expect(onFileClick).toHaveBeenCalledWith("/project/dark.png");
+  fireEvent.click(screen.getByAltText("权限菜单"));
+  expect(screen.getByTitle("关闭 (Esc)")).toBeTruthy();
+});

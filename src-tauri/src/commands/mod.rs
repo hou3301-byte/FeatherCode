@@ -17,6 +17,7 @@ use tauri::ipc::Channel;
 use tauri::State;
 use uuid::Uuid;
 
+pub mod title;
 pub mod workflow;
 pub mod web_handoff;
 
@@ -1028,6 +1029,68 @@ pub async fn open_file_in_system(
         return Err("macOS 系统未能打开该文件，请检查本机是否安装了对应格式应用".to_string());
     }
     Ok(final_path.to_string_lossy().into_owned())
+}
+
+/// 在 macOS 访达（Finder）中定位并选中本机目录或文件（严格参数数组调用，禁止 Shell 拼接）
+#[tauri::command]
+pub async fn reveal_in_finder(
+    state: State<'_, AppState>,
+    env_id: String,
+    workspace_root: String,
+    target_path: String,
+) -> Result<String, String> {
+    let profile = state
+        .store
+        .get_env_profile(&env_id)?
+        .ok_or_else(|| "未找到指定的环境配置".to_string())?;
+    let trimmed = target_path.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    let resolved = if trimmed.starts_with('/') || trimmed.starts_with("~/") {
+        trimmed.to_string()
+    } else if !workspace_root.trim().is_empty() {
+        format!("{}/{}", workspace_root.trim_end_matches('/'), trimmed)
+    } else {
+        trimmed.to_string()
+    };
+    let safe = crate::security::validate_safe_path(&resolved).map_err(|e| e.to_string())?;
+    let expanded = if let Some(rest) = safe.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            home.join(rest)
+        } else {
+            std::path::PathBuf::from(&safe)
+        }
+    } else if safe == "~" {
+        dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from(&safe))
+    } else {
+        std::path::PathBuf::from(&safe)
+    };
+
+    let local_path = if profile.kind == EnvKind::Local {
+        Some(expanded)
+    } else if let Some(rest) = safe.strip_prefix("/mnt/mac/Users/") {
+        Some(std::path::PathBuf::from(format!("/Users/{}", rest)))
+    } else if safe.starts_with("/Users/") {
+        Some(std::path::PathBuf::from(&safe))
+    } else {
+        None
+    };
+
+    let Some(path) = local_path.filter(|p| p.exists()) else {
+        return Err("该路径位于远程环境或本机不存在，无法在访达中打开".to_string());
+    };
+
+    let status = tokio::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(&path)
+        .status()
+        .await
+        .map_err(|e| format!("无法唤起访达：{}", e))?;
+    if !status.success() {
+        return Err("访达未能定位该路径".to_string());
+    }
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]

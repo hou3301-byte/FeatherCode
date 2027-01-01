@@ -131,6 +131,15 @@ impl EnvironmentManager {
         self.event_channels.write().await.insert(window, channel);
     }
 
+    pub async fn emit_notification(&self, env_id: &str, method: &str, params: Value) {
+        self.emit(AppEvent::Notification {
+            env_id: env_id.to_string(),
+            method: method.to_string(),
+            params,
+        })
+        .await;
+    }
+
     async fn emit(&self, event: AppEvent) {
         match &event {
             AppEvent::ServerRequest {
@@ -1370,6 +1379,8 @@ impl EnvironmentManager {
                 }
             }
 
+            let started_at_secs = chrono::Utc::now().timestamp();
+            let started_at_ms = chrono::Utc::now().timestamp_millis();
             let session = {
                 let mut guard = rt.lock().await;
                 let scoped_cwd = self
@@ -1389,6 +1400,7 @@ impl EnvironmentManager {
                     scoped_cwd,
                     Some(thread_id.to_string()),
                 );
+                live.set_started_at(started_at_secs);
                 for block in &display_content {
                     match block.get("type").and_then(|v| v.as_str()) {
                         Some("text") => {
@@ -1421,28 +1433,26 @@ impl EnvironmentManager {
                 guard
                     .agy_live_collectors
                     .insert(thread_id.to_string(), live);
-                guard
-                    .agy_auto_approve_sessions
-                    .insert(thread_id.to_string(), explicit_full_auto);
                 guard.session.clone()
             };
 
             if !custom {
-            // 同步用户选择的权限模式到 AGY ACP（default / accept-edits / auto）
-            let mode_result = session
-                .request(
-                    "session/set_mode",
-                    Some(json!({ "sessionId": thread_id, "modeId": acp_mode })),
-                    10,
-                )
-                .await;
-            if mode_result.is_err() && codex_params.get("sandboxPolicy").is_some_and(|v| v["type"]=="readOnly") {
-                let mut guard=rt.lock().await;
-                guard.agy_active_turns.remove(thread_id);
-                guard.agy_live_collectors.remove(thread_id);
-                guard.agy_auto_approve_sessions.remove(thread_id);
-                return Err("无法确认权限模式，任务未发送".into());
-            }
+                // 同步用户选择的权限模式到 AGY ACP（default / accept-edits / auto）
+                let mode_result = session
+                    .request(
+                        "session/set_mode",
+                        Some(json!({ "sessionId": thread_id, "modeId": acp_mode })),
+                        10,
+                    )
+                    .await;
+                // 切换失败时不能沿用上轮权限，尤其是从 auto 降级时。
+                if mode_result.is_err() {
+                    let mut guard = rt.lock().await;
+                    guard.agy_active_turns.remove(thread_id);
+                    guard.agy_live_collectors.remove(thread_id);
+                    guard.agy_auto_approve_sessions.remove(thread_id);
+                    return Err("无法确认权限模式，任务未发送".into());
+                }
             }
             // 显式选择的模型不可用时保留草稿，不能悄悄换用其他模型发送。
             if let Some(m) = model.filter(|s| !custom && !s.trim().is_empty()) {
@@ -1464,13 +1474,17 @@ impl EnvironmentManager {
                 }
             }
 
+            if explicit_full_auto {
+                rt.lock().await.agy_auto_approve_sessions.insert(thread_id.to_string(), true);
+            }
+
             // 立即推送 turn/started 与用户消息给前端（非阻塞）
             self.emit(AppEvent::Notification {
                 env_id: env_id.to_string(),
                 method: "turn/started".to_string(),
                 params: json!({
                     "threadId": thread_id,
-                    "turn": { "id": turn_id, "items": [], "status": "inProgress" }
+                    "turn": { "id": turn_id, "items": [], "status": "inProgress", "startedAt": started_at_secs }
                 }),
             })
             .await;
@@ -1484,6 +1498,7 @@ impl EnvironmentManager {
                     "item": {
                         "id": format!("u-{}", turn_id),
                         "type": "userMessage",
+                        "startedAtMs": started_at_ms,
                         "content": display_content
                     }
                 }),
@@ -1510,15 +1525,20 @@ impl EnvironmentManager {
                     .await;
 
                 let duration_ms = start_instant.elapsed().as_millis() as u64;
+                let completed_at_secs = chrono::Utc::now().timestamp();
                 let (has_agent_text, final_status, err_msg) = {
                     let mut guard = rt_bg.lock().await;
                     let is_active = guard.agy_active_turns.get(&tid_bg) == Some(&turn_bg);
-                    let live_opt = if is_active {
+                    let mut live_opt = if is_active {
                         guard.agy_active_turns.remove(&tid_bg);
+                        guard.agy_auto_approve_sessions.remove(&tid_bg);
                         guard.agy_live_collectors.remove(&tid_bg)
                     } else {
                         None
                     };
+                    if let Some(live) = live_opt.as_mut() {
+                        live.set_completed_at(completed_at_secs);
+                    }
                     let has_text = live_opt
                         .as_ref()
                         .and_then(|live| live.snapshot_turn(&turn_bg, "completed", None, None))
@@ -1565,6 +1585,8 @@ impl EnvironmentManager {
                 let mut turn_payload = json!({
                     "id": turn_bg,
                     "status": final_status,
+                    "startedAt": started_at_secs,
+                    "completedAt": completed_at_secs,
                     "durationMs": duration_ms
                 });
                 if let Some(msg) = err_msg {
@@ -2256,6 +2278,73 @@ for line in sys.stdin:
     assert_eq!(mgr.list_threads_unified(env,json!({})).await.unwrap()["data"][0]["id"],"abc");
     let history=mgr.read_thread_unified(env,"abc",true).await.unwrap();
     assert!(history.to_string().contains("denied"));
+    mgr.disconnect_all().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn agy_permissions_end_with_turn_and_failed_downgrade_blocks_prompt() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let store = Arc::new(LocalStore::open(&dir.join("test.db")).unwrap());
+    let mut profile = store.get_env_profile("env-local-mac").unwrap().unwrap();
+    let bin = dir.join("fake-agy");
+    std::fs::write(&bin, r#"#!/usr/bin/python3 -u
+import json,sys
+if "acp" not in sys.argv or "--help" in sys.argv:
+    sys.exit(0)
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg["method"]
+    reply = {"jsonrpc":"2.0", "id":msg["id"]}
+    if method == "initialize":
+        reply["result"] = {"protocolVersion":1, "agentCapabilities":{}}
+    elif method == "session/new":
+        reply["result"] = {"sessionId":"chat"}
+    elif method == "session/set_mode":
+        if msg["params"]["modeId"] == "auto":
+            reply["result"] = {}
+        else:
+            reply["error"] = {"code":-32602, "message":"mode unavailable"}
+    elif method == "session/prompt":
+        reply["result"] = {"stopReason":"end_turn"}
+    else:
+        raise AssertionError(method)
+    print(json.dumps(reply), flush=True)
+"#).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    profile.agent_kind = AgentKind::Agy;
+    profile.codex_path = Some(bin.to_string_lossy().into_owned());
+    profile.default_cwd = Some(dir.to_string_lossy().into_owned());
+    store.upsert_env_profile(&profile).unwrap();
+    let mgr = Arc::new(EnvironmentManager::new(Arc::new(DiagnosticsStore::new()), store));
+    let mut events = mgr.subscribe_events();
+    let env = &profile.id;
+    mgr.connect_env(&profile).await.unwrap();
+    mgr.start_thread_unified(env, None, None, json!({})).await.unwrap();
+    let input = vec![json!({"type":"text","text":"test"})];
+    let full = json!({"cwd":profile.default_cwd,"approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"}});
+    mgr.start_turn_unified(env, "chat", input.clone(), None, full).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        loop {
+            if let AppEvent::Notification { method, .. } = events.recv().await.unwrap() {
+                if method == "turn/completed" {
+                    break;
+                }
+            }
+        }
+    }).await.unwrap();
+    let rt = mgr.get_runtime(env).await.unwrap();
+    assert!(rt.lock().await.agy_auto_approve_sessions.is_empty());
+    let err = mgr.start_turn_unified(env, "chat", input, None, json!({"cwd":profile.default_cwd})).await.unwrap_err();
+    assert!(err.contains("任务未发送"));
+    {
+        let guard = rt.lock().await;
+        assert!(guard.agy_active_turns.is_empty());
+        assert!(guard.agy_live_collectors.is_empty());
+        assert!(guard.agy_auto_approve_sessions.is_empty());
+    }
     mgr.disconnect_all().await;
     std::fs::remove_dir_all(dir).unwrap();
 }

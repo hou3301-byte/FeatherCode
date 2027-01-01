@@ -13,11 +13,13 @@ import {
   FileDiff,
   Loader2,
   Minimize2,
+  MessageSquarePlus,
+  Quote,
   RefreshCw,
   Settings,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/FileTypeIcon";
-import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { MarkdownRenderer, ReplyImageScope } from "@/components/MarkdownRenderer";
 import {
   extractUserMessageText,
   PromptJumpRail,
@@ -29,6 +31,7 @@ import {
   summarizeTurnFileChanges,
   type TurnFileSummary,
 } from "@/features/diff/fileChangesSummary";
+import { formatMessageTime, resolveTurnTimestamps } from "@/i18n/zhCN";
 import type {
   ConnectionState,
   ContentWidthMode,
@@ -46,6 +49,7 @@ interface MessageListProps {
   connectionDetail: string | null;
   lastExitEvent: TransportExitEvent | null;
   turns: TurnRecord[];
+  waitingForInput?: boolean;
   activePlan: { turnId?: string | null; explanation: string | null; steps: TurnPlanStep[] } | null;
   compactedAt: number | null;
   cwd: string | null;
@@ -57,12 +61,14 @@ interface MessageListProps {
   onOpenFile: (path: string) => void;
   onSyncThread?: () => void;
   onForkTurn?: (turnId: string) => Promise<void>;
+  onQuoteTurn?: (turnId: string, text: string, side: boolean) => void;
 }
 
 function getRunningPhaseText(turn: TurnRecord, agentKind?: "codex" | "agy" | "acp"): string {
   const engine = agentKind === "acp" ? "ACP" : agentKind === "agy" ? "AGY" : "Codex";
   const lastItem = turn.items[turn.items.length - 1];
-  if (!lastItem) return `${engine} 正在思考中…`;
+  if (!lastItem || lastItem.type === "userMessage") return `${engine} 正在思考…`;
+  if (lastItem.status === "completed") return `${engine} 正在处理…`;
   if (lastItem.type === "reasoning") return `${engine} 正在深度思考…`;
   if (lastItem.type === "commandExecution") return `${engine} 正在执行命令或检索…`;
   if (lastItem.type === "mcpToolCall") return `${engine} 正在调用 MCP 工具…`;
@@ -229,11 +235,19 @@ function extractUserContent(item: ThreadItem): {
 
 const LONG_MSG_THRESHOLD = 1200;
 
-const UserMessageRow: React.FC<{ item: ThreadItem; anchorId?: string }> = ({ item, anchorId }) => {
+const UserMessageRow: React.FC<{
+  item: ThreadItem;
+  anchorId?: string;
+  timestampMs?: number | null;
+}> = ({ item, anchorId, timestampMs }) => {
   const { text, chips, images } = useMemo(() => extractUserContent(item), [item]);
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(text.length <= LONG_MSG_THRESHOLD);
   const [previewImg, setPreviewImg] = useState<string | null>(null);
+  const timeInfo = useMemo(
+    () => formatMessageTime(item.startedAtMs ?? item.completedAtMs ?? timestampMs),
+    [item.startedAtMs, item.completedAtMs, timestampMs]
+  );
 
   const display = expanded ? text : `${text.slice(0, LONG_MSG_THRESHOLD)}…`;
 
@@ -248,8 +262,8 @@ const UserMessageRow: React.FC<{ item: ThreadItem; anchorId?: string }> = ({ ite
   };
 
   return (
-    <div data-prompt-anchor={anchorId} className="group flex justify-end pb-3 pt-1">
-      <div className="relative max-w-[82%] rounded-2xl rounded-br-md bg-user-bubble px-4 py-2.5 text-foreground">
+    <div data-prompt-anchor={anchorId} className="group flex flex-col items-end pb-5 pt-1">
+      <div className="relative min-w-0 max-w-[88%] rounded-[16px] rounded-tr-md bg-user-bubble px-4 py-2.5 [overflow-wrap:anywhere] text-foreground">
         {images.length > 0 && (
           <div className={`flex flex-wrap gap-2 ${text || chips.length > 0 ? "mb-2" : ""}`}>
             {images.map((src, idx) => (
@@ -263,7 +277,7 @@ const UserMessageRow: React.FC<{ item: ThreadItem; anchorId?: string }> = ({ ite
                 <img
                   src={src}
                   alt={`用户图片 ${idx + 1}`}
-                  className="block max-h-48 max-w-[240px] object-cover"
+                  className="block max-h-48 max-w-[min(240px,100%)] object-cover"
                 />
               </button>
             ))}
@@ -282,7 +296,7 @@ const UserMessageRow: React.FC<{ item: ThreadItem; anchorId?: string }> = ({ ite
           </div>
         )}
         {text && (
-          <div className="whitespace-pre-wrap break-words text-[var(--fc-font-size)] leading-relaxed">
+          <div className="whitespace-pre-wrap break-words text-[length:var(--fc-font-size)] leading-relaxed">
             {display}
           </div>
         )}
@@ -317,6 +331,15 @@ const UserMessageRow: React.FC<{ item: ThreadItem; anchorId?: string }> = ({ ite
           )}
         </div>
       </div>
+      {timeInfo && (
+        <time
+          dateTime={timeInfo.iso}
+          title={timeInfo.full}
+          className="mt-1 px-1 font-mono text-[11px] tabular-nums text-subtle/80"
+        >
+          {timeInfo.short}
+        </time>
+      )}
 
       {previewImg && (
         <div
@@ -342,11 +365,17 @@ const AgentAnswerRow: React.FC<{
   item: ThreadItem;
   isStreaming: boolean;
   durationMs?: number | null;
+  timestampMs?: number | null;
   onFork?: () => Promise<void>;
+  onQuote?: (side: boolean) => void;
   onOpenFile: (path: string) => void;
-}> = ({ item, isStreaming, durationMs, onFork, onOpenFile }) => {
+}> = ({ item, isStreaming, durationMs, timestampMs, onFork, onQuote, onOpenFile }) => {
   const [copied, setCopied] = useState(false);
   const text = item.text ?? "";
+  const timeInfo = useMemo(
+    () => formatMessageTime(item.completedAtMs ?? timestampMs),
+    [item.completedAtMs, timestampMs]
+  );
 
   const handleCopy = async () => {
     try {
@@ -359,24 +388,43 @@ const AgentAnswerRow: React.FC<{
   };
 
   return (
-    <div className="py-2">
+    <div className="fc-answer py-2" aria-busy={isStreaming}>
       <div className="text-foreground">
         <MarkdownRenderer content={text} isStreaming={isStreaming} onFileClick={onOpenFile} />
       </div>
       {!isStreaming && text.trim() && (
-        <div className="mt-2.5 flex items-center gap-2 text-[12px] text-subtle">
-          <button
-            type="button"
-            onClick={handleCopy}
-            title={copied ? "已复制" : "复制回复"}
-            aria-label={copied ? "已复制" : "复制回复"}
-            className="-ml-1 inline-flex items-center rounded-md p-1 transition-colors hover:bg-surface-hover hover:text-foreground active:scale-[0.96]"
-          >
-            {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="size-3.5" />}
-          </button>
-          {onFork && <ForkChatButton onFork={onFork} />}
+        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-subtle">
+          <div className="fc-answer-actions flex items-center gap-1 transition-opacity">
+            <button
+              type="button"
+              onClick={handleCopy}
+              title={copied ? "已复制" : "复制回复"}
+              aria-label={copied ? "已复制" : "复制回复"}
+              className="-ml-1 inline-flex items-center rounded-md p-1 transition-colors hover:bg-surface-hover hover:text-foreground active:scale-[0.96]"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="size-3.5" />}
+            </button>
+            {onQuote && (
+              <>
+                <button type="button" title="引用回复" aria-label="引用回复" onClick={() => onQuote(false)}
+                  className="rounded-md p-1 hover:bg-surface-hover hover:text-foreground"><Quote className="size-3.5" /></button>
+                <button type="button" title="在侧边聊天中提问" aria-label="在侧边聊天中提问" onClick={() => onQuote(true)}
+                  className="rounded-md p-1 hover:bg-surface-hover hover:text-foreground"><MessageSquarePlus className="size-3.5" /></button>
+              </>
+            )}
+            {onFork && <ForkChatButton onFork={onFork} />}
+          </div>
+          {timeInfo && (
+            <time
+              dateTime={timeInfo.iso}
+              title={timeInfo.full}
+              className="font-mono text-[11.5px] tabular-nums text-subtle/85"
+            >
+              {timeInfo.short}
+            </time>
+          )}
           {durationMs != null && durationMs > 0 && (
-            <span className="font-mono text-[11.5px] tabular-nums text-subtle/90">
+            <span className="font-mono text-[11.5px] tabular-nums text-subtle/80">
               用时 {(durationMs / 1000).toFixed(1)} 秒
             </span>
           )}
@@ -389,6 +437,7 @@ const AgentAnswerRow: React.FC<{
 const DesktopTurnSection: React.FC<{
   turn: TurnRecord;
   isLastTurn: boolean;
+  waitingForInput?: boolean;
   agentKind?: "codex" | "agy" | "acp";
   cwd: string | null;
   threadId?: string | null;
@@ -398,10 +447,12 @@ const DesktopTurnSection: React.FC<{
   onOpenFile: (path: string) => void;
   onSyncThread?: () => void;
   onForkTurn?: (turnId: string) => Promise<void>;
+  onQuoteTurn?: (turnId: string, text: string, side: boolean) => void;
 }> = React.memo(
   ({
     turn,
     isLastTurn,
+    waitingForInput,
     agentKind,
     cwd,
     threadId,
@@ -411,6 +462,7 @@ const DesktopTurnSection: React.FC<{
     onOpenFile,
     onSyncThread,
     onForkTurn,
+    onQuoteTurn,
   }) => {
     const isRunning = turn.status === "inProgress";
     const { blocks, hasFinalAnswer } = useMemo(
@@ -425,18 +477,37 @@ const DesktopTurnSection: React.FC<{
       () => (isRunning ? getRunningPhaseText(turn, agentKind) : ""),
       [isRunning, turn, agentKind]
     );
-    const collapsibleSummary = turn.status === "completed" && !turn.error && hasFinalAnswer;
+    const streamingAnswer = isRunning && blocks.at(-1)?.kind === "answer";
+    const collapsibleSummary = !turn.error && hasFinalAnswer && (turn.status === "completed" || streamingAnswer);
+    const hasProcess = blocks.some((b) => b.kind === "execution" && (b.plan || b.segments.length));
     const canForkBase =
       turn.status === "completed" && !turn.error && (agentKind === "codex" || isLastTurn);
+    const { startedAtMs, completedAtMs } = useMemo(
+      () =>
+        resolveTurnTimestamps({
+          id: turn.id,
+          startedAt: turn.startedAt,
+          completedAt: turn.completedAt,
+          durationMs: turn.durationMs,
+        }),
+      [turn.id, turn.startedAt, turn.completedAt, turn.durationMs]
+    );
 
     return (
       <article
         data-turn-id={turn.id}
-        className="w-full py-3 first:pt-2"
+        className={`w-full py-3 first:pt-2 ${isRunning ? "fc-turn-live" : ""}`}
       >
         {blocks.map((block) => {
           if (block.kind === "userMessage") {
-            return <UserMessageRow key={block.key} item={block.item} anchorId={block.key} />;
+            return (
+              <UserMessageRow
+                key={block.key}
+                item={block.item}
+                anchorId={block.key}
+                timestampMs={startedAtMs}
+              />
+            );
           }
           if (block.kind === "execution") {
             return (
@@ -444,13 +515,13 @@ const DesktopTurnSection: React.FC<{
                 key={block.key}
                 plan={block.plan}
                 processSegments={block.segments}
-                isRunning={isRunning && block.isPrimary}
+                isRunning={isRunning && !streamingAnswer && block.isPrimary}
                 collapsibleSummary={collapsibleSummary}
                 variant="desktop"
                 agentKind={agentKind}
-                durationMs={turn.durationMs}
+                durationMs={block.isPrimary ? turn.durationMs : null}
                 elapsedSec={elapsedSec}
-                runningPhaseText={runningPhaseText}
+                runningPhaseText={waitingForInput ? "等待你的回应" : runningPhaseText}
                 onSyncThread={isRunning && block.isPrimary ? onSyncThread : undefined}
                 onOpenFile={onOpenFile}
                 onOpenDiff={() => onOpenDiff()}
@@ -488,8 +559,10 @@ const DesktopTurnSection: React.FC<{
               <AgentAnswerRow
                 key={block.key}
                 item={block.item}
-                isStreaming={isRunning && isLastTurn}
-                durationMs={block.isLastAnswer ? turn.durationMs : null}
+                isStreaming={streamingAnswer && block.isLastAnswer}
+                durationMs={block.isLastAnswer && !hasProcess ? turn.durationMs : null}
+                timestampMs={completedAtMs}
+                onQuote={onQuoteTurn ? (side) => onQuoteTurn(turn.id, block.item.text ?? "", side) : undefined}
                 onFork={
                   block.isLastAnswer && canForkBase && onForkTurn
                     ? () => onForkTurn(turn.id)
@@ -533,6 +606,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   connectionDetail,
   lastExitEvent,
   turns,
+  waitingForInput,
   activePlan,
   compactedAt,
   cwd,
@@ -544,6 +618,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onOpenFile,
   onSyncThread,
   onForkTurn,
+  onQuoteTurn,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -581,6 +656,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   const pinScrollToBottom = (smooth = false) => {
     const el = scrollRef.current;
     if (!el) return;
+    if (smooth && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) smooth = false;
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
     programmaticScrollUntilRef.current = Date.now() + (smooth ? 480 : 80);
     if (smooth && typeof el.scrollTo === "function") {
@@ -796,7 +872,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   if (turns.length === 0) {
     if (connectionState === "connected") return null;
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 text-center">
+      <div className="fc-agent-view flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 text-center">
         <div className="my-auto w-full max-w-xl space-y-5">
           {connectionState === "error" || (connectionState === "disconnected" && lastExitEvent) ? (
             <div className="fc-composer-card rounded-2xl border border-danger/35 bg-surface p-5 text-left">
@@ -861,7 +937,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   }
 
   return (
-    <div className="relative min-h-0 flex-1 overflow-hidden">
+    <div className="fc-agent-view relative min-h-0 flex-1 overflow-hidden">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -883,7 +959,8 @@ export const MessageList: React.FC<MessageListProps> = ({
           )}
 
           {/* 以 Turn 为语义单元的文档流，彻底杜绝步骤错位与跨轮次串扰 */}
-          <div className="flex flex-col divide-y divide-border/35">
+          <div className="flex flex-col gap-2">
+            <ReplyImageScope turns={turns}>
             {visibleTurns.map((turn, idx) => {
               const isLastTurn = hiddenTurnCount + idx === turns.length - 1;
               // 严格校验 plan 归属：只使用本轮自己的 turn.plan，或 turnId 精确匹配的 activePlan（杜绝旧提问步骤在后续提问中残留）
@@ -902,6 +979,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   key={turn.id}
                   turn={turn}
                   isLastTurn={isLastTurn}
+                  waitingForInput={waitingForInput && isLastTurn}
                   agentKind={profile?.agentKind}
                   cwd={cwd}
                   threadId={threadId}
@@ -911,9 +989,11 @@ export const MessageList: React.FC<MessageListProps> = ({
                   onOpenFile={onOpenFile}
                   onSyncThread={onSyncThread}
                   onForkTurn={onForkTurn}
+                  onQuoteTurn={onQuoteTurn}
                 />
               );
             })}
+            </ReplyImageScope>
           </div>
 
           {compactedAt && (
@@ -938,7 +1018,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute right-10 bottom-4 inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-xs transition-colors hover:bg-surface-hover active:scale-[0.98]"
+          className="fc-reveal absolute right-10 bottom-4 inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-xs transition-colors hover:bg-surface-hover active:scale-[0.98]"
         >
           {runningTurn && (
             <span

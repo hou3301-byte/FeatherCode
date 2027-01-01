@@ -71,9 +71,6 @@ export const UsagePopover: React.FC<UsagePopoverProps> = ({
           title="查看账号额度与上下文占用"
         >
           <Gauge className="h-3.5 w-3.5 text-subtle" />
-          {ctxPct !== null && (
-            <span className="hidden font-mono text-[11px] @[680px]:inline">上下文 {ctxPct}%</span>
-          )}
           {remainingPrimary !== null ? (
             <span
               className={`hidden font-mono text-[11px] @[530px]:inline ${

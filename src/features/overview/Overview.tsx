@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import {useState,useEffect,useRef,type ReactNode} from "react";
-import {CheckCheck, ChevronRight, Gauge, Inbox, RefreshCw, Clock3, X} from "lucide-react";
+import {CheckCheck, ChevronRight, Columns3, Gauge, Inbox, Layers, RefreshCw, Clock3, X} from "lucide-react";
 import {AgentIcon} from "@/components/AgentIcon";
 import {ApprovalBanner} from "@/features/approvals/ApprovalBanner";
 import {deriveThreadTitle} from "@/i18n/zhCN";
@@ -55,10 +55,10 @@ export function Quota({source:s,now}:{source:Source;now:number}){
   </div>)}
  </section>
 }
-export function Overview({sources,onSelect,onRespond,onRefresh,onOpen,schedule,extra,open,onChange}:{
+export function Overview({sources,onSelect,onRespond,onRefresh,onOpen,board,squad,schedule,extra,open,onChange}:{
  sources:Source[];onSelect:(env:string,id:string)=>void;
  onRespond:(req:PendingServerRequest,result:unknown)=>Promise<void>;
- onRefresh:()=>Promise<void>;onOpen?:()=>void;extra?:ReactNode;schedule?:ReactNode;open:boolean;onChange:(value:boolean)=>void;
+ onRefresh:()=>Promise<void>;onOpen?:()=>void;extra?:ReactNode;board?:ReactNode;squad?:ReactNode;schedule?:ReactNode;open:boolean;onChange:(value:boolean)=>void;
 }){
  const [tab,setTab]=useState(0);
  const [now,tick]=useState(Date.now);
@@ -72,21 +72,30 @@ export function Overview({sources,onSelect,onRespond,onRefresh,onOpen,schedule,e
  const count=sources.reduce((n,s)=>n+s.requests.length,0);
  const filtered=sources.filter(s=>!scope||s.profile.id===scope);
  const rows=open?filtered.flatMap(taskRows).sort((a,b)=>b.time-a.time):[];
+ const tabDefs = [
+   { id: "tasks", label: "任务", Icon: Inbox },
+   ...(board ? [{ id: "board", label: "看板", Icon: Columns3 }] : []),
+   ...(squad ? [{ id: "squad", label: "小队", Icon: Layers }] : []),
+   { id: "quota", label: "额度", Icon: Gauge },
+   ...(schedule ? [{ id: "schedule", label: "定时", Icon: Clock3 }] : []),
+ ];
+ const activeTabId = tabDefs[tab]?.id ?? "tasks";
  return <Dialog.Root open={open} onOpenChange={onChange}>
  <Dialog.Trigger title="任务中心" aria-label={"任务中心 · "+count+" 待处理"} className="relative flex size-9 shrink-0 items-center justify-center rounded-xl text-muted hover:bg-surface-hover hover:text-foreground"><Inbox size={19}/>{count>0&&<span className="absolute -right-0.5 top-0 rounded-full bg-accent px-1 text-[10px] text-accent-fg">{count}</span>}</Dialog.Trigger>
- <Dialog.Portal><Dialog.Overlay className="fixed inset-0 z-[120] bg-black/25"/>
- <Dialog.Content aria-describedby={undefined} className="fixed inset-x-0 bottom-0 z-[121] mx-auto flex h-[87dvh] max-h-[780px] max-w-xl flex-col overflow-hidden rounded-t-3xl border border-border bg-background text-[13px] text-foreground shadow-2xl sm:top-[10vh] sm:h-[76vh] sm:rounded-2xl">
- <div className="flex items-center gap-2 px-5 pt-5 pb-4"><Dialog.Title className="mr-auto text-lg font-semibold">任务中心</Dialog.Title>
- {tab!==2&&<select aria-label="筛选环境" className="max-w-[46%] truncate rounded-lg bg-surface px-2 py-1.5 text-xs" value={scope} onChange={e=>setScope(e.target.value)}><option value="">全部环境</option>{sources.map(s=><option key={s.profile.id} value={s.profile.id}>{s.profile.name}</option>)}</select>}
+ <Dialog.Portal><Dialog.Overlay className="fc-scrim-in fixed inset-0 z-[120] bg-black/30 backdrop-blur-[2px]"/>
+ <Dialog.Content aria-describedby={undefined} className="fc-sheet-up fixed inset-x-0 bottom-0 z-[121] mx-auto flex h-[88dvh] max-h-[820px] max-w-xl flex-col overflow-hidden rounded-t-3xl border border-border bg-background text-[13px] text-foreground shadow-2xl sm:top-[8vh] sm:h-[80vh] sm:rounded-2xl">
+ <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-strong/80 sm:hidden" />
+ <div className="flex items-center gap-2 px-5 pt-3 pb-3 sm:pt-5 sm:pb-4"><Dialog.Title className="mr-auto text-lg font-semibold">任务中心</Dialog.Title>
+ {(activeTabId==="tasks"||activeTabId==="quota")&&<select aria-label="筛选环境" className="max-w-[46%] truncate rounded-lg bg-surface px-2 py-1.5 text-xs" value={scope} onChange={e=>setScope(e.target.value)}><option value="">全部环境</option>{sources.map(s=><option key={s.profile.id} value={s.profile.id}>{s.profile.name}</option>)}</select>}
  <button title="刷新已连接环境" disabled={busy} className="p-1.5" onClick={async()=>{setBusy(true);setError("");try{await onRefresh();tick(Date.now())}catch(e){setError(String(e))}finally{setBusy(false)}}}><RefreshCw size={15} className={busy?"animate-spin":""}/></button>
  <Dialog.Close aria-label="关闭任务中心" className="p-1.5"><X size={17}/></Dialog.Close></div>
- <div className="flex gap-5 border-b border-border px-5">
- {[Inbox,Gauge,...(schedule?[Clock3]:[])].map((Icon,i)=><button key={i} onClick={()=>setTab(i)} aria-pressed={tab===i} className={"flex items-center gap-1.5 border-b-2 pb-3 "+(tab===i?"border-accent font-semibold text-foreground":"border-transparent text-muted")}><Icon size={14}/>{["任务","额度","定时"][i]}</button>)}
+ <div className="flex gap-5 overflow-x-auto border-b border-border px-5">
+ {tabDefs.map(({id,label,Icon},i)=><button key={id} onClick={()=>setTab(i)} aria-pressed={tab===i} className={"flex shrink-0 items-center gap-1.5 border-b-2 pb-3 "+(tab===i?"border-accent font-semibold text-foreground":"border-transparent text-muted")}><Icon size={14}/>{label}</button>)}
  </div>
  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-10">
  {extra}
  {error&&<p role="alert" className="mt-2 text-danger">{error}</p>}
- {tab===0&&<>
+ {activeTabId==="tasks"&&<>
  {!rows.length&&<div className="flex h-full flex-col items-center justify-center gap-3 text-muted"><CheckCheck size={30} strokeWidth={1.25}/><span>暂无待处理的任务</span></div>}
  {headings.map((label,i)=>{
  const group=rows.filter(r=>r.group===i);if(!group.length)return null;
@@ -105,7 +114,9 @@ export function Overview({sources,onSelect,onRespond,onRefresh,onOpen,schedule,e
  {req&&s.state==="connected"&&<ApprovalBanner requests={[req]} onRespond={async(r,d)=>{try{await onRespond(r,d)}catch(e){setError(String(e))}}}/>}
  </div>})}
  </section>})}</>}
- {tab===1&&filtered.map(s=><Quota key={s.profile.id} source={s} now={now}/>)}
- {tab===2&&schedule}
+ {activeTabId==="board"&&board}
+ {activeTabId==="squad"&&squad}
+ {activeTabId==="quota"&&filtered.map(s=><Quota key={s.profile.id} source={s} now={now}/>)}
+ {activeTabId==="schedule"&&schedule}
  </div></Dialog.Content></Dialog.Portal></Dialog.Root>
 }

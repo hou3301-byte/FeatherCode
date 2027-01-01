@@ -29,7 +29,7 @@ interface TurnExecutionPanelProps {
   processSegments: ExecutionProcessSegment[];
   /** 当前轮次是否正在执行 */
   isRunning: boolean;
-  /** 当前轮次是否已完成且产生了最终回答（满足时自动收起，点击可回看） */
+  /** 最终回答出现，过程可默认收起，手动展开优先。 */
   collapsibleSummary: boolean;
   variant: "desktop" | "mobile";
   agentKind?: AgentKind;
@@ -45,11 +45,13 @@ function summarizeProcessMetrics(segments: ExecutionProcessSegment[]): {
   toolCount: number;
   hasFailure: boolean;
   hasThoughtOrCommentary: boolean;
+  toolSummary: string;
   contentFootprint: number;
 } {
   let toolCount = 0;
   let hasFailure = false;
   let hasThoughtOrCommentary = false;
+  const summaries: string[] = [];
   let contentFootprint = 0;
 
   const inspect = (seg: ExecutionProcessSegment) => {
@@ -63,6 +65,7 @@ function summarizeProcessMetrics(segments: ExecutionProcessSegment[]): {
       toolCount += seg.totalCount;
       if (seg.groups.some((g) => g.hasFailed)) hasFailure = true;
       for (const g of seg.groups) {
+        if (!g.hasRunning && !g.hasFailed) summaries.push(g.summaryText);
         for (const it of g.items) {
           contentFootprint +=
             (it.title?.length ?? 0) +
@@ -86,7 +89,7 @@ function summarizeProcessMetrics(segments: ExecutionProcessSegment[]): {
   };
 
   for (const s of segments) inspect(s);
-  return { toolCount, hasFailure, hasThoughtOrCommentary, contentFootprint };
+  return { toolCount, hasFailure, hasThoughtOrCommentary, contentFootprint, toolSummary: summaries.join(" · ") };
 }
 
 function isStepDone(status: string): boolean {
@@ -130,13 +133,13 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   const hasProcess = processSegments.length > 0;
 
   // 已完成且有最终回答的轮次默认折叠；执行中、失败或无最终答复的轮次默认展开
-  const [panelExpanded, setPanelExpanded] = useState(!collapsibleSummary);
+  const [manualExpanded, setManualExpanded] = useState<boolean>();
+  const canToggle = collapsibleSummary || isRunning;
+  const panelExpanded = !canToggle || (manualExpanded ?? !collapsibleSummary);
   const [stepsListOpen, setStepsListOpen] = useState(true);
   const [tallViewport, setTallViewport] = useState(false);
   const [followProcessBottom, setFollowProcessBottom] = useState(true);
 
-  const prevCollapsibleRef = useRef(collapsibleSummary);
-  const userToggledPanelRef = useRef(false);
   const processScrollRef = useRef<HTMLDivElement | null>(null);
   const processContentRef = useRef<HTMLDivElement | null>(null);
   const followProcessBottomRef = useRef(true);
@@ -144,19 +147,6 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   const lastProcessScrollHeightRef = useRef(0);
   const processProgrammaticUntilRef = useRef(0);
   const processUserUpAtRef = useRef(0);
-
-  // 当轮次从「执行中」平滑切换到「已完成且有最终答复」时，自动收起整个执行区把焦点让给回答
-  useEffect(() => {
-    if (prevCollapsibleRef.current !== collapsibleSummary) {
-      prevCollapsibleRef.current = collapsibleSummary;
-      if (collapsibleSummary) {
-        userToggledPanelRef.current = false;
-        setPanelExpanded(false);
-      } else if (!userToggledPanelRef.current) {
-        setPanelExpanded(true);
-      }
-    }
-  }, [collapsibleSummary]);
 
   const metrics = useMemo(() => summarizeProcessMetrics(processSegments), [processSegments]);
 
@@ -243,7 +233,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   const jumpProcessToBottom = () => {
     followProcessBottomRef.current = true;
     setFollowProcessBottom(true);
-    pinProcessToBottom(true);
+    pinProcessToBottom(!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
   };
 
   if (!hasSteps && !hasProcess && !isRunning) return null;
@@ -251,7 +241,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   // 执行刚刚开始、尚未收到步骤或过程输出时：展示轻盈克制的单行状态提示，不画空盒子
   if (isRunning && !hasSteps && !hasProcess) {
     return (
-      <div className="my-2 flex items-center justify-between gap-2 py-1 text-[12.5px] text-muted">
+      <div className="fc-reveal my-2 flex items-center justify-between gap-2 py-1 text-[12.5px] text-muted">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className={`fc-pulse-dot h-2 w-2 shrink-0 rounded-full ${
@@ -287,13 +277,13 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   const accentBarClass =
     allStepsDone ? "bg-success" : agentKind === "agy" ? "bg-accent" : "bg-codex";
   const accentTextClass = agentKind === "agy" ? "text-accent" : "text-codex";
-  const accentDotClass = agentKind === "agy" ? "bg-accent" : "bg-codex";
 
   const summaryLabel = (() => {
+    if (metrics.toolSummary && !metrics.hasThoughtOrCommentary && !metrics.hasFailure) return metrics.toolSummary;
     if (hasProcess) {
       return metrics.hasThoughtOrCommentary ? "思考过程" : "执行过程";
     }
-    return `已完成 ${doneCount}/${steps.length} 步`;
+    return `执行步骤 · ${doneCount}/${steps.length}`;
   })();
 
   const formattedDuration =
@@ -313,77 +303,36 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
   return (
     <div
       data-execution-panel="true"
-      className={
-        panelExpanded
-          ? "my-2 flex min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-surface-elevated/45"
-          : "my-1.5 min-w-0"
-      }
+      className="my-2 min-w-0 max-w-full"
     >
-      {collapsibleSummary && (
-        <div
-          className={
-            panelExpanded
-              ? "flex shrink-0 items-center justify-between gap-2 border-b border-border/65 bg-surface/55 px-3 py-1.5"
-              : "flex items-center"
-          }
-        >
-          <button
-            type="button"
-            aria-expanded={panelExpanded}
-            onClick={() => {
-              userToggledPanelRef.current = true;
-              setPanelExpanded((v) => !v);
-            }}
-            className={
-              panelExpanded
-                ? "inline-flex min-w-0 flex-1 items-center gap-1.5 text-left text-[12.5px] font-medium text-foreground/90 transition-colors hover:text-foreground"
-                : "group -ml-1.5 inline-flex max-w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[13px] text-muted transition-colors hover:bg-surface-hover/75 hover:text-foreground active:scale-[0.99]"
-            }
-          >
-            <ChevronRight
-              aria-hidden="true"
-              className={`size-3.5 shrink-0 text-subtle motion-safe:transition-transform ${
-                panelExpanded ? "rotate-90" : "group-hover:text-foreground"
-              }`}
-            />
-            {!panelExpanded && hasSteps && allStepsDone && (
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
-            )}
-            <span className={panelExpanded ? "" : "font-medium text-muted group-hover:text-foreground"}>
-              {summaryLabel}
+      {canToggle && (
+        <div className="flex min-w-0 items-center gap-1 text-[12.5px] text-subtle">
+          <button type="button" aria-expanded={panelExpanded}
+            onClick={() => setManualExpanded(!panelExpanded)}
+            title={isRunning ? "查看执行过程" : metrics.toolSummary || undefined}
+            className="group -ml-1.5 inline-flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left hover:bg-surface-hover/70 hover:text-foreground">
+            {isRunning && <span className="fc-pulse-dot size-1.5 shrink-0 rounded-full bg-current" />}
+            <span className="truncate">
+              {isRunning ? runningPhaseText || "正在执行" : summaryLabel}
+              {hasSteps && hasProcess && ` · ${doneCount}/${steps.length} 步`}
+              {metrics.toolCount > 0 && (isRunning || summaryLabel !== metrics.toolSummary) && ` · ${metrics.toolCount} 次工具调用`}
             </span>
-            {hasSteps && hasProcess && (
-              <span className="text-[12px] font-normal tabular-nums text-subtle">
-                · {doneCount}/{steps.length} 步
-              </span>
-            )}
-            {metrics.toolCount > 0 && (
-              <span className="text-[12px] font-normal tabular-nums text-subtle">
-                · {metrics.toolCount} 次工具调用
-              </span>
-            )}
-            {metrics.hasFailure && (
-              <span className="text-[11.5px] font-normal text-warning">· 部分调用未完成</span>
-            )}
-            {!panelExpanded && formattedDuration && (
-              <span className="font-mono text-[11.5px] tabular-nums text-subtle/85">
-                · {formattedDuration}
-              </span>
-            )}
+            {metrics.hasFailure && <span className="shrink-0 text-warning">部分调用未完成</span>}
+            {isRunning && elapsedSec > 0 && <span className="tabular-nums">{elapsedSec}s</span>}
+            {!isRunning && formattedDuration && <span className="tabular-nums">{formattedDuration}</span>}
+            <ChevronRight aria-hidden className={`size-3.5 shrink-0 motion-safe:transition-transform ${panelExpanded ? "rotate-90" : ""}`} />
           </button>
           {panelExpanded && hasProcess && (
-            <button
-              type="button"
-              onClick={() => setTallViewport((v) => !v)}
-              title={tallViewport ? "恢复紧凑过程高度" : "展开更大过程视野"}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
-            >
-              {tallViewport ? (
-                <Minimize2 className="h-3 w-3" />
-              ) : (
-                <Maximize2 className="h-3 w-3" />
-              )}
-              <span className="hidden sm:inline">{tallViewport ? "收紧" : "放大"}</span>
+            <button type="button" onClick={() => setTallViewport((v) => !v)}
+              title={tallViewport ? "恢复紧凑高度" : "放大执行过程"}
+              className="shrink-0 rounded-md p-1 hover:bg-surface-hover hover:text-foreground">
+              {tallViewport ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+            </button>
+          )}
+          {isRunning && onSyncThread && (
+            <button type="button" onClick={onSyncThread} title="同步状态"
+              className="ml-auto shrink-0 rounded-md p-1 hover:bg-surface-hover hover:text-foreground">
+              <RefreshCw className="size-3.5" />
             </button>
           )}
         </div>
@@ -393,7 +342,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
       {panelExpanded && hasSteps && (
         <div
           data-pinned-steps="true"
-          className={`shrink-0 bg-surface/80 ${hasProcess || isRunning ? "border-b border-border/70" : ""}`}
+          className="fc-reveal mt-1 overflow-hidden rounded-xl bg-surface-elevated/55"
         >
           <div className="flex items-center justify-between gap-2 px-3.5 py-2">
             <button
@@ -423,7 +372,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
             </button>
 
             <div className="flex shrink-0 items-center gap-2">
-              {!collapsibleSummary && hasProcess && (
+              {!canToggle && hasProcess && (
                 <button
                   type="button"
                   onClick={() => setTallViewport((v) => !v)}
@@ -521,7 +470,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
 
       {/* 下方独立过程滚动区：只在步骤下方滚动，不带动步骤列表；边缘滚完自然衔接整个会话列表 */}
       {panelExpanded && hasProcess && (
-        <div className="relative min-w-0">
+        <div className="fc-reveal relative mt-1 min-w-0 border-l border-border-strong/70">
           <div
             ref={processScrollRef}
             onScroll={handleProcessScroll}
@@ -554,7 +503,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
                           return (
                             <div
                               key={part.item.id}
-                              className="border-l border-border-strong/70 py-0.5 pl-3 text-[12.5px] leading-relaxed text-muted"
+                              className="py-0.5 pl-1 text-[12.5px] leading-relaxed text-muted"
                             >
                               <MarkdownRenderer
                                 content={part.item.text ?? ""}
@@ -566,7 +515,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
                         return (
                           <div
                             key={part.id}
-                            className="space-y-1.5 border-l border-border-strong/70 py-0.5 pl-3 text-[12.5px] leading-relaxed text-muted"
+                            className="space-y-1.5 py-0.5 pl-1 text-[12.5px] leading-relaxed text-muted"
                           >
                             {part.items.map((item) => (
                               <p key={item.id} className="whitespace-pre-wrap break-words">
@@ -610,7 +559,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
                   return (
                     <div
                       key={seg.item.id}
-                      className="border-l border-border-strong/70 py-0.5 pl-3 text-[12.5px] leading-relaxed text-muted"
+                      className="py-0.5 pl-1 text-[12.5px] leading-relaxed text-muted"
                     >
                       <MarkdownRenderer
                         content={seg.item.text}
@@ -637,52 +586,6 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
               <span>跟随最新</span>
             </button>
           )}
-        </div>
-      )}
-
-      {/* 执行中实时状态底栏 */}
-      {panelExpanded && isRunning && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-surface/60 px-3.5 py-1.5 text-[11.5px] text-muted">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className={`fc-pulse-dot h-1.5 w-1.5 shrink-0 rounded-full ${accentDotClass}`} />
-            <span className="truncate font-medium text-foreground/85">
-              {runningPhaseText || `${agentKind === "acp"?"ACP":agentKind === "agy" ? "AGY" : "Codex"} 正在执行任务…`}
-            </span>
-            {elapsedSec > 0 && (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle">
-                {elapsedSec >= 60
-                  ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s`
-                  : `${elapsedSec}s`}
-              </span>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {!hasSteps && hasProcess && (
-              <button
-                type="button"
-                onClick={() => setTallViewport((v) => !v)}
-                title={tallViewport ? "恢复紧凑过程高度" : "展开更大过程视野"}
-                className="rounded-md p-1 text-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
-              >
-                {tallViewport ? (
-                  <Minimize2 className="h-3 w-3" />
-                ) : (
-                  <Maximize2 className="h-3 w-3" />
-                )}
-              </button>
-            )}
-            {onSyncThread && (
-              <button
-                type="button"
-                onClick={onSyncThread}
-                title="从服务端同步当前会话最新状态"
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
-              >
-                <RefreshCw className="h-3 w-3" />
-                <span>同步</span>
-              </button>
-            )}
-          </div>
         </div>
       )}
     </div>

@@ -680,6 +680,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/auth/me", get(api_auth_me))
         .route("/api/push",post(push::register))
         .route("/api/bootstrap", get(api_bootstrap))
+        .route("/api/workflows", get(api_get_workflows).post(api_save_workflows))
         .route("/api/envs/{env_id}/connect", post(api_connect_env))
         .route("/api/envs/{env_id}/disconnect", post(api_disconnect_env))
         .route("/api/envs/{env_id}/projects", post(projects::save_project))
@@ -1059,7 +1060,26 @@ async fn api_list_threads(
         .list_threads_unified(&env_id, Value::Object(params))
         .await
     {
-        Ok(val) => json_ok(val),
+        Ok(mut val) => {
+            if let Ok(metas) = state.store.list_thread_meta(&env_id) {
+                let labels: HashMap<String, String> = metas
+                    .into_iter()
+                    .filter_map(|m| m.custom_label.filter(|l| !l.trim().is_empty()).map(|l| (m.thread_id, l)))
+                    .collect();
+                if !labels.is_empty() {
+                    if let Some(arr) = val.get_mut("data").and_then(|d| d.as_array_mut()) {
+                        for item in arr.iter_mut() {
+                            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                                if let Some(label) = labels.get(id) {
+                                    item["name"] = json!(label);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            json_ok(val)
+        }
         Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
     }
 }
@@ -1244,7 +1264,19 @@ async fn api_read_thread(
         .read_thread_unified(&env_id, &thread_id, true)
         .await
     {
-        Ok(val) => {
+        Ok(mut val) => {
+            if let Ok(metas) = state.store.list_thread_meta(&env_id) {
+                if let Some(label) = metas
+                    .into_iter()
+                    .find(|m| m.thread_id == thread_id)
+                    .and_then(|m| m.custom_label)
+                    .filter(|l| !l.trim().is_empty())
+                {
+                    if let Some(thread_obj) = val.get_mut("thread").and_then(|t| t.as_object_mut()) {
+                        thread_obj.insert("name".to_string(), json!(label));
+                    }
+                }
+            }
             let compact = query.compact.unwrap_or(false);
             let out = if compact || query.tail.is_some() {
                 compact_thread_response_for_mobile(val, query.tail, compact)
@@ -1344,11 +1376,30 @@ async fn api_fork_thread(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendTurnBody {
+    #[serde(default)]
     text: String,
     cwd: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     active_turn_id: Option<String>,
+    approval_policy: Option<String>,
+    sandbox_mode: Option<String>,
+    images: Option<Vec<String>>,
+    is_new_chat: Option<bool>,
+}
+
+fn build_companion_sandbox_policy(mode: Option<&str>, cwd: Option<&str>) -> Result<Option<Value>, String> {
+    match mode.unwrap_or("default") {
+        "" | "default" => Ok(None),
+        "read-only" => Ok(Some(json!({ "type": "readOnly" }))),
+        "workspace-write" => Ok(Some(json!({
+            "type": "workspaceWrite",
+            "writableRoots": cwd.map(|c| vec![c]).unwrap_or_default(),
+            "networkAccess": false,
+        }))),
+        "danger-full-access" => Ok(Some(json!({ "type": "dangerFullAccess" }))),
+        other => Err(format!("不支持的沙箱模式：{}", other)),
+    }
 }
 
 async fn api_send_turn(
@@ -1361,10 +1412,31 @@ async fn api_send_turn(
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
     let text = body.text.trim();
-    if text.is_empty() {
+    let mut input: Vec<Value> = Vec::new();
+    if !text.is_empty() {
+        input.push(json!({ "type": "text", "text": text }));
+    }
+    if let Some(images) = body.images.as_ref() {
+        if images.len() > 8 {
+            return json_err(StatusCode::BAD_REQUEST, "单次最多附带 8 张图片");
+        }
+        for url in images {
+            let u = url.trim();
+            if !u.starts_with("data:image/") || u.len() > 14_000_000 {
+                return json_err(StatusCode::BAD_REQUEST, "仅支持 10MB 以内的图片附件");
+            }
+            input.push(json!({ "type": "image", "url": u }));
+        }
+    }
+    if input.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "消息内容不能为空");
     }
-    let input = vec![json!({ "type": "text", "text": text })];
+
+    if let Some(policy) = body.approval_policy.as_deref() {
+        if !matches!(policy, "" | "default" | "on-request" | "never") {
+            return json_err(StatusCode::BAD_REQUEST, "不支持的审批策略");
+        }
+    }
 
     // 若当前已有运行中的 Turn 且是 Codex，优先尝试 turn/steer 追加
     if let Some(expected_turn_id) = body.active_turn_id.as_deref().filter(|s| !s.is_empty()) {
@@ -1402,6 +1474,11 @@ async fn api_send_turn(
         None => None,
     };
 
+    let sandbox_policy = match build_companion_sandbox_policy(body.sandbox_mode.as_deref(), cwd.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
+    };
+
     let mut codex_params = serde_json::Map::new();
     codex_params.insert("threadId".to_string(), json!(thread_id));
     codex_params.insert("input".to_string(), json!(input));
@@ -1413,6 +1490,12 @@ async fn api_send_turn(
     }
     if let Some(eff) = body.effort {
         codex_params.insert("effort".to_string(), json!(eff));
+    }
+    if let Some(policy) = body.approval_policy.as_deref().filter(|p| !p.is_empty() && *p != "default") {
+        codex_params.insert("approvalPolicy".to_string(), json!(policy));
+    }
+    if let Some(sp) = sandbox_policy {
+        codex_params.insert("sandboxPolicy".to_string(), sp);
     }
 
     match state
@@ -1426,9 +1509,211 @@ async fn api_send_turn(
         )
         .await
     {
-        Ok(val) => json_ok(val),
+        Ok(val) => {
+            if body.is_new_chat == Some(true) && !text.is_empty() {
+                let state_bg = state.clone();
+                let env_bg = env_id.clone();
+                let tid_bg = thread_id.clone();
+                let first_text = text.to_string();
+                tokio::spawn(async move {
+                    let Ok(Some(profile)) = state_bg.store.get_env_profile(&env_bg) else {
+                        return;
+                    };
+                    let kind_key = match profile.agent_kind {
+                        crate::storage::AgentKind::Codex => "codex",
+                        crate::storage::AgentKind::Agy => "agy",
+                        _ => return,
+                    };
+                    if let Ok(Some(raw_prefs)) = state_bg.store.get_preference("ui_preferences") {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&raw_prefs) {
+                            if parsed.pointer(&format!("/titleModels/{}", kind_key)) == Some(&json!(false)) {
+                                return;
+                            }
+                        }
+                    }
+                    if let Ok(metas) = state_bg.store.list_thread_meta(&env_bg) {
+                        if metas.iter().any(|m| m.thread_id == tid_bg && m.custom_label.as_deref().is_some_and(|l| !l.trim().is_empty())) {
+                            return;
+                        }
+                    }
+                    let Some(snap) = state_bg.manager.get_snapshot(&env_bg).await else {
+                        return;
+                    };
+                    let Some((model, effort)) = crate::commands::title::select_title_model(profile.agent_kind, &snap.models) else {
+                        return;
+                    };
+                    if let Ok(title) = crate::commands::title::summarize_title_inner(
+                        &state_bg.manager,
+                        &state_bg.diagnostics,
+                        &env_bg,
+                        &model,
+                        &effort,
+                        &first_text,
+                    )
+                    .await
+                    {
+                        let existing = state_bg
+                            .store
+                            .list_thread_meta(&env_bg)
+                            .ok()
+                            .and_then(|v| v.into_iter().find(|m| m.thread_id == tid_bg));
+                        if existing.as_ref().and_then(|m| m.custom_label.as_deref()).is_some_and(|l| !l.trim().is_empty()) {
+                            return;
+                        }
+                        let meta = crate::storage::ThreadLocalMeta {
+                            env_id: env_bg.clone(),
+                            thread_id: tid_bg.clone(),
+                            pinned: existing.as_ref().map(|m| m.pinned).unwrap_or(false),
+                            unread_completed: existing.as_ref().map(|m| m.unread_completed).unwrap_or(false),
+                            draft: existing.as_ref().map(|m| m.draft.clone()).unwrap_or_default(),
+                            custom_label: Some(title.clone()),
+                            updated_at: Utc::now().timestamp(),
+                        };
+                        let _ = state_bg.store.upsert_thread_meta(&meta);
+                        state_bg
+                            .manager
+                            .emit_notification(
+                                &env_bg,
+                                "thread/name/updated",
+                                json!({ "threadId": tid_bg, "threadName": title }),
+                            )
+                            .await;
+                    }
+                });
+            }
+            json_ok(val)
+        }
         Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
     }
+}
+
+const PREF_KEY_WORKFLOW_LIST: &str = "workflow.library.v1";
+const PREF_KEY_WORKFLOW_BOARDS: &str = "workflow.boards.v1";
+
+fn visible_env_ids_for_mobile(store: &LocalStore, lan: bool) -> std::collections::HashSet<String> {
+    store
+        .list_env_profiles()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !p.options.desktop_only && (!p.options.lan_only || lan))
+        .map(|p| p.id)
+        .collect()
+}
+
+fn flow_visible_to_mobile(flow: &Value, visible_envs: &std::collections::HashSet<String>) -> bool {
+    flow.get("steps")
+        .and_then(|s| s.as_array())
+        .map(|steps| {
+            steps.iter().all(|step| {
+                let env = step.get("env").and_then(|v| v.as_str()).unwrap_or("");
+                env == "web" || env == "human" || visible_envs.contains(env)
+            })
+        })
+        .unwrap_or(true)
+}
+
+async fn api_get_workflows(
+    axum::Extension(DirectLan(lan)): axum::Extension<DirectLan>,
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let visible = visible_env_ids_for_mobile(&state.store, lan);
+    let boards: Vec<Value> = state
+        .store
+        .get_preference(PREF_KEY_WORKFLOW_BOARDS)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| {
+            b.get("env")
+                .and_then(|v| v.as_str())
+                .map(|e| visible.contains(e))
+                .unwrap_or(false)
+        })
+        .collect();
+    let list: Vec<Value> = state
+        .store
+        .get_preference(PREF_KEY_WORKFLOW_LIST)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| flow_visible_to_mobile(f, &visible))
+        .collect();
+    json_ok(json!({ "boards": boards, "list": list }))
+}
+
+#[derive(Deserialize)]
+struct SaveWorkflowsBody {
+    boards: Option<Vec<Value>>,
+    list: Option<Vec<Value>>,
+}
+
+async fn api_save_workflows(
+    axum::Extension(DirectLan(lan)): axum::Extension<DirectLan>,
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SaveWorkflowsBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let visible = visible_env_ids_for_mobile(&state.store, lan);
+
+    if let Some(incoming_boards) = body.boards {
+        let mut hidden: Vec<Value> = state
+            .store
+            .get_preference(PREF_KEY_WORKFLOW_BOARDS)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|b| {
+                !b.get("env")
+                    .and_then(|v| v.as_str())
+                    .map(|e| visible.contains(e))
+                    .unwrap_or(false)
+            })
+            .collect();
+        for b in incoming_boards {
+            if b.get("env").and_then(|v| v.as_str()).is_some_and(|e| visible.contains(e)) {
+                hidden.push(b);
+            }
+        }
+        if let Ok(serialized) = serde_json::to_string(&hidden) {
+            let _ = state.store.set_preference(PREF_KEY_WORKFLOW_BOARDS, &serialized);
+        }
+    }
+
+    if let Some(incoming_list) = body.list {
+        let mut hidden: Vec<Value> = state
+            .store
+            .get_preference(PREF_KEY_WORKFLOW_LIST)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| !flow_visible_to_mobile(f, &visible))
+            .collect();
+        for f in incoming_list {
+            if flow_visible_to_mobile(&f, &visible) {
+                hidden.push(f);
+            }
+        }
+        if let Ok(serialized) = serde_json::to_string(&hidden) {
+            let _ = state.store.set_preference(PREF_KEY_WORKFLOW_LIST, &serialized);
+        }
+    }
+
+    json_ok(json!({ "ok": true }))
 }
 
 #[derive(Deserialize)]

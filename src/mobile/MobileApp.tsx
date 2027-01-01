@@ -1,7 +1,12 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {usePush,releasePush} from "./usePush";
 import { Overview } from "@/features/overview/Overview";
+import { PermissionPicker } from "@/features/models/PermissionPicker";
+import type { Board, Flow } from "@/features/overview/flows";
+import type { ThreadRuntimeSettings } from "@/stores/useAppStore";
 import { useLiveActivity } from "./useLiveActivity";
 import { MobileModelPicker, resolveModelChoice, type ModelChoice } from "./MobileModelPicker";
+import { MobileBoardView, MobileSquadView } from "./MobileBoardSheet";
 import { MobileProjectPicker } from "./MobileProjectPicker";
 import { reconcileThreads, upsertSummary } from "./threadList";
 import { useThreadDraft } from "@/hooks/useThreadDraft";
@@ -16,10 +21,14 @@ import {
   ArrowUp,
   ChevronDown,
   FolderPlus,
+  FolderTree,
   FileDiff,
   Gauge,
+  ImagePlus,
+  Maximize2,
   Menu,
   MessageSquarePlus,
+  Minimize2,
   Quote,
   Square,
   SquarePen,
@@ -234,6 +243,17 @@ export const MobileApp: React.FC = () => {
   const [canSaveProjects, setCanSaveProjects] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Record<string, string>>({});
   const [choices, setChoices] = useState<Record<string, ModelChoice>>({});
+  const [policies, setPolicies] = useState<
+    Record<string, Pick<ThreadRuntimeSettings, "approvalPolicy" | "sandboxMode">>
+  >({});
+  const [pendingImages, setPendingImages] = useState<
+    Array<{ id: string; name: string; dataUrl: string }>
+  >([]);
+  const [composerExpanded, setComposerExpanded] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [boards, setBoards] = useState<Board[]>([]);
+  const [flows, setFlows] = useState<Flow[]>([]);
+  const [loadingWorkflows, setLoadingWorkflows] = useState(false);
   const listRequests = useRef(new Map<string, number>());
   const [overview,setOverview]=useState(false);
   const [outcomes,setOutcomes]=useState<Record<string,string>>({});
@@ -1090,17 +1110,139 @@ export const MobileApp: React.FC = () => {
   }, [activeEnvId, activeThreadId, activeThread, activeProfile, isConnected, streamingDelta,
     clearNativeSelection, openThread, recordThread, projectPath]);
 
+  const loadWorkflows = useCallback(async () => {
+    setLoadingWorkflows(true);
+    try {
+      const data = await companionApi.getWorkflows();
+      setBoards(Array.isArray(data.boards) ? (data.boards as Board[]) : []);
+      setFlows(Array.isArray(data.list) ? (data.list as Flow[]) : []);
+    } catch {
+      // 兼容旧版 Mac 伴侣网关（尚无 /api/workflows）
+    } finally {
+      setLoadingWorkflows(false);
+    }
+  }, []);
+
+  const saveWorkflows = useCallback(async (nextBoards: Board[], nextFlows: Flow[]) => {
+    setBoards(nextBoards);
+    setFlows(nextFlows);
+    await companionApi.saveWorkflows({ boards: nextBoards, list: nextFlows });
+  }, []);
+
+  const handlePickImages = useCallback((files: FileList | File[] | null) => {
+    if (!files || !files.length) return;
+    const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (!list.length) return;
+    for (const file of list.slice(0, 8)) {
+      if (file.size > 10 * 1024 * 1024) {
+        setToast(`图片 ${file.name} 超过 10MB 限制`);
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === "string" ? reader.result : "";
+        if (!dataUrl.startsWith("data:image/")) return;
+        setPendingImages((prev) =>
+          prev.length >= 8
+            ? prev
+            : [...prev, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: file.name || "图片", dataUrl }]
+        );
+      };
+      reader.readAsDataURL(file);
+    }
+  }, []);
+
+  const handleLaunchBoardCard = useCallback(
+    async (card: Flow) => {
+      const step = card.steps[0];
+      if (!step) throw new Error("该卡片缺少执行步骤");
+      const envId = step.env;
+      const cwd = step.cwd || projectPath;
+      const promptText = step.literal
+        ? step.prompt
+        : step.prompt.replace(/\{\{输入\}\}/g, card.input || card.title);
+      const started = await companionApi.startThread(envId, cwd, step.model || undefined);
+      if (!started?.id) throw new Error("无法为卡片创建执行会话");
+      const policy = step.write
+        ? { approvalPolicy: "on-request", sandboxMode: "workspace-write" }
+        : { approvalPolicy: "on-request", sandboxMode: "read-only" };
+      await companionApi.sendTurn(envId, started.id, {
+        text: promptText,
+        cwd,
+        model: step.model || undefined,
+        ...policy,
+        isNewChat: true,
+      });
+      const updated = flows.map((f) =>
+        f.id === card.id
+          ? {
+              ...f,
+              state: "active" as const,
+              time: Date.now(),
+              results: {
+                ...f.results,
+                0: { state: "running" as const, thread: started.id, start: Date.now() },
+              },
+            }
+          : f
+      );
+      await saveWorkflows(boards, updated);
+      void loadThreads(envId);
+    },
+    [boards, flows, loadThreads, projectPath, saveWorkflows]
+  );
+
+  const handleLaunchSquad = useCallback(
+    async (name: string, goal: string, mode: "relay" | "parallel") => {
+      if (!activeEnvId || !projectPath) throw new Error("请先连接环境并选择项目目录");
+      const boardId = `${activeEnvId}:${projectPath.replace(/\/+$/, "") || "/"}`;
+      const steps =
+        mode === "relay"
+          ? [
+              { name: "执行实现", env: activeEnvId, cwd: projectPath, model: "", prompt: "{{输入}}", write: true },
+              { name: "代码审查", env: activeEnvId, cwd: projectPath, model: "", prompt: "请审查上一步的结果并指出风险：\n\n{{1}}", write: false },
+            ]
+          : [
+              { name: "方案 A", env: activeEnvId, cwd: projectPath, model: "", prompt: "{{输入}}", write: false },
+              { name: "方案 B", env: activeEnvId, cwd: projectPath, model: "", prompt: "{{输入}}", write: false, parallel: true },
+              { name: "综合汇总", env: activeEnvId, cwd: projectPath, model: "", prompt: "请综合对比前两份方案给出最终建议：\n\n方案 A：\n{{1}}\n\n方案 B：\n{{2}}", write: false },
+            ];
+      const newCard: Flow = {
+        id: crypto.randomUUID(),
+        boardId,
+        title: `${name} · ${goal.slice(0, 18)}`,
+        input: goal,
+        state: "draft",
+        time: Date.now(),
+        results: {},
+        steps,
+      };
+      const nextBoards = boards.some((b) => b.id === boardId)
+        ? boards
+        : [{ id: boardId, name: projectPath.split("/").pop() || "项目看板", env: activeEnvId, cwd: projectPath }, ...boards];
+      const nextFlows = [newCard, ...flows];
+      await saveWorkflows(nextBoards, nextFlows);
+      await handleLaunchBoardCard(newCard);
+    },
+    [activeEnvId, boards, flows, handleLaunchBoardCard, projectPath, saveWorkflows]
+  );
+
   const handleSend = async () => {
     const trimmedDraft = draft.trim();
-    if ((!trimmedDraft && mainQuotes.length === 0) || !activeEnvId || !isConnected || loadingThread || sending) return;
+    if ((!trimmedDraft && mainQuotes.length === 0 && pendingImages.length === 0) || !activeEnvId || !isConnected || loadingThread || sending) return;
     const text = formatQuotesForPrompt(mainQuotes, trimmedDraft);
     const snapshotQuotes = mainQuotes;
+    const snapshotImages = pendingImages;
     const envId = activeEnvId;
     const seq = openThreadSeqRef.current;
+    const isFirstChat = !activeThreadId;
+    const activePolicy = policies[draftKey] ?? { approvalPolicy: "default", sandboxMode: "default" };
     let target = activeThread ?? activeThreadSummary;
     setSending(true);
     setDraft("");
     setMainQuotes([]);
+    setPendingImages([]);
+    setComposerExpanded(false);
     try {
       if (!activeThreadId) {
         target = await companionApi.startThread(envId, projectPath, modelId);
@@ -1110,11 +1252,24 @@ export const MobileApp: React.FC = () => {
       if (!threadId) throw new Error("未找到当前会话");
       const cwd = activeThreadId ? projectPath : target?.cwd || projectPath;
       await companionApi.sendTurn(envId, threadId, {
-        text, cwd, activeTurnId,
-        ...(activeTurnId ? {} : { model: modelId, effort }),
+        text,
+        cwd,
+        activeTurnId,
+        images: snapshotImages.length > 0 ? snapshotImages.map((img) => img.dataUrl) : undefined,
+        isNewChat: isFirstChat,
+        ...(activeTurnId
+          ? {}
+          : {
+              model: modelId,
+              effort,
+              approvalPolicy: activePolicy.approvalPolicy,
+              sandboxMode: activePolicy.sandboxMode,
+            }),
       });
       if (target) {
-        const preview = (trimmedDraft || text).replace(/\s+/g, " ").slice(0, 120);
+        const preview =
+          (trimmedDraft || text).replace(/\s+/g, " ").slice(0, 120) ||
+          (snapshotImages.length > 0 ? `[图片 ×${snapshotImages.length}]` : "");
         recordThread(envId, {
           ...target, cwd: cwd || "", updatedAt: Date.now(),
           name: target.name === "(untitled)" ? null : target.name,
@@ -1122,7 +1277,9 @@ export const MobileApp: React.FC = () => {
         });
       }
       if (!activeThreadId) {
-        setChoices((prev) => ({ ...prev, [JSON.stringify([envId, threadId])]: { model: modelId, effort } }));
+        const nextKey = JSON.stringify([envId, threadId]);
+        setChoices((prev) => ({ ...prev, [nextKey]: { model: modelId, effort } }));
+        setPolicies((prev) => ({ ...prev, [nextKey]: activePolicy }));
       }
       void loadThreads(envId);
       if (activeEnvIdRef.current === envId && activeThreadIdRef.current === activeThreadId &&
@@ -1132,6 +1289,7 @@ export const MobileApp: React.FC = () => {
     } catch (err) {
       setDraft(trimmedDraft);
       setMainQuotes(snapshotQuotes);
+      setPendingImages(snapshotImages);
       setToast(err instanceof Error ? err.message : "发送失败");
     } finally {
       setSending(false);
@@ -1427,13 +1585,25 @@ export const MobileApp: React.FC = () => {
   const mobileMarkdownMedia = useMemo<MarkdownMediaContextValue>(
     () => ({
       allowExternalImages: true,
+      openExternalUrl: (url: string) => {
+        const trimmed = url.trim();
+        if (!trimmed) return;
+        if (isStandaloneMobileApp()) {
+          void openUrl(trimmed).catch(() => {
+            window.open(trimmed, "_blank", "noopener,noreferrer");
+          });
+        } else {
+          window.open(trimmed, "_blank", "noopener,noreferrer");
+        }
+      },
       resolveLocalImage:
         activeEnvId && isConnected
           ? async (target: string) => {
               const root = projectPath || "/";
-              const full = target.startsWith("/")
-                ? target
-                : `${root.replace(/\/$/, "")}/${target}`;
+              const full =
+                target.startsWith("/") || target.startsWith("~/")
+                  ? target
+                  : `${root.replace(/\/$/, "")}/${target}`;
               const cacheKey = `${activeEnvId}:${full}`;
               const cached = mobileImageCacheRef.current.get(cacheKey);
               if (cached) return cached;
@@ -1563,16 +1733,45 @@ export const MobileApp: React.FC = () => {
 
         <Overview open={overview} onChange={setOverview}
           extra={push.available?<div className="py-2 text-xs"><button disabled={push.busy} className="fc-action" onClick={()=>void push.toggle()}>{push.busy?"正在调节…":push.enabled?"关闭 iOS 状态推送":"开启 iOS 状态推送"}</button>{push.error&&<p className="mt-1 text-danger">{push.error}</p>}</div>:undefined}
+          board={
+            <MobileBoardView
+              profiles={profiles}
+              snapshots={snapshots}
+              projectsByEnv={projectsByEnv}
+              activeEnvId={activeEnvId}
+              activeCwd={projectPath}
+              boards={boards}
+              flows={flows}
+              loading={loadingWorkflows}
+              onSaveFlows={saveWorkflows}
+              onLaunchCard={handleLaunchBoardCard}
+              onOpenThread={(envId, tid) => selectTask(envId, tid)}
+            />
+          }
+          squad={
+            <MobileSquadView
+              profiles={profiles}
+              snapshots={snapshots}
+              activeEnvId={activeEnvId}
+              activeCwd={projectPath}
+              flows={flows}
+              onLaunchSquad={handleLaunchSquad}
+              onOpenThread={(envId, tid) => selectTask(envId, tid)}
+            />
+          }
           sources={profiles.map(profile=>({profile,state:snapshots[profile.id]?.state??"disconnected",
             threads:(threadsByEnv[profile.id]??[]).map(t=>outcomes[profile.id+":"+t.id]==="failed"?{...t,status:"failed"}:t),
             requests:pendingApprovals.filter(r=>r.envId===profile.id),limits:snapshots[profile.id]?.rateLimits,
             unread:(id:string)=>outcomes[profile.id+":"+id]==="unread"
           }))}
-          onOpen={()=>{for(const p of profiles)if(snapshots[p.id]?.state==="connected")void loadThreads(p.id)}}
+          onOpen={()=>{for(const p of profiles)if(snapshots[p.id]?.state==="connected")void loadThreads(p.id);void loadWorkflows();}}
           onRefresh={async()=>{
-            await Promise.all(profiles.filter(p=>snapshots[p.id]?.state==="connected").map(async p=>{
-              await Promise.all([loadThreads(p.id),companionApi.refreshRateLimits(p.id).catch(()=>null)]);
-            }));await loadBootstrap();
+            await Promise.all([
+              ...profiles.filter(p=>snapshots[p.id]?.state==="connected").map(async p=>{
+                await Promise.all([loadThreads(p.id),companionApi.refreshRateLimits(p.id).catch(()=>null)]);
+              }),
+              loadWorkflows(),
+            ]);await loadBootstrap();
           }}
           onRespond={async(req,result)=>{
             await companionApi.respondApproval(req.envId,req.rawId,result);
@@ -1613,6 +1812,15 @@ export const MobileApp: React.FC = () => {
             {(activeSideThreadId || sideQuotes.length > 0) && (
               <span className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-accent" />
             )}
+          </button>
+          <button
+            type="button"
+            disabled={!isConnected || !projectPath}
+            onClick={() => projectPath && void handleOpenFile(projectPath)}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-muted active:bg-surface-hover disabled:opacity-35"
+            aria-label="浏览项目文件"
+          >
+            <FolderTree className="h-4.5 w-4.5" />
           </button>
           <button
             type="button"
@@ -1730,7 +1938,31 @@ export const MobileApp: React.FC = () => {
           </div>
         )}
 
-        <div className="fc-composer-card mx-auto max-w-2xl rounded-[18px] border border-border-strong/75 bg-surface p-2">
+        <div className="fc-composer-card mx-auto max-w-2xl rounded-[20px] border border-border-strong/75 bg-surface p-2">
+          {/* 图片附件缩略图条 */}
+          {pendingImages.length > 0 && (
+            <div className="mb-1.5 flex flex-wrap gap-2 px-1 pt-0.5">
+              {pendingImages.map((img) => (
+                <div
+                  key={img.id}
+                  className="relative h-14 w-14 overflow-hidden rounded-xl border border-border bg-background"
+                >
+                  <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
+                  <button
+                    type="button"
+                    aria-label={`移除图片 ${img.name}`}
+                    onClick={() =>
+                      setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
+                    }
+                    className="absolute top-0.5 right-0.5 grid size-5 place-items-center rounded-full bg-black/65 text-white"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* 主输入框多条引用芯片 */}
           {mainQuotes.length > 0 && (
             <div className="mb-1.5 space-y-1.5 px-1 pt-0.5">
@@ -1777,50 +2009,112 @@ export const MobileApp: React.FC = () => {
             </div>
           )}
 
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={draft}
-            disabled={!isConnected}
-            onCompositionStart={() => {
-              isComposingRef.current = true;
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              handlePickImages(e.target.files);
+              e.target.value = "";
             }}
-            onCompositionEnd={() => {
-              isComposingRef.current = false;
-            }}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !isComposingRef.current && e.keyCode !== 229) {
-                // 桌面测试或外接键盘 Enter 发送；移动端虚拟键盘同样可用
-                e.preventDefault();
-                void handleSend();
-              }
-            }}
-            placeholder={
-              !isConnected
-                ? "当前环境未连接，点击左上角菜单连接…"
-                : mainQuotes.length > 0
-                  ? "针对上述引用继续提问…"
-                  : activeTurnId
-                    ? "任务执行中，输入内容可直接追加指令…"
-                    : isNewChat ? "有什么可以帮你？" : "给 Agent 下达任务…"
-            }
-            className={`w-full resize-none bg-transparent px-2 py-1 text-[16px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-50 ${isNewChat ? "min-h-12" : ""}`}
           />
 
-          <div className="mt-1 flex items-center justify-between gap-1 px-1">
-            {isConnected && (
-              <MobileModelPicker
-                selection={selection}
-                disabled={loadingThread || sending || !!activeTurnId}
-                onChange={(choice) => setChoices((prev) => ({ ...prev, [draftKey]: choice }))}
-              />
+          <div className="relative">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={draft}
+              disabled={!isConnected}
+              onPaste={(e) => {
+                const imgs = Array.from(e.clipboardData?.items ?? [])
+                  .filter((it) => it.type.startsWith("image/"))
+                  .map((it) => it.getAsFile())
+                  .filter((f): f is File => f !== null);
+                if (imgs.length > 0) {
+                  e.preventDefault();
+                  handlePickImages(imgs);
+                }
+              }}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+              }}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !isComposingRef.current && e.keyCode !== 229) {
+                  // 桌面测试或外接键盘 Enter 发送；移动端虚拟键盘同样可用
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              placeholder={
+                !isConnected
+                  ? "当前环境未连接，点击左上角菜单连接…"
+                  : mainQuotes.length > 0
+                    ? "针对上述引用继续提问…"
+                    : activeTurnId
+                      ? "任务执行中，输入内容可直接追加指令…"
+                      : isNewChat ? "有什么可以帮你？" : "给 Agent 下达任务…"
+              }
+              className={`w-full resize-none bg-transparent py-1 pr-8 pl-2 text-[16px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-50 ${isNewChat ? "min-h-12" : ""}`}
+            />
+            {isConnected && (draft.length > 48 || draft.includes("\n")) && (
+              <button
+                type="button"
+                onClick={() => setComposerExpanded(true)}
+                aria-label="展开长文编辑"
+                className="absolute top-1 right-1 rounded-lg p-1.5 text-subtle active:bg-surface-hover active:text-foreground"
+              >
+                <Maximize2 className="size-3.5" />
+              </button>
             )}
+          </div>
+
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-1 px-1">
+            <div className="flex min-w-0 flex-1 items-center gap-0.5">
+              {isConnected && (
+                <button
+                  type="button"
+                  disabled={loadingThread || sending}
+                  onClick={() => imageInputRef.current?.click()}
+                  aria-label="添加图片附件"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted active:bg-surface-hover active:text-foreground disabled:opacity-45"
+                >
+                  <ImagePlus className="size-4" />
+                </button>
+              )}
+              {isConnected && activeProfile?.agentKind !== "acp" && (
+                <PermissionPicker
+                  agy={activeProfile?.agentKind === "agy"}
+                  running={Boolean(activeTurnId)}
+                  settings={
+                    policies[draftKey] ?? { approvalPolicy: "default", sandboxMode: "default" }
+                  }
+                  config={
+                    (activeSnap?.config?.config as Record<string, unknown> | undefined) ?? null
+                  }
+                  onChange={(policy) =>
+                    setPolicies((prev) => ({ ...prev, [draftKey]: policy }))
+                  }
+                />
+              )}
+              {isConnected && (
+                <MobileModelPicker
+                  selection={selection}
+                  disabled={loadingThread || sending || !!activeTurnId}
+                  onChange={(choice) => setChoices((prev) => ({ ...prev, [draftKey]: choice }))}
+                />
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setStatusSheetOpen(true)}
               aria-label="查看环境与额度"
-              className="ml-auto inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] text-muted active:bg-surface-hover"
+              className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] text-muted active:bg-surface-hover"
             >
               <Gauge className="size-4 text-muted" />
               {remainingPct !== null && (
@@ -1841,9 +2135,14 @@ export const MobileApp: React.FC = () => {
               )}
               <button
                 type="button"
-                disabled={!isConnected || loadingThread || sending || (!draft.trim() && mainQuotes.length === 0)}
+                disabled={
+                  !isConnected ||
+                  loadingThread ||
+                  sending ||
+                  (!draft.trim() && mainQuotes.length === 0 && pendingImages.length === 0)
+                }
                 onClick={() => void handleSend()}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-opacity active:opacity-85 disabled:opacity-35"
+                className="fc-send inline-flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-all active:scale-95 disabled:opacity-35"
                 aria-label="发送"
               >
                 <ArrowUp className="h-4 w-4 stroke-[2.5]" />
@@ -1851,6 +2150,67 @@ export const MobileApp: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* 移动端长文展开编辑 Sheet */}
+        {composerExpanded && (
+          <div className="fixed inset-0 z-50 flex flex-col justify-end">
+            <div
+              className="fc-scrim-in fixed inset-0 bg-black/45 backdrop-blur-[2px]"
+              onClick={() => setComposerExpanded(false)}
+              aria-hidden="true"
+            />
+            <div
+              className="fc-sheet-up relative z-10 flex h-[78dvh] flex-col rounded-t-3xl border-t border-border bg-background p-4 shadow-2xl"
+              style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 14px)" }}
+            >
+              <div className="mx-auto mb-3 h-1 w-9 shrink-0 rounded-full bg-border-strong/80" />
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-sm font-semibold text-foreground">长文编辑</span>
+                <button
+                  type="button"
+                  onClick={() => setComposerExpanded(false)}
+                  aria-label="收起长文编辑"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted active:bg-surface-hover"
+                >
+                  <Minimize2 className="size-3.5" />
+                  收起
+                </button>
+              </div>
+              <textarea
+                autoFocus
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    setComposerExpanded(false);
+                  } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder="输入详细任务说明…"
+                className="min-h-0 flex-1 resize-none rounded-2xl border border-border bg-surface p-3 text-[15px] leading-relaxed text-foreground outline-none focus:border-accent"
+              />
+              <div className="mt-3 flex items-center justify-between">
+                <span className="text-xs text-subtle">{draft.length} 字</span>
+                <button
+                  type="button"
+                  disabled={
+                    !isConnected ||
+                    loadingThread ||
+                    sending ||
+                    (!draft.trim() && mainQuotes.length === 0 && pendingImages.length === 0)
+                  }
+                  onClick={() => void handleSend()}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-xs font-semibold text-accent-fg disabled:opacity-40"
+                >
+                  <ArrowUp className="size-3.5" />
+                  发送
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {isNewChat && (
           <div className="mx-auto mt-2 flex max-w-2xl items-center px-2 pb-8 text-[13px] text-muted">
             {!isConnected ? "从左上角菜单连接工作环境" : (
@@ -1967,6 +2327,8 @@ export const MobileApp: React.FC = () => {
         loading={fileSheetLoading}
         error={fileSheetError}
         file={fileSheetData}
+        replyTurns={currentTurns}
+        cwd={projectPath}
         rawUrl={fileSheetRawUrl}
         onDownloadRaw={async () => {
           if (!activeEnvId || !fileSheetData) return;

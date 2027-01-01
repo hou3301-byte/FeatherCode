@@ -1,3 +1,4 @@
+import { titleModel } from "@/services/titleModel";
 import React, { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
@@ -70,6 +71,7 @@ const navigation = [
   ["appearance", "外观", Palette, "主题 字号 宽度 代码 字体 深色 浅色"],
   ["alerts", "通知", Bell, "提醒 macOS 审批 消息"],
   ["environments", "Agent 与环境", Server, "账号 SSH 主机 Codex AGY ACP 远程连接 模型 目录 保活 工作"],
+  ["tools", "工具模型", Activity, "Codex AGY 标题 总结 Luna Helium 思考"],
   ["extension", "浏览器扩展", Puzzle, "安装 Chrome Edge ChatGPT 网页 工作流 交接"],
   ["schedule", "定时任务", Clock3, "自动化 每天 每周 计划"],
   ["companion", "远程访问", Smartphone, "手机 伴侣 配对 二维码 中继 局域网 iOS"],
@@ -103,6 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRefreshDiagnostics,
   onClearDiagnostics,
 }) => {
+  const runtimes = useAppStore((s) => s.envStates);
   const [tab, setTab] = useState<SettingsTab>("environments");
   const [query, search] = useState("");
   const [deleting, confirm] = useState(false);
@@ -760,6 +763,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </>
               )}
+              {tab === "tools" && (
+                <>
+                  <h3 className="studio-caption">自动总结会话标题</h3>
+                  <div className="pref-group">
+                    {(["codex", "agy"] as const).map(kind => (
+                      <label key={kind}>
+                        <span>
+                          <span className="studio-row"><AgentIcon kind={kind} className="size-4" />
+                            {kind === "codex" ? "Codex · GPT-5.6-Luna" : "AGY · Gemini Helium"}
+                          </span>
+                          <small>最低思考</small>
+                        </span>
+                        <Toggle checked={preferences.titleModels?.[kind] !== false}
+                          onChange={enabled=>void onUpdatePreferences({titleModels:{...preferences.titleModels,[kind]:enabled}})} />
+                      </label>
+                    ))}
+                  </div>
+                  <p className="my-4 text-xs leading-5 text-muted">
+                    每次新对话首次发送成功后，用同一环境的工具模型总结标题，额外消耗一次调用。
+                    仅使用首条文字的前 1200 个字符，标题保存在本机。模型不可用时沿用原来的摘要。
+                  </p>
+                  <h3 className="studio-caption">各环境可用性</h3>
+                  <div className="pref-group">
+                    {profiles.filter(p=>p.agentKind!=="acp").map(p=>{
+                      const runtime=runtimes[p.id];
+                      const selected=titleModel(p.agentKind,runtime?.models??[]);
+                      return <div key={p.id} className="studio-row justify-between">
+                        <span>{p.name}</span><span className="text-xs text-muted">
+                          {runtime?.connectionState!=="connected"?"连接后检查":selected?selected.model+" · "+selected.effort:"未提供指定模型或思考档位"}
+                        </span>
+                      </div>;
+                    })}
+                  </div>
+                </>
+              )}
               {tab === "alerts" && (
                 <>
                   <h3 className="studio-caption">系统通知</h3>
@@ -808,7 +846,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ],
                     [
                       "模型调用",
-                      "只有发送消息、启动工作流或启用定时任务才会触发调用。工作账号的步骤结果不能跨环境交接。",
+                      "发送消息、启动卡片或小队、执行定时任务会触发调用。开启工具模型后，新会话会额外调用一次生成标题。工作账号的步骤结果不能跨环境交接。",
                     ],
                     ["登录与凭证", "由官方 CLI 管理登录，应用不读取登录文件、SSH 私钥或浏览器 Cookie。"],
                     ["远程访问", "手机访问默认在新环境关闭。启用局域网后，指定私网地址只接受加密连接。"],

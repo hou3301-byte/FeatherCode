@@ -1,7 +1,7 @@
 # FeatherCode 开发进度跟踪 (PROGRESS.md)
 
 ## 当前阶段
-**阶段六：打包与交付（已完成）**
+**v0.4.1 全线发布（macOS DMG / 本机应用 / GitHub Release / 官网 / iOS TestFlight）**
 
 ## 已完成事项
 - [x] **阶段一（调研与技术验证）**：
@@ -88,6 +88,11 @@
   - **分组可搜索设置与稳定性修复**：重设计分组导航可搜索设置弹窗，集中管理本机/远端环境与浏览器扩展；修复多窗口事件同步与移动端断连残留会话刷新问题。
   - **v0.3.14 打包、本地覆盖安装与全链路发布**：完成全量健康检查与隔离 Chromium 联调，产出 `FeatherCode.app`（`15.32 MiB`）与 `FeatherCode_0.3.14_aarch64.dmg`（`9.45 MiB`，SHA-256 `b513df7ec2ac448312f2cf6b67a3a4c030f1a75db2827493bb25dff9f38f0331`），覆盖安装本机 `/Applications/FeatherCode.app`（旧版 `0.3.11` 已备份），并完成 GitHub Release `v0.3.14` 与官网公开下载全链路验收。
 
+- [x] **2027-01-01 桌面对话体验更新（基于 v0.3.14）**
+  - 输入框内用一个权限菜单选择请求确认、自动模式或完全访问。保留原有会话配置，完全访问需单独确认。AGY 权限切换失败会阻止本轮提交。
+  - 支持展开编辑长消息、输入建议键盘跟随、运行中折叠过程、正文直接引用与侧边追问。提问卡展示选项说明，右侧面板收起时宽窗口提供工具快捷栏。
+  - 已构建本地预览应用并验证签名。未覆盖已安装应用、更新 DMG 或发布新版本。下方 v0.3.14 的交付记录指已发布版本。
+
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 2. **iOS 后台推送与实时活动真机验证**：需 Apple Developer 签名、APNs Key 与运行独立 `scripts/apns-provider.mjs` 提供程序后在真机完成端到端验收；当前已完成 Rust/Swift/TS 编译与离线逻辑测试。
@@ -95,7 +100,7 @@
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.14_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.1_aarch64.dmg`
 - ChatGPT 网页交接扩展源码：`extensions/chatgpt/`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
@@ -103,3 +108,24 @@
 - 一键健康检查：`scripts/health-check.sh`
 - 一键 macOS 打包：`scripts/package-macos.sh`
 - Codex 协议同步：`scripts/sync-codex-protocol.sh`
+
+## 2027-01-01 项目看板与工具模型更新（本地预览）
+
+- 回复以图片画廊和可打开的文件卡片展示交付物，支持放大、复制路径及重试。左右侧栏、项目折叠、Agent 选中标记和会话区域均加入过渡。
+- 重做任务中心。看板支持新建项目看板、快速加卡、拖动执行、退回修改、手动验收和确认后顺序执行。任务页集中处理正在运行、需回答、异常和未读会话。
+- 原工作流入口改为小队。支持接力、并行、逐步确认与网页协作。保留旧模板、自定义步骤和历史，修复默认选入其他环境、默认并行引用同组结果以及删除成员留下无效索引的问题。
+- 实测 Codex 模型列表提供 GPT-5.6-Luna，AGY 提供 Gemini Helium (Low)。新对话按环境生成本地标题，设置中可分别关闭。详见 ADR-011。
+
+## 2027-01-01 图片灯箱切图、即时悬停提示与右侧双栏工具（本地预览）
+
+- **对话多图灯箱切换**：新增 `ReplyImageScope` 与 `PreviewImageGallery`，按当前会话回复顺序解析跨轮次图片（跳过用户输入、过程解说、行内代码与未许可外链，并去重）；放大查看支持左右箭头与 `←`/`→` 切换并自动重置缩放，从右侧文件预览放大本会话产物图也可无缝切换。
+- **即时悬停说明（`InstantHints`）**：全局捕获 `[title]` 控件，鼠标移入或键盘聚焦立即展示自定义提示框并临时抑制系统原生延迟气泡，移出或移除节点后恢复原 `title`；支持 `title` 动态变化更新与窄窗口防换行。
+- **Alma 风格右侧工具栏与全窗口模式**：新增可拖拽调宽、可折叠且不重建预览区的 `InspectorSplit`，将「文件」与「变更」升级为左右分栏结构；顶部重构为图标标签栏并新增固定当前工具（防止收到变更自动切走）、铺满窗口（`⌥⌘F` / `Esc` 还原，自动避让 macOS 红绿灯）以及文件树搜索/一键折叠/隐藏点文件控制。
+- **标题总结时机核对**：确认维持桌面新对话首条文字消息被引擎接受后立即后台总结（取前 1200 字符，不等首轮回复结束；纯图片首发、既有会话与手动命名跳过）。
+- **消息具体时间（Alma 逻辑）与回复链接修复**：
+  - 在桌面主对话、侧边追问与移动端对话流的每条提问和回答下方展示具体时间：当天显示 `HH:mm`，同年跨日显示 `MM-DD HH:mm`，跨年显示 `YYYY-MM-DD HH:mm`，悬停即刻显示精确到秒的完整日期时间 `YYYY-MM-DD HH:mm:ss`；补齐实时事件、AGY 轮次快照及 Codex UUIDv7 历史回退时间戳。
+  - 修复 Tauri 能力配置 `src-tauri/capabilities/default.json` 中 `opener:allow-open-url` 仅放行 `https://chatgpt.com/` 导致回复内网页/邮件链接无法点击打开的问题，扩展为仅放行安全协议 `https://*`、`http://*`、`mailto:*`，并补齐回复内 `~/` 路径链接解析。
+- **文件树与变更列表右键菜单**：新增 `FileContextMenu` 与 Rust `reveal_in_finder` 命令（`open -R` 参数数组调用，严格校验路径），在右侧文件树（目录/文件/搜索结果）、变更列表与 Git 变更文件行右键支持「复制路径」「复制相对路径」「在访达中打开」（远程不可定位路径自动禁用提示）。
+- **iOS / 移动端全量功能与 Alma 设计对齐**：
+  - 伴侣网关补齐 `customLabel` 标题同步、三档权限参数（`approvalPolicy` / `sandboxMode`）、图片附件上传、新会话后台自动触发工具模型标题总结，以及受环境隔离保护的 `/api/workflows` 看板与小队同步接口。
+  - 移动端全面对齐：输入框集成三档 `PermissionPicker`、图片选图/粘贴上传与长文展开编辑；主对话与侧边追问补齐 `ReplyImageScope` 跨轮多图灯箱切换、文件预览画廊切换、流式回复自动折叠过程、提问/回答具体时间与外部链接原生打开；侧栏改用 `ProjectFold` 临界阻尼弹簧折叠与平滑滑入动效，所有底部抽屉升级 Alma 顶把手与弹起动画；顶栏新增项目文件浏览入口，文件/变更抽屉补齐复制路径与目录搜索/隐藏点文件；任务中心新增与桌面实时共享的「看板（`MobileBoardView`）」与「小队（`MobileSquadView`）」标签页。

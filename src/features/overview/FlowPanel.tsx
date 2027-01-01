@@ -34,6 +34,8 @@ import { ApprovalBanner } from "@/features/approvals/ApprovalBanner";
 import { AgentIcon } from "@/components/AgentIcon";
 import {
   groupStart,
+  launchIssue,
+  projectPath,
   instruction,
   makeFlow,
   manual,
@@ -50,18 +52,11 @@ import {
   type Step,
 } from "./flows";
 
-export function templates() {
+export function templates(env?: string, path?: string) {
   const s = useAppStore.getState();
-  const base = s.activeEnvId ?? s.envProfiles[0]?.id ?? "human";
-  const agy = s.envProfiles.find((p) => p.agentKind === "agy" && !p.options?.work)?.id ?? base;
-  const other = s.envProfiles.find((p) => p.id !== base && !p.options?.work)?.id ?? base;
+  const base = env || s.activeEnvId || s.envProfiles[0]?.id || "";
   const create = (e: string, name: string, prompt: string) =>
-    step(
-      e,
-      s.selectedProjectPathByEnv[e] || s.envProfiles.find((p) => p.id === e)?.defaultCwd || "",
-      name,
-      prompt,
-    );
+    step(e, manual(e) ? "" : (path ?? projectPath(e)), name, prompt);
   return [
     { title: "空白任务", input: "", steps: [create(base, "执行任务", "{{输入}}")] },
     {
@@ -69,7 +64,7 @@ export function templates() {
       input: "",
       steps: [
         create(base, "起草", "请完成以下任务，直接给出初稿。\n{{输入}}"),
-        create(other, "独立复核", "对照需求核查初稿并给出修订版。\n需求\n{{输入}}\n初稿\n{{1}}"),
+        create(base, "独立复核", "对照需求核查初稿并给出修订版。\n需求\n{{输入}}\n初稿\n{{1}}"),
       ],
     },
     {
@@ -77,7 +72,7 @@ export function templates() {
       input: "",
       steps: [
         create(base, "分析可行性", "分析可行性和代价。\n{{输入}}"),
-        { ...create(other, "识别风险", "独立分析风险与替代方案。\n{{输入}}"), parallel: true },
+        { ...create(base, "识别风险", "独立分析风险与替代方案。\n{{输入}}"), parallel: true },
         create(base, "汇总结论", "根据以下两份分析给出建议。\n{{1}}\n\n{{2}}"),
       ],
     },
@@ -86,13 +81,13 @@ export function templates() {
       input: "",
       steps: [
         create(
-          agy,
+          base,
           "剧情设计",
           "结合项目中的大纲和人物设定，为本章生成完整写作包。直接输出写作包全文。\n{{输入}}",
         ),
         create("web", "撰写正文", "请按照写作包写出本章正文，只输出正文。\n{{1}}"),
         {
-          ...create(agy, "复核正文", "对照之前的写作包和项目设定，复核本章正文并列出修改建议。\n{{2}}"),
+          ...create(base, "复核正文", "对照之前的写作包和项目设定，复核本章正文并列出修改建议。\n{{2}}"),
           reuse: 0,
         },
       ],
@@ -227,10 +222,7 @@ function StepEditor({
               edit({
                 env,
                 thread: undefined,
-                cwd:
-                  useAppStore.getState().selectedProjectPathByEnv[env] ||
-                  profiles.find((p) => p.id === env)?.defaultCwd ||
-                  "",
+                cwd: projectPath(env),
                 model: "",
                 write: false,
                 reuse: undefined,
@@ -312,7 +304,13 @@ function StepEditor({
           <input
             type="checkbox"
             checked={!!s.parallel}
-            onChange={(e) => edit({ parallel: e.target.checked, reuse: undefined })}
+            onChange={(e) =>
+              edit({
+                parallel: e.target.checked,
+                reuse: undefined,
+                prompt: e.target.checked && s.prompt === "{{" + i + "}}" ? "{{输入}}" : s.prompt,
+              })
+            }
           />
           与上一步并行
         </label>
@@ -425,10 +423,9 @@ export function Editor({
         ...s,
         thread: j === 0 ? s.thread : undefined,
         parallel: j > 0 && s.parallel,
-        reuse: s.reuse === undefined ? undefined : order.indexOf(s.reuse),
-        prompt: s.prompt.replace(
-          /\{\{(\d+)\}\}/g,
-          (_, key) => "{{" + (order.indexOf(Number(key) - 1) + 1) + "}}",
+        reuse: s.reuse === undefined || !order.includes(s.reuse) ? undefined : order.indexOf(s.reuse),
+        prompt: s.prompt.replace(/\{\{(\d+)\}\}/g, (_, key) =>
+          order.includes(Number(key) - 1) ? "{{" + (order.indexOf(Number(key) - 1) + 1) + "}}" : "{{输入}}",
         ),
       };
     });
@@ -436,24 +433,20 @@ export function Editor({
     focus(to >= 0 ? to : Math.min(i, steps.length - 1));
   }
   async function commit(mode: "draft" | "template" | "active") {
-    const issue = validate(f, profiles);
-    if (!f.title.trim() || (mode === "active" && issue)) return setError(issue || "请填写名称");
-    if (
-      mode === "active" &&
-      f.steps.some(
-        (s) => !manual(s.env) && useAppStore.getState().envStates[s.env]?.connectionState !== "connected",
-      )
-    )
-      return setError("请先连接所选环境");
-    if (mode === "active" && !f.input.trim() && f.steps.some((s) => s.prompt.includes("{{输入}}")))
-      return setError("请填写任务输入");
+    const issue = mode === "active" ? launchIssue(f) : validate(f, profiles);
+    if (issue && (mode !== "draft" || !f.title.trim())) return setError(issue);
     busy(true);
     try {
       const item: Flow =
         mode === "template"
           ? {
               ...makeFlow(
-                { title: f.title, input: "", steps: f.steps.map((s) => ({ ...s, thread: undefined })) },
+                {
+                  boardId: f.boardId,
+                  title: f.title,
+                  input: "",
+                  steps: f.steps.map((s) => ({ ...s, thread: undefined })),
+                },
                 "template",
               ),
               id: initial.state === "template" ? f.id : crypto.randomUUID(),
@@ -483,12 +476,12 @@ export function Editor({
         />
         <button
           className="studio-btn"
-          title="模板不保存本次输入和已有会话"
+          title="小队不保存本次输入和已有会话"
           disabled={saving}
           onClick={() => void commit("template")}
         >
           <Layers />
-          保存模板
+          保存小队
         </button>
         {initial.state !== "template" && (
           <>
@@ -515,6 +508,17 @@ export function Editor({
             value={f.input}
             onChange={(e) => set({ ...f, input: e.target.value })}
           />
+          {f.attachments?.map((path) => (
+            <button
+              key={path}
+              className="studio-btn mt-1 max-w-full"
+              title="移除附件"
+              onClick={() => set({ ...f, attachments: f.attachments?.filter((x) => x !== path) })}
+            >
+              <span className="truncate">{path.split("/").pop()}</span>
+              <Trash2 />
+            </button>
+          ))}
           <h3 className="studio-caption mt-6">执行顺序</h3>
           {f.steps.map((s, j) => (
             <button className="flow-step" key={j} aria-pressed={i === j} onClick={() => focus(j)}>
@@ -615,7 +619,7 @@ export function Inspector({
     }
   };
   const [browser, chooseBrowser] = useState<Browser>(() =>
-    localStorage.getItem("flow.browser") === "edge" ? "edge" : "chrome",
+    globalThis.localStorage?.getItem("flow.browser") === "edge" ? "edge" : "chrome",
   );
   const key = handoffKey(f.id, i);
   const handoff = useWebHandoffs((st) => st.entries[key]);
@@ -660,6 +664,7 @@ export function Inspector({
           onClick={() =>
             edit(
               makeFlow({
+                boardId: f.boardId,
                 title: f.state === "template" ? f.title : f.title + " · 副本",
                 input: f.input,
                 steps: f.steps.map((s) => ({ ...s, thread: undefined })),
@@ -668,7 +673,7 @@ export function Inspector({
           }
         >
           <Copy />
-          {f.state === "template" ? "使用模板" : "再用一次"}
+          {f.state === "template" ? "使用小队" : "再用一次"}
         </button>
         {f.state === "active" && (
           <button className="studio-btn" onClick={() => void run(() => setFlowState(f.id, "paused"))}>

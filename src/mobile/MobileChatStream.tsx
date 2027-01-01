@@ -14,7 +14,7 @@ import {
   Quote,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/FileTypeIcon";
-import { MarkdownRenderer } from "@/components/MarkdownRenderer";
+import { MarkdownRenderer, ReplyImageScope } from "@/components/MarkdownRenderer";
 import { extractTurnPromptAnchors, PromptJumpRail } from "@/components/PromptJumpRail";
 import {
   summarizeTurnFileChanges,
@@ -23,6 +23,7 @@ import {
 } from "@/features/diff/fileChangesSummary";
 import { TurnExecutionPanel } from "@/features/tools/TurnExecutionPanel";
 import { buildTurnRenderBlocks } from "@/features/tools/toolAggregator";
+import { formatMessageTime, resolveTurnTimestamps } from "@/i18n/zhCN";
 import type { AgentKind, ThreadItem, TurnRecord } from "@/types/codex";
 
 interface MobileChatStreamProps {
@@ -150,18 +151,25 @@ function extractMobileUserContent(item: ThreadItem): {
   return { text: parts.join("\n").trim(), chips, images };
 }
 
-const MobileUserBubble: React.FC<{ item: ThreadItem }> = ({ item }) => {
+const MobileUserBubble: React.FC<{ item: ThreadItem; timestampMs?: number | null }> = ({
+  item,
+  timestampMs,
+}) => {
   const { text, chips, images } = useMemo(() => extractMobileUserContent(item), [item]);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const [previewImg, setPreviewImg] = useState<string | null>(null);
+  const timeInfo = useMemo(
+    () => formatMessageTime(item.startedAtMs ?? item.completedAtMs ?? timestampMs),
+    [item.startedAtMs, item.completedAtMs, timestampMs]
+  );
 
   if (!text && chips.length === 0 && images.length === 0) return null;
   const isLong = text.length > 420;
   const shown = isLong && !expanded ? `${text.slice(0, 420)}…` : text;
 
   return (
-    <div className="flex justify-end pb-1">
+    <div className="flex flex-col items-end pb-1">
       <div className="max-w-[88%] rounded-2xl rounded-br-md bg-user-bubble px-3.5 py-2.5 text-[14.5px] leading-relaxed text-foreground">
         {images.length > 0 && (
           <div className={`flex flex-wrap gap-2 ${text || chips.length > 0 ? "mb-2" : ""}`}>
@@ -221,6 +229,15 @@ const MobileUserBubble: React.FC<{ item: ThreadItem }> = ({ item }) => {
           </div>
         )}
       </div>
+      {timeInfo && (
+        <time
+          dateTime={timeInfo.iso}
+          title={timeInfo.full}
+          className="mt-1 px-1 font-mono text-[10.5px] tabular-nums text-subtle/80"
+        >
+          {timeInfo.short}
+        </time>
+      )}
 
       {previewImg && (
         <div
@@ -280,7 +297,9 @@ const MobileTurnBlock: React.FC<{
       () => (isRunning ? getMobileRunningPhaseText(turn, agentKind) : ""),
       [isRunning, turn, agentKind]
     );
-    const collapsibleSummary = turn.status === "completed" && !turn.error && hasFinalAnswer;
+    const streamingAnswer = isRunning && blocks.at(-1)?.kind === "answer";
+    const collapsibleSummary =
+      !turn.error && hasFinalAnswer && (turn.status === "completed" || streamingAnswer);
 
     const finalAnswerText = useMemo(
       () =>
@@ -294,13 +313,27 @@ const MobileTurnBlock: React.FC<{
       typeof turn.durationMs === "number" && turn.durationMs > 0
         ? `${(turn.durationMs / 1000).toFixed(1)}s`
         : null;
+    const { startedAtMs, completedAtMs } = useMemo(
+      () =>
+        resolveTurnTimestamps({
+          id: turn.id,
+          startedAt: turn.startedAt,
+          completedAt: turn.completedAt,
+          durationMs: turn.durationMs,
+        }),
+      [turn.id, turn.startedAt, turn.completedAt, turn.durationMs]
+    );
+    const answerTime = useMemo(() => {
+      const lastAnswer = [...blocks].reverse().find((b) => b.kind === "answer");
+      return formatMessageTime(lastAnswer?.item.completedAtMs ?? completedAtMs);
+    }, [blocks, completedAtMs]);
 
     return (
       <div className="min-w-0 max-w-full space-y-2 overflow-x-hidden">
         {/* 严格顺序：用户提问永远在顶部 → 本轮固定步骤与过程滚动区紧接其下 → 最终正文回答 */}
         {blocks.map((block) => {
           if (block.kind === "userMessage") {
-            return <MobileUserBubble key={block.key} item={block.item} />;
+            return <MobileUserBubble key={block.key} item={block.item} timestampMs={startedAtMs} />;
           }
 
           if (block.kind === "execution") {
@@ -309,7 +342,7 @@ const MobileTurnBlock: React.FC<{
                 key={block.key}
                 plan={block.plan}
                 processSegments={block.segments}
-                isRunning={isRunning && block.isPrimary}
+                isRunning={isRunning && !streamingAnswer && block.isPrimary}
                 collapsibleSummary={collapsibleSummary}
                 variant="mobile"
                 agentKind={agentKind}
@@ -424,9 +457,14 @@ const MobileTurnBlock: React.FC<{
                 {onForkTurn && turn.status === "completed" && !turn.error && (
                   <ForkChatButton mobile onFork={() => onForkTurn(turn.id)} />
                 )}
-                {durationSec && (
-                  <span className="ml-auto font-mono text-[11.5px] tabular-nums text-subtle">
-                    {durationSec}
+                {(answerTime || durationSec) && (
+                  <span className="ml-auto inline-flex items-center gap-2 font-mono text-[11px] tabular-nums text-subtle">
+                    {answerTime && (
+                      <time dateTime={answerTime.iso} title={answerTime.full}>
+                        {answerTime.short}
+                      </time>
+                    )}
+                    {durationSec && <span>{durationSec}</span>}
                   </span>
                 )}
               </div>
@@ -650,6 +688,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
             </div>
           )}
 
+          <ReplyImageScope turns={turns}>
           {turns.map((turn) => (
             <div
               key={`${threadId}:${turn.id}`}
@@ -675,6 +714,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
               />
             </div>
           ))}
+          </ReplyImageScope>
 
           {streamingDelta && (
             <div className="space-y-1.5 pt-3">

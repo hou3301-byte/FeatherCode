@@ -2,8 +2,8 @@ import React, { Suspense, lazy, useEffect, useState } from "react";
 import { Check, Copy, ExternalLink, Loader2, WrapText, ZoomIn } from "lucide-react";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { CodePreview } from "./CodePreview";
-import { ImageLightbox } from "./ImageLightbox";
-import { MarkdownRenderer } from "./MarkdownRenderer";
+import type { TurnRecord } from "@/types/codex";
+import { MarkdownRenderer, PreviewImageGallery } from "./MarkdownRenderer";
 import { HtmlPreview } from "./previews/HtmlPreview";
 import { SpreadsheetPreview } from "./previews/SpreadsheetPreview";
 import { detectLanguageFromPath, formatLanguageLabel } from "@/utils/codeHighlight";
@@ -31,6 +31,7 @@ export interface PreviewFilePayload {
 
 interface RichFilePreviewProps {
   file: PreviewFilePayload;
+  replyTurns?: TurnRecord[];
   cwd?: string | null;
   onOpenFile: (targetPath: string) => void;
   onOpenFileInSystem?: (targetPath: string) => void;
@@ -81,6 +82,7 @@ const LazyFallback: React.FC<{ label: string }> = ({ label }) => (
 
 export const RichFilePreview: React.FC<RichFilePreviewProps> = ({
   file,
+  replyTurns = [],
   cwd = null,
   onOpenFile,
   onOpenFileInSystem,
@@ -200,14 +202,17 @@ export const RichFilePreview: React.FC<RichFilePreviewProps> = ({
           <div className="mt-2.5 text-[11px] text-subtle">
             点击图片可全屏放大与拖拽查看 · {formatSize(file.sizeBytes)}
           </div>
-          <ImageLightbox
-            open={lightboxOpen}
-            src={imgSrc}
-            alt={fileName}
+          {lightboxOpen && <PreviewImageGallery
+            key={file.path}
+            turns={replyTurns}
+            base={cwd}
+            path={file.path}
+            url={imgSrc}
+            caption={fileName}
             subtitle={formatSize(file.sizeBytes)}
-            onClose={() => setLightboxOpen(false)}
+            close={() => setLightboxOpen(false)}
             onOpenExternal={handleFallbackOpen}
-          />
+          />}
         </div>
       );
     }
@@ -393,7 +398,7 @@ export const RichFilePreview: React.FC<RichFilePreviewProps> = ({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       {showHeader && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-elevated/60 px-3 py-1.5 text-[11px]">
+        <div className="fc-preview-head flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-elevated/60 px-3 py-1.5 text-[11px]">
           <div className="flex min-w-0 items-center gap-1.5">
             <FileTypeIcon
               path={file.path}

@@ -1,3 +1,4 @@
+import { ProjectFold } from "./ProjectFold";
 import { MoveThreadButton } from "@/features/sessions/MoveThreadButton";
 import { AgentIcon } from "@/components/AgentIcon";
 import React, { useEffect, useMemo, useState } from "react";
@@ -150,7 +151,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
     const filteredThreads = rawThreads.filter((t) => {
       if (!q) return true;
-      const title = deriveThreadTitle(t.name, t.preview).toLowerCase();
+      const title = deriveThreadTitle(threadMeta[t.id]?.customLabel || t.name, t.preview).toLowerCase();
       return title.includes(q) || (t.cwd ?? "").toLowerCase().includes(q);
     });
 
@@ -291,7 +292,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       {/* macOS Overlay 红绿灯拖拽安全区 */}
       <div
         data-tauri-drag-region
-        className="flex h-12 shrink-0 items-center justify-end border-b border-border/70 px-3"
+        className="flex h-12 shrink-0 items-center justify-end px-3"
       >
         <button
           type="button"
@@ -306,7 +307,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       </div>
 
       {/* 当前 Agent 身份与快速切换头 */}
-      <div className="px-2.5 pt-2 pb-1.5">
+      <div className="px-2.5 pt-0 pb-1.5">
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <button
@@ -419,7 +420,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       {/* 搜索与工具栏 */}
       <div className="space-y-1.5 px-3 pb-2">
         <div className="flex items-center gap-1.5">
-          <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border/85 bg-surface px-2.5 shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-colors focus-within:border-accent/55 focus-within:ring-2 focus-within:ring-accent/12">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-transparent bg-foreground/[0.045] px-2.5 transition-colors focus-within:border-accent/55 focus-within:ring-2 focus-within:ring-accent/12">
             <Search className="h-3.5 w-3.5 shrink-0 text-subtle" />
             <input
               type="text"
@@ -485,7 +486,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       </div>
 
       {/* 统一可折叠项目树（支持每个项目折叠展开 & 直接在项目下新建会话） */}
-      <div className="flex-1 overflow-y-auto px-2.5 pt-2 pb-3">
+      <div key={activeEnvId} className="fc-agent-view flex-1 overflow-y-auto px-2.5 pt-2 pb-3">
         {projectGroups.length === 0 ? (
           <div className="px-2 py-8 text-center text-xs text-subtle">
             {connState === "connected"
@@ -500,7 +501,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               const collapsed = isProjectCollapsed(group.cwd);
               const isSelectedProj = selectedProjectPath === group.cwd;
               return (
-                <div key={group.cwd} className="space-y-0.5">
+                <ProjectFold key={group.cwd} open={!collapsed}>
                   {/* 可折叠项目标题行 + 直接在此项目下新建会话按钮 */}
                   <div
                     className={`group flex items-center gap-1 rounded-lg px-1.5 py-1.5 text-[13px] transition-colors ${
@@ -516,13 +517,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         onSelectProject(group.cwd);
                       }}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      aria-expanded={!collapsed}
                       title={`${group.cwd}（点击折叠/展开）`}
                     >
-                      {collapsed ? (
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-subtle" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle" />
-                      )}
+                      <ChevronRight className="size-3.5 shrink-0 text-subtle fc-folder-arrow" />
                       {collapsed ? (
                         <Folder className="h-3.5 w-3.5 shrink-0 text-muted" />
                       ) : (
@@ -589,8 +587,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </div>
 
                   {/* 项目下的会话列表（折叠时隐藏） */}
-                  {!collapsed && (
-                    <div className="ml-4 space-y-0.5">
+                  <div className="fc-folder" inert={collapsed}>
+                    <div className="ml-2 min-h-0 space-y-0.5 overflow-hidden">
                       {group.threads.length === 0 ? (
                         <button
                           type="button"
@@ -608,7 +606,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             typeof t.status === "string" ? t.status : t.status?.type;
                           const isRunning = statusType === "active";
                           const waitingApproval = pendingByThread.has(t.id);
-                          const title = deriveThreadTitle(t.name, t.preview);
+                          const title = deriveThreadTitle(threadMeta[t.id]?.customLabel || t.name, t.preview);
 
                           if (renamingId === t.id) {
                             return (
@@ -638,8 +636,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               key={t.id}
                               className={`group flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all ${
                                 active
-                                  ? "bg-surface font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-inset ring-black/[0.06] dark:bg-white/[0.10] dark:ring-white/[0.12]"
-                                  : "text-foreground/78 hover:bg-surface/70 hover:text-foreground"
+                                  ? "bg-foreground/[0.075] font-medium text-foreground"
+                                  : "text-foreground/80 hover:bg-foreground/[0.04] hover:text-foreground"
                               }`}
                             >
                               <button
@@ -714,8 +712,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         })
                       )}
                     </div>
-                  )}
-                </div>
+                  </div>
+                </ProjectFold>
               );
             })}
           </div>

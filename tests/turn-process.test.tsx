@@ -50,6 +50,30 @@ describe("轮次过程折叠", () => {
     expect(screen.queryByText("检查产物")).toBeNull();
   });
 
+  it("流式正文到达即收起过程，手动展开后保持，引用和侧边追问复用原文", () => {
+    const onQuoteTurn = vi.fn();
+    const props = {
+      profile: null, connectionState: "connected" as const, connectionDetail: null,
+      lastExitEvent: null, activePlan: null, compactedAt: null, cwd: null, onQuoteTurn,
+      onReconnect: vi.fn(), onOpenSettings: vi.fn(), onOpenDiff: vi.fn(), onOpenFile: vi.fn(),
+    };
+    const items = [prompt, progress, tool];
+    const view = render(<MessageList {...props} turns={[turn(items, "inProgress")]} />);
+    const toggle = screen.getByRole("button", { name: /1 次工具调用/ });
+    fireEvent.click(toggle);
+    expect(screen.queryByText(progress.text!)).toBeNull();
+    view.rerender(<MessageList {...props} turns={[turn([...items, answer], "inProgress")]} />);
+    expect(screen.getByText(answer.text!)).toBeVisible();
+    expect(screen.queryByText(progress.text!)).toBeNull();
+    expect(screen.queryByRole("button", { name: "复制回复" })).toBeNull();
+    fireEvent.click(toggle);
+    view.rerender(<MessageList {...props} turns={[turn([...items, answer])]} />);
+    expect(screen.getByText(progress.text!)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "引用回复" }));
+    fireEvent.click(screen.getByRole("button", { name: "在侧边聊天中提问" }));
+    expect(onQuoteTurn.mock.calls).toEqual([["t", answer.text, false], ["t", answer.text, true]]);
+  });
+
   it.each(["inProgress", "failed", "interrupted"])("%s 轮次保留原有过程", (status) => {
     const timeline = buildDisplayTimeline(turn([thought, progress, tool, answer], status));
     expect(timeline.map((s) => s.kind)).toEqual(["thought", "agentMessage", "activityRun", "agentMessage"]);

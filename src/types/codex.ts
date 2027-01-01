@@ -388,6 +388,7 @@ export type ApprovalPolicyOption = "default" | "untrusted" | "on-request" | "nev
 export type SandboxModeOption = "default" | "read-only" | "workspace-write" | "danger-full-access";
 
 export interface AppUiPreferences {
+  titleModels?: Partial<Record<"codex" | "agy", boolean>>;
   theme: ThemeMode;
   fontSize: number;
   codeFontFamily: string;

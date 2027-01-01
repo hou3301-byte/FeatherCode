@@ -100,6 +100,9 @@ export const codexService = {
     sandbox?: string | null;
   }) => invoke<{ thread?: ThreadSummary }>("fork_thread", { input, lastTurnId: lastTurnId ?? null }),
 
+  summarizeTitle: (envId: string, model: string, effort: string, text: string) =>
+    invoke<string>("summarize_title", { envId, model, effort, text }),
+
   renameThread: (envId: string, threadId: string, name: string) =>
     invoke<unknown>("rename_thread", { envId, threadId, name }),
 
@@ -160,6 +163,9 @@ export const codexService = {
 
   openFileInSystem: (envId: string, workspaceRoot: string, targetPath: string) =>
     invoke<string>("open_file_in_system", { envId, workspaceRoot, targetPath }),
+
+  revealInFinder: (envId: string, workspaceRoot: string, targetPath: string) =>
+    invoke<string>("reveal_in_finder", { envId, workspaceRoot, targetPath }),
 
   registerHtmlPreview: (html: string) =>
     invoke<string>("register_html_preview", { html }),
