@@ -259,7 +259,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
             }`}
           />
           <span className="truncate font-medium text-foreground/85">
-            {runningPhaseText || `${agentKind === "agy" ? "AGY" : "Codex"} 正在思考中…`}
+            {runningPhaseText || `${agentKind === "acp"?"ACP":agentKind === "agy" ? "AGY" : "Codex"} 正在思考中…`}
           </span>
           {elapsedSec > 0 && (
             <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle">
@@ -646,7 +646,7 @@ export const TurnExecutionPanel: React.FC<TurnExecutionPanelProps> = ({
           <div className="flex min-w-0 items-center gap-2">
             <span className={`fc-pulse-dot h-1.5 w-1.5 shrink-0 rounded-full ${accentDotClass}`} />
             <span className="truncate font-medium text-foreground/85">
-              {runningPhaseText || `${agentKind === "agy" ? "AGY" : "Codex"} 正在执行任务…`}
+              {runningPhaseText || `${agentKind === "acp"?"ACP":agentKind === "agy" ? "AGY" : "Codex"} 正在执行任务…`}
             </span>
             {elapsedSec > 0 && (
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-subtle">

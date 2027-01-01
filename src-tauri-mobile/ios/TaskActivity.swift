@@ -38,6 +38,7 @@ private enum ActivityController {
         let ending = [.clear, .completed, .failed, .interrupted].contains(state.phase)
         let content = ActivityContent(state: state, staleDate: ending ? nil : Date.now.addingTimeInterval(120))
         if ending {
+            report("live:")
             for item in active {
                 let policy: ActivityUIDismissalPolicy = state.phase == .clear ? .immediate : .after(.now.addingTimeInterval(45))
                 await item.end(content, dismissalPolicy: policy)
@@ -48,7 +49,17 @@ private enum ActivityController {
                   ActivityAuthorizationInfo().areActivitiesEnabled,
                   UIApplication.shared.applicationState == .active {
             do {
-                _ = try LiveTask.request(attributes: TaskAttributes(), content: content, pushType: nil)
+                if activityPushEnabled,
+                   let task = try? LiveTask.request(attributes: TaskAttributes(), content: content, pushType: .token) {
+                    Task {
+                        for await token in task.pushTokenUpdates {
+                            guard activityPushEnabled, task.activityState == .active else { break }
+                            report("live:" + token.map { String(format: "%02x", $0) }.joined())
+                        }
+                    }
+                } else {
+                    _ = try LiveTask.request(attributes: TaskAttributes(), content: content, pushType: nil)
+                }
             } catch {
                 // The system may limit activities or the user may disable them.
                 return

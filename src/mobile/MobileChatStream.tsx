@@ -115,7 +115,7 @@ const MobileTurnFileChangesCard: React.FC<{
 };
 
 function getMobileRunningPhaseText(turn: TurnRecord, agentKind: AgentKind): string {
-  const engine = agentKind === "agy" ? "AGY" : "Codex";
+  const engine = agentKind === "acp" ? "ACP" : agentKind === "agy" ? "AGY" : "Codex";
   const lastItem = turn.items[turn.items.length - 1];
   if (!lastItem) return `${engine} 正在思考中…`;
   if (lastItem.type === "reasoning") return `${engine} 正在深度思考…`;
@@ -668,7 +668,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
                 onQuoteTurn={onQuoteTurn}
                 onSideAskTurn={onSideAskTurn}
                 onForkTurn={
-                  agentKind === "agy" && (turn !== turns.at(-1) || hasRunningTurn)
+                  agentKind !== "codex" && (turn !== turns.at(-1) || hasRunningTurn)
                     ? undefined
                     : onForkTurn
                 }
@@ -683,7 +683,7 @@ export const MobileChatStream: React.FC<MobileChatStreamProps> = ({
                   kind={agentKind}
                   className={`size-4 shrink-0 ${agentKind === "agy" ? "text-accent" : "text-codex"}`}
                 />
-                <span>{agentKind === "agy" ? "AGY 输出中…" : "Codex 输出中…"}</span>
+                <span>{agentKind === "acp" ? "ACP 输出中…" : agentKind === "agy" ? "AGY 输出中…" : "Codex 输出中…"}</span>
               </div>
               <div className="fc-mobile-answer min-w-0 overflow-x-hidden text-[15px] leading-[1.72] text-foreground">
                 <MarkdownRenderer content={streamingDelta} isStreaming onFileClick={onOpenFile} />

@@ -40,6 +40,7 @@ export const codexService = {
     sshPort?: number | null;
     codexPath?: string | null;
     defaultCwd?: string | null;
+    options?: EnvProfile["options"];
     useDaemonProxy?: boolean;
   }) => invoke<EnvProfile>("save_env_profile", { input }),
   deleteEnvProfile: (envId: string) => invoke<void>("delete_env_profile", { envId }),

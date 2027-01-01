@@ -48,6 +48,10 @@ fn default_relay_url() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionConfig {
+    #[serde(default)]
+    pub lan_ip:String,
+    #[serde(default="generate_e2ee_key")]
+    pub lan_key:String,
     pub enabled: bool,
     pub port: u16,
     pub access_token: String,
@@ -69,6 +73,7 @@ pub struct CompanionConfig {
 impl CompanionConfig {
     pub fn generate_default() -> Self {
         Self {
+            lan_ip:String::new(),lan_key:generate_e2ee_key(),
             enabled: false,
             port: 4789,
             access_token: generate_access_token(),
@@ -88,6 +93,7 @@ impl CompanionConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionConfigPatch {
+    pub lan_ip:Option<String>,
     pub enabled: Option<bool>,
     pub port: Option<u16>,
     pub public_url: Option<String>,
@@ -146,7 +152,11 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+mod push;
+mod lan;
 struct GatewaySharedState {
+    devices: RwLock<HashMap<String,Option<push::Activity>>>,
+    destinations: Mutex<std::collections::VecDeque<(String,String,String)>>,
     store: Arc<LocalStore>,
     manager: Arc<EnvironmentManager>,
     diagnostics: Arc<DiagnosticsStore>,
@@ -245,6 +255,8 @@ impl GatewaySharedState {
     }
 
     async fn revoke_all_sessions(&self) {
+        self.devices.write().await.clear();
+        self.destinations.lock().await.clear();
         self.sessions.write().await.clear();
         let _ = self.revoke_tx.send(());
     }
@@ -279,6 +291,8 @@ impl CompanionGateway {
         let loaded = load_config_from_store(&store);
         let (revoke_tx, _) = broadcast::channel(32);
         let shared = Arc::new(GatewaySharedState {
+            devices: Default::default(),
+            destinations: Default::default(),
             store: store.clone(),
             manager,
             diagnostics: diagnostics.clone(),
@@ -302,6 +316,7 @@ impl CompanionGateway {
 
     /// 应用启动时如果上次保存为 enabled=true，则自动恢复监听与隧道
     pub async fn auto_start_if_enabled(self: &Arc<Self>) {
+        tokio::spawn(push::listen(self.shared.clone()));
         let cfg = self.config.read().await.clone();
         if cfg.enabled {
             if let Err(e) = self.apply_runtime(&cfg).await {
@@ -363,6 +378,7 @@ impl CompanionGateway {
         if let Some(enabled) = patch.enabled {
             next.enabled = enabled;
         }
+        if let Some(ip)=patch.lan_ip {lan::address(&ip)?;next.lan_ip=ip.trim().into();}
         if let Some(port) = patch.port {
             if port < 1024 {
                 return Err("本地监听端口必须在 1024~65535 之间".to_string());
@@ -427,6 +443,7 @@ impl CompanionGateway {
     pub async fn rotate_relay_pairing(self: &Arc<Self>) -> Result<CompanionStatus, String> {
         let mut next = self.config.read().await.clone();
         next.relay_room_id = generate_room_id();
+        next.lan_key=generate_e2ee_key();
         next.relay_e2ee_key = generate_e2ee_key();
         save_config_to_store(&self.store, &next)?;
         *self.config.write().await = next.clone();
@@ -500,6 +517,10 @@ impl CompanionGateway {
         let app = build_router(self.shared.clone());
         let relay_router = app.clone();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        if let Err(e) = lan::start(cfg, self.shared.clone(), shutdown_rx.clone()).await {
+            *self.last_error.write().await = Some(e.clone());
+            return Err(e);
+        }
         let diag = self.diagnostics.clone();
 
         let task = tokio::spawn(async move {
@@ -590,7 +611,7 @@ impl CompanionGateway {
         self.diagnostics.info(
             "companion",
             None,
-            format!("移动伴侣网关已启动：仅监听 127.0.0.1:{}", cfg.port),
+            format!("移动伴侣 HTTP 网关已启动：仅监听 127.0.0.1:{}", cfg.port),
         );
         Ok(())
     }
@@ -631,6 +652,23 @@ fn save_config_to_store(store: &LocalStore, cfg: &CompanionConfig) -> Result<(),
     store.set_preference(PREF_KEY_COMPANION_CONFIG, &serialized)
 }
 
+#[derive(Clone,Copy)]
+struct DirectLan(bool);
+
+async fn mobile_filter(State(state):State<Arc<GatewaySharedState>>,params:axum::extract::RawPathParams,mut req:Request,next:Next)->Response {
+    // Only a private network peer on the listening socket. A reverse SSH tunnel
+    // arrives on loopback and encrypted relay frames have no peer address.
+    let lan=req.extensions().get::<ConnectInfo<SocketAddr>>().is_some_and(|info|match info.0.ip().to_canonical(){
+        std::net::IpAddr::V4(ip)=>ip.is_private()||ip.is_link_local(),
+        std::net::IpAddr::V6(ip)=>ip.is_unique_local()||ip.is_unicast_link_local(),
+    });
+    req.extensions_mut().insert(DirectLan(lan));
+    if let Some((_,id))=params.iter().find(|(k,_)|*k=="env_id"){
+        if !state.store.mobile_allowed(id,lan){return json_err(StatusCode::FORBIDDEN,"此环境未开放手机访问");}
+    }
+    next.run(req).await
+}
+
 fn build_router(state: Arc<GatewaySharedState>) -> Router {
     Router::new()
         .route("/", get(serve_pwa_index))
@@ -640,6 +678,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/me", get(api_auth_me))
+        .route("/api/push",post(push::register))
         .route("/api/bootstrap", get(api_bootstrap))
         .route("/api/envs/{env_id}/connect", post(api_connect_env))
         .route("/api/envs/{env_id}/disconnect", post(api_disconnect_env))
@@ -659,6 +698,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/envs/{env_id}/file/raw", get(api_read_file_raw))
         .route("/api/envs/{env_id}/rate-limits", get(api_rate_limits))
         .route("/api/ws", get(api_ws_upgrade))
+        .layer(middleware::from_fn_with_state(state.clone(), mobile_filter))
         .layer(middleware::from_fn(tauri_origin_cors_middleware))
         .with_state(state)
 }
@@ -923,16 +963,18 @@ async fn api_auth_me(
 }
 
 async fn api_bootstrap(
+    axum::Extension(DirectLan(lan)):axum::Extension<DirectLan>,
     State(state): State<Arc<GatewaySharedState>>,
     headers: HeaderMap,
 ) -> Response {
     if !state.verify_auth(&headers, None).await {
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
-    let profiles = match state.store.list_env_profiles() {
+    let mut profiles = match state.store.list_env_profiles() {
         Ok(p) => p,
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+    profiles.retain(|p|!p.options.desktop_only && (!p.options.lan_only||lan));
     let mut snapshots: HashMap<String, EnvConnectionSnapshot> = HashMap::new();
     let mut projects_by_env: HashMap<String, Value> = HashMap::new();
     for p in &profiles {
@@ -943,7 +985,8 @@ async fn api_bootstrap(
             projects_by_env.insert(p.id.clone(), json!(projects));
         }
     }
-    let pending_approvals = state.manager.list_pending_approvals().await;
+    let mut pending_approvals = state.manager.list_pending_approvals().await;
+    pending_approvals.retain(|a| profiles.iter().any(|p| p.id==a.env_id));
     json_ok(json!({
         "profiles": profiles,
         "snapshots": snapshots,
@@ -1556,6 +1599,7 @@ struct WsQuery {
 }
 
 async fn api_ws_upgrade(
+    axum::Extension(DirectLan(lan)):axum::Extension<DirectLan>,
     ws: WebSocketUpgrade,
     State(state): State<Arc<GatewaySharedState>>,
     headers: HeaderMap,
@@ -1564,15 +1608,16 @@ async fn api_ws_upgrade(
     if !state.verify_auth(&headers, q.token.as_deref()).await {
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, state,lan))
 }
 
-async fn handle_ws_connection(socket: WebSocket, state: Arc<GatewaySharedState>) {
+async fn handle_ws_connection(socket: WebSocket, state: Arc<GatewaySharedState>,lan:bool) {
     state.ws_clients.fetch_add(1, Ordering::Relaxed);
     let mut events_rx = state.manager.subscribe_events();
     let mut revoke_rx = state.revoke_tx.subscribe();
     let (mut sender, mut receiver) = socket.split();
 
+    let filter=state.manager.clone();
     let send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1583,6 +1628,7 @@ async fn handle_ws_connection(socket: WebSocket, state: Arc<GatewaySharedState>)
                 ev = events_rx.recv() => {
                     match ev {
                         Ok(app_ev) => {
+                            if !filter.mobile_event(&app_ev,lan) {continue;}
                             // 跳过高频终端字节流，避免移动端带宽浪费
                             if matches!(
                                 app_ev,
@@ -1661,5 +1707,47 @@ mod tests {
         gw.shared.clear_login_failure("203.0.113.10").await;
         assert!(gw.shared.check_rate_limit("203.0.113.10").await.is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test]
+async fn mobile_access_applies_to_bootstrap_http_and_events() {
+    use tower::ServiceExt;
+    let store=Arc::new(LocalStore::open(std::path::Path::new(":memory:")).unwrap());
+    let diag=Arc::new(DiagnosticsStore::new());
+    let manager=Arc::new(EnvironmentManager::new(diag.clone(), store.clone()));
+    let gateway=CompanionGateway::new(store.clone(),manager.clone(),diag);
+    let router=build_router(gateway.shared.clone());
+    let mut profile=store.get_env_profile("env-local-mac").unwrap().unwrap();
+    profile.options.desktop_only=true;
+    store.upsert_env_profile(&profile).unwrap();
+    let event=crate::protocol::AppEvent::Notification{env_id:profile.id.clone(),method:"turn/completed".into(),params:json!({})};
+    assert!(!manager.mobile_event(&event,false));
+    let token=gateway.shared.access_token.read().await.clone();
+    let request=|route:&str|Request::builder().uri(route).header(header::AUTHORIZATION,format!("Bearer {token}")).body(axum::body::Body::empty()).unwrap();
+    let hidden=router.clone().oneshot(request("/api/envs/env-local-mac/threads")).await.unwrap();
+    assert_eq!(hidden.status(),StatusCode::FORBIDDEN);
+    let response=router.clone().oneshot(request("/api/bootstrap")).await.unwrap();
+    assert_eq!(response.status(),StatusCode::OK);
+    let data=axum::body::to_bytes(response.into_body(),1000000).await.unwrap();
+    let payload:Value=serde_json::from_slice(&data).unwrap();
+    assert!(payload["profiles"].as_array().unwrap().iter().all(|p|p["id"]!=profile.id));
+    for key in ["snapshots","projectsByEnv"] {
+        assert!(payload[key].get(&profile.id).is_none());
+    }
+    profile.options.desktop_only=false;
+    store.upsert_env_profile(&profile).unwrap();
+    assert!(manager.mobile_event(&event,false));
+    profile.options.lan_only=true;
+    store.upsert_env_profile(&profile).unwrap();
+    assert!(!manager.mobile_event(&event,false));
+    assert!(manager.mobile_event(&event,true));
+    for (ip,allowed) in [("127.0.0.1:1234",false),("192.168.1.42:1234",true),("203.0.113.2:1234",false)] {
+        let mut req=request("/api/bootstrap");
+        req.extensions_mut().insert(ConnectInfo(ip.parse::<SocketAddr>().unwrap()));
+        let res=router.clone().oneshot(req).await.unwrap();
+        let data=axum::body::to_bytes(res.into_body(),1000000).await.unwrap();
+        let payload:Value=serde_json::from_slice(&data).unwrap();
+        assert_eq!(payload["profiles"].as_array().unwrap().iter().any(|p|p["id"]==profile.id),allowed);
     }
 }

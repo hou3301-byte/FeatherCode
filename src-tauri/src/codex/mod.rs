@@ -63,6 +63,7 @@ struct EnvRuntime {
     state: String,
     last_error: Option<String>,
     // AGY ACP 状态追踪（支持多会话并发运行与历史回放收集）
+    notice_paths: HashMap<String,String>,
     agy_active_turns: HashMap<String, String>,
     agy_replay_collectors: HashMap<String, Arc<Mutex<AcpReplayCollector>>>,
     // AGY 内存历史缓存与运行中实时快照收集器：任务执行期间供多端只读查询，严禁发送 session/load 打断运行中任务
@@ -96,6 +97,22 @@ impl EnvironmentManager {
         }
     }
 
+    pub async fn notice_path(&self,env:&str,thread:&str)->Option<String>{
+        let runtime=self.get_runtime(env).await.ok()?;
+        let guard=runtime.lock().await;
+        guard.notice_paths.get(thread).or_else(||guard.agy_session_cwds.get(thread)).cloned()
+    }
+    pub fn mobile_allowed(&self,id:&str,lan:bool)->bool {
+        self.store.mobile_allowed(id,lan)
+    }
+
+    pub fn mobile_event(&self,event:&AppEvent,lan:bool)->bool {
+        match event {
+            AppEvent::Notification{env_id,..}|AppEvent::ConnectionStateChanged{env_id,..}|
+            AppEvent::ServerRequest{env_id,..}=>self.mobile_allowed(env_id,lan),
+            _=>false,
+        }
+    }
     pub fn subscribe_events(&self) -> broadcast::Receiver<AppEvent> {
         self.event_tx.subscribe()
     }
@@ -165,6 +182,12 @@ impl EnvironmentManager {
     }
 
     pub async fn probe_env(&self, profile: &EnvProfile) -> EnvironmentProbeResult {
+        if profile.agent_kind == AgentKind::Acp {
+            let ok = profile.validate_launch().is_ok();
+            return EnvironmentProbeResult {ok, codex_path:profile.codex_path.clone(), codex_version:None,
+                supports_app_server:false,supports_daemon:false,remote_os:None,remote_hostname:None,remote_home:None,
+                message:"ACP 配置检查，实际连接时验证 initialize 握手".into(),diagnostic_detail:None};
+        }
         match profile.kind {
             EnvKind::Local => {
                 probe_local_agent(profile.agent_kind, profile.codex_path.as_deref()).await
@@ -197,6 +220,7 @@ impl EnvironmentManager {
     }
 
     pub async fn disconnect_env(&self, env_id: &str) {
+        self.pending_requests.write().await.remove(env_id);
         let existing = self.runtimes.write().await.remove(env_id);
         if let Some(rt) = existing {
             let guard = rt.lock().await;
@@ -226,11 +250,16 @@ impl EnvironmentManager {
         profile: &EnvProfile,
     ) -> Result<EnvConnectionSnapshot, String> {
         let env_id = profile.id.clone();
+        profile.validate_launch()?;
+        if let Some(snapshot)=self.get_snapshot(&env_id).await {
+            if snapshot.state=="connecting" {return Err("恢复中，请勿重复接管".into());}
+        }
         self.disconnect_env(&env_id).await;
 
         let engine_label = match profile.agent_kind {
             AgentKind::Codex => "Codex App Server",
             AgentKind::Agy => "AGY ACP Server",
+            AgentKind::Acp => "ACP",
         };
 
         self.emit(AppEvent::ConnectionStateChanged {
@@ -354,7 +383,7 @@ impl EnvironmentManager {
                 let config = cfg_res.ok();
                 (caps, account, rate_limits, models, config)
             }
-            AgentKind::Agy => {
+            AgentKind::Agy | AgentKind::Acp => {
                 // AGY 官方 ACP initialize 握手
                 let init_res = session
                     .request(
@@ -372,11 +401,16 @@ impl EnvironmentManager {
                     .await
                     .map_err(|e| format!("AGY ACP 初始化握手失败（{}）：{}", e.code, e.message))?;
 
+                let custom = profile.agent_kind == AgentKind::Acp;
+                if custom && init_res["protocolVersion"].as_u64() != Some(1) {
+                    session.shutdown().await;
+                    return Err("该 Agent 未协商 ACP v1".into());
+                }
                 let agent_ver = init_res
                     .get("agentInfo")
                     .and_then(|i| i.get("version"))
                     .and_then(|v| v.as_str())
-                    .map(|s| format!("agy {}", s))
+                    .map(|s| format!("{} {}", if custom {"ACP"} else {"agy"}, s))
                     .or_else(|| probe.codex_version.clone());
 
                 let caps = ServerCapabilities {
@@ -389,13 +423,13 @@ impl EnvironmentManager {
                     codex_home: None,
                     platform_family: Some("unix".to_string()),
                     platform_os: probe.remote_os.clone(),
-                    supports_rate_limits: true,
-                    supports_models: true,
+                    supports_rate_limits: !custom,
+                    supports_models: !custom,
                     supports_threads: true,
                     supports_thread_fork: init_res
                         .pointer("/agentCapabilities/sessionCapabilities/fork")
                         .is_some_and(Value::is_object),
-                    supports_mcp: true,
+                    supports_mcp: !custom,
                     supports_skills: false,
                     supports_fs: true,
                     supports_command_exec: true,
@@ -403,6 +437,12 @@ impl EnvironmentManager {
                     supports_daemon_proxy: false,
                 };
 
+                if custom {
+                    (caps, None, None, vec![], Some(json!({
+                        "load": init_res["agentCapabilities"]["loadSession"] == true,
+                        "list": init_res.pointer("/agentCapabilities/sessionCapabilities/list").is_some_and(Value::is_object)
+                    })))
+                } else {
                 // 并行只读查询 AGY 模型与额度（不消耗任何推理额度）
                 let models_arg = vec!["models".to_string()];
                 let usage_arg = vec!["usage".to_string()];
@@ -432,6 +472,7 @@ impl EnvironmentManager {
                 }));
 
                 (caps, account, rate_limits, models, None)
+                }
             }
         };
 
@@ -447,6 +488,7 @@ impl EnvironmentManager {
             config: config.clone(),
             state: "connected".to_string(),
             last_error: None,
+            notice_paths:HashMap::new(),
             agy_active_turns: HashMap::new(),
             agy_replay_collectors: HashMap::new(),
             agy_cached_turns: HashMap::new(),
@@ -468,7 +510,15 @@ impl EnvironmentManager {
         let agent_kind = profile.agent_kind;
         tokio::spawn(async move {
             while let Some(notif) = notif_rx.recv().await {
-                if agent_kind == AgentKind::Agy {
+                if notif.method == "feathercode/link" && rt_n.lock().await.profile.options.persistent {
+                    let retrying = notif.params["retrying"] == true;
+                    let state = if retrying {"connecting"} else {"connected"}.to_string();
+                    rt_n.lock().await.state = state.clone();
+                    mgr_n.emit(AppEvent::ConnectionStateChanged{env_id:env_n.clone(),state,
+                        detail:Some(if retrying {"SSH 中断，正在恢复原进程…"} else {"SSH 已恢复，正在补齐事件"}.into()),exit_event:None}).await;
+                    continue;
+                }
+                if agent_kind != AgentKind::Codex {
                     handle_agy_notification(&mgr_n, &env_n, &rt_n, notif).await;
                     continue;
                 }
@@ -539,7 +589,7 @@ impl EnvironmentManager {
             while let Some(req) = req_rx.recv().await {
                 // 仅当用户对当前 AGY 会话显式配置了「自动放行 (never) + 完全访问 (danger-full-access)」时，
                 // 响应 AGY 发出的 session/request_permission；默认与其余任何模式绝不自动批准
-                if agent_kind_r == AgentKind::Agy && req.method == "session/request_permission" {
+                if agent_kind_r != AgentKind::Codex && req.method == "session/request_permission" {
                     let sid = req
                         .params
                         .get("sessionId")
@@ -606,6 +656,8 @@ impl EnvironmentManager {
                     guard.state = "disconnected".to_string();
                     guard.last_error = Some(exit_event.detail.clone());
                 }
+                if !mgr_x.runtimes.read().await.get(&env_x).is_some_and(|r| Arc::ptr_eq(r,&rt_x)) {return;}
+                mgr_x.pending_requests.write().await.remove(&env_x);
                 mgr_x
                     .emit(AppEvent::ConnectionStateChanged {
                         env_id: env_x,
@@ -725,14 +777,17 @@ impl EnvironmentManager {
         result: Value,
     ) -> Result<(), String> {
         let session = self.get_session(env_id).await?;
+        let id = request_id.to_string();
+        let pending = {
+            let mut requests=self.pending_requests.write().await;
+            let list=requests.entry(env_id.to_owned()).or_default();
+            let idx=list.iter().position(|item|item.id==id).ok_or("审批已处理或已失效")?;
+            list.remove(idx)
+        };
         let res = session
             .respond_to_server_request(request_id.clone(), result)
             .await;
         if res.is_ok() {
-            let id_str = request_id.to_string();
-            if let Some(list) = self.pending_requests.write().await.get_mut(env_id) {
-                list.retain(|item| item.id != id_str);
-            }
             // 同步通知桌面端与所有已连移动端清除该待审批卡片
             self.emit(AppEvent::Notification {
                 env_id: env_id.to_string(),
@@ -740,6 +795,8 @@ impl EnvironmentManager {
                 params: json!({ "requestId": request_id }),
             })
             .await;
+        } else if self.get_session(env_id).await.is_ok_and(|current|Arc::ptr_eq(&session,&current)){
+            self.pending_requests.write().await.entry(env_id.to_owned()).or_default().push(pending);
         }
         res
     }
@@ -747,7 +804,8 @@ impl EnvironmentManager {
     // ==================== 统一多引擎高层业务接口 ====================
 
     pub async fn refresh_rate_limits_unified(&self, env_id: &str) -> Result<Value, String> {
-        let res = if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? == AgentKind::Acp { return Err("通用 ACP 未提供额度".into()); }
+        let res = if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let (profile, bin) = self.get_connected_profile(env_id).await?;
             let (code, stdout, stderr) =
                 run_profile_command(&profile, &bin, &["usage".to_string()], None).await?;
@@ -768,7 +826,8 @@ impl EnvironmentManager {
     }
 
     pub async fn list_models_unified(&self, env_id: &str) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? == AgentKind::Acp { return Ok(json!({"data":[]})); }
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let (profile, bin) = self.get_connected_profile(env_id).await?;
             let (code, stdout, stderr) =
                 run_profile_command(&profile, &bin, &["models".to_string()], None).await?;
@@ -782,7 +841,8 @@ impl EnvironmentManager {
     }
 
     pub async fn list_mcp_unified(&self, env_id: &str) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? == AgentKind::Acp { return Ok(json!({"data":[]})); }
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let (profile, bin) = self.get_connected_profile(env_id).await?;
             let (code, stdout, _) = run_profile_command(
                 &profile,
@@ -805,8 +865,18 @@ impl EnvironmentManager {
         env_id: &str,
         params: Value,
     ) -> Result<Value, String> {
-        let agy = self.get_agent_kind(env_id).await? == AgentKind::Agy;
+        let agy = self.get_agent_kind(env_id).await? != AgentKind::Codex;
         let mut result = if agy {
+            let rt = self.get_runtime(env_id).await?;
+            let guard = rt.lock().await;
+            if guard.profile.agent_kind == AgentKind::Acp && !guard.config.as_ref().is_some_and(|c| c["list"]==true && c["load"]==true) {
+                let threads:Vec<_> = guard.agy_session_cwds.iter().map(|(id,cwd)| json!({
+                    "id":id,"cwd":cwd,"name":null,"preview":"ACP 会话","createdAt":0,"updatedAt":0,
+                    "status":{"type":if guard.agy_active_turns.contains_key(id) {"active"} else {"idle"}}
+                })).collect();
+                return Ok(json!({"data":threads}));
+            }
+            drop(guard);
             let res = self.rpc_call(env_id, "session/list", Some(json!({})), 20).await?;
             map_acp_sessions_to_threads(&res)
         } else {
@@ -879,7 +949,7 @@ impl EnvironmentManager {
         if code != 0 {
             return Err("目标目录不可访问".into());
         }
-        if profile.agent_kind == AgentKind::Agy {
+        if profile.agent_kind != AgentKind::Codex {
             {
                 let guard = rt.lock().await;
                 if guard.agy_active_turns.contains_key(id) {
@@ -899,7 +969,7 @@ impl EnvironmentManager {
             }
         }
         self.store.set_thread_project(env, id, &path)?;
-        if profile.agent_kind == AgentKind::Agy {
+        if profile.agent_kind != AgentKind::Codex {
             rt.lock().await.agy_session_cwds.insert(id.to_owned(), path.clone());
         }
         self.emit(AppEvent::Notification {
@@ -927,7 +997,7 @@ impl EnvironmentManager {
         include_turns: bool,
         target: Option<String>,
     ) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let rt = self.get_runtime(env_id).await?;
             let (session, cwd, active_snapshot) = {
                 let mut guard = rt.lock().await;
@@ -936,6 +1006,11 @@ impl EnvironmentManager {
                     .or_else(|| guard.profile.default_cwd.clone())
                     .unwrap_or_else(|| "/".to_string());
 
+                if guard.profile.agent_kind == AgentKind::Acp && !guard.config.as_ref().is_some_and(|c| c["load"]==true) && !guard.agy_active_turns.contains_key(thread_id) {
+                    if guard.agy_session_cwds.get(thread_id)!=Some(&cwd){return Err("该 ACP 程序不支持移动会话".into());}
+                    let turns = guard.agy_cached_turns.get(thread_id).ok_or("该 Agent 不支持恢复旧会话")?;
+                    return Ok(json!({"thread":{"id":thread_id,"cwd":cwd,"turns":turns,"status":{"type":"idle"},"preview":"ACP 会话","createdAt":0,"updatedAt":0}}));
+                }
                 // 关键保护：AGY 执行 session/prompt 期间严禁发送 session/load（否则服务端会重置会话并强行取消正在运行的任务）
                 if let Some(active_turn_id) = guard.agy_active_turns.get(thread_id).cloned() {
                     let mut turns = guard
@@ -1052,7 +1127,7 @@ impl EnvironmentManager {
             }
             params.insert("cwd".into(), json!(cwd));
         }
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             if last_turn_id.is_some() {
                 return Err("AGY 仅支持从最新会话状态分支".into());
             }
@@ -1117,7 +1192,7 @@ impl EnvironmentManager {
         model: Option<String>,
         codex_params: Value,
     ) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let rt = self.get_runtime(env_id).await?;
             let (session, effective_cwd) = {
                 let guard = rt.lock().await;
@@ -1126,6 +1201,7 @@ impl EnvironmentManager {
                     .unwrap_or_else(|| "/".to_string());
                 (guard.session.clone(), dir)
             };
+            if rt.lock().await.state!="connected"{return Err("环境未连接".into());}
             let res = session
                 .request(
                     "session/new",
@@ -1136,14 +1212,15 @@ impl EnvironmentManager {
                     25,
                 )
                 .await
-                .map_err(|e| format!("新建 AGY 会话失败：{}", e.message))?;
+                .map_err(|e| format!("新建 ACP 会话失败：{}", e.message))?;
             let session_id = res
                 .get("sessionId")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| "AGY session/new 未返回 sessionId".to_string())?
+                .ok_or_else(|| "ACP session/new 未返回 sessionId".to_string())?
                 .to_string();
 
-            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+            let custom = rt.lock().await.profile.agent_kind==AgentKind::Acp;
+            if let Some(m) = model.filter(|s| !custom && !s.trim().is_empty()) {
                 let _ = session
                     .request(
                         "session/set_model",
@@ -1165,7 +1242,7 @@ impl EnvironmentManager {
             }
 
             let now = chrono::Utc::now().timestamp();
-            return Ok(json!({
+            let created = json!({
                 "thread": {
                     "id": session_id,
                     "name": Value::Null,
@@ -1178,7 +1255,13 @@ impl EnvironmentManager {
                     "status": { "type": "idle" },
                     "turns": []
                 }
-            }));
+            });
+            self.emit(AppEvent::Notification {
+                env_id:env_id.to_string(),
+                method:"thread/started".into(),
+                params:created.clone(),
+            }).await;
+            return Ok(created);
         }
 
         self.rpc_call(env_id, "thread/start", Some(codex_params), 20)
@@ -1195,7 +1278,10 @@ impl EnvironmentManager {
     ) -> Result<Value, String> {
         let _lock = self.lock_thread(env_id, thread_id).await?;
         self.check_project(env_id, thread_id, &codex_params)?;
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if let Some(cwd)=codex_params["cwd"].as_str(){
+            self.get_runtime(env_id).await?.lock().await.notice_paths.insert(thread_id.into(),cwd.into());
+        }
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let rt = self.get_runtime(env_id).await?;
             let turn_id = format!("agy-turn-{}", Uuid::new_v4());
 
@@ -1214,7 +1300,8 @@ impl EnvironmentManager {
                 "on-request" => "accept-edits",
                 _ => "default",
             };
-            let explicit_full_auto =
+            let custom = self.get_agent_kind(env_id).await? == AgentKind::Acp;
+            let explicit_full_auto = !custom &&
                 approval_policy == "never" && sandbox_type == "dangerFullAccess";
 
             // 拼接 ACP prompt 数组并构造前端回显用 userMessage content（同时支持文本、文件引用与图片）
@@ -1292,6 +1379,9 @@ impl EnvironmentManager {
                     .flatten()
                     .or_else(|| guard.agy_session_cwds.get(thread_id).cloned())
                     .or_else(|| guard.profile.default_cwd.clone());
+                if guard.state!="connected" || guard.agy_active_turns.contains_key(thread_id) {
+                    return Err("Agent 已断开或会话仍在运行，请稍后再试".into());
+                }
                 guard
                     .agy_active_turns
                     .insert(thread_id.to_string(), turn_id.clone());
@@ -1337,17 +1427,25 @@ impl EnvironmentManager {
                 guard.session.clone()
             };
 
+            if !custom {
             // 同步用户选择的权限模式到 AGY ACP（default / accept-edits / auto）
-            let _ = session
+            let mode_result = session
                 .request(
                     "session/set_mode",
                     Some(json!({ "sessionId": thread_id, "modeId": acp_mode })),
                     10,
                 )
                 .await;
-
+            if mode_result.is_err() && codex_params.get("sandboxPolicy").is_some_and(|v| v["type"]=="readOnly") {
+                let mut guard=rt.lock().await;
+                guard.agy_active_turns.remove(thread_id);
+                guard.agy_live_collectors.remove(thread_id);
+                guard.agy_auto_approve_sessions.remove(thread_id);
+                return Err("无法确认权限模式，任务未发送".into());
+            }
+            }
             // 显式选择的模型不可用时保留草稿，不能悄悄换用其他模型发送。
-            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+            if let Some(m) = model.filter(|s| !custom && !s.trim().is_empty()) {
                 if let Err(err) = session
                     .request(
                         "session/set_model",
@@ -1407,7 +1505,7 @@ impl EnvironmentManager {
                             "sessionId": tid_bg,
                             "prompt": prompt_blocks
                         })),
-                        600,
+                        43200,
                     )
                     .await;
 
@@ -1497,7 +1595,7 @@ impl EnvironmentManager {
         expected_turn_id: &str,
         input: Vec<Value>,
     ) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             return Err("AGY 协议暂不支持在执行中实时追加，请使用排队发送".to_string());
         }
         self.rpc_call(
@@ -1519,7 +1617,7 @@ impl EnvironmentManager {
         thread_id: &str,
         turn_id: &str,
     ) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             self.rpc_notify(env_id, "session/cancel", Some(json!({ "sessionId": thread_id })))
                 .await?;
             return Ok(json!({ "ok": true }));
@@ -1536,7 +1634,7 @@ impl EnvironmentManager {
     /// 读取目录（Codex 走官方 fs/readDirectory；AGY 走安全校验后的目录枚举）
     pub async fn read_directory(&self, env_id: &str, path: &str) -> Result<Value, String> {
         let safe_path = validate_safe_path(path).map_err(|e| e.to_string())?;
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let (profile, _) = self.get_connected_profile(env_id).await?;
             let (code, stdout, stderr) = run_profile_command(
                 &profile,
@@ -1570,7 +1668,7 @@ impl EnvironmentManager {
     /// 读取文件原始字节（Codex 走 fs/readFile；AGY 本地直接读文件、SSH 走无损 base64，限 15MB）
     pub async fn read_file_bytes(&self, env_id: &str, path: &str) -> Result<Vec<u8>, String> {
         let safe_path = validate_safe_path(path).map_err(|e| e.to_string())?;
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let (profile, _) = self.get_connected_profile(env_id).await?;
             if profile.kind == EnvKind::Local {
                 let effective_path = if tokio::fs::try_exists(&safe_path).await.unwrap_or(false) {
@@ -1658,7 +1756,7 @@ impl EnvironmentManager {
             return Err("命令不能为空".to_string());
         }
         let safe_cwd = validate_safe_path(cwd).map_err(|e| e.to_string())?;
-        if self.get_agent_kind(env_id).await? == AgentKind::Agy {
+        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
             let (profile, _) = self.get_connected_profile(env_id).await?;
             let program = &command[0];
             let args = &command[1..];
@@ -2104,4 +2202,60 @@ mod tests {
         // 敏感凭证路径必须被拒绝
         assert!(crate::commands::read_local_image_attachment_sync("/Users/dev/.ssh/id_ed25519").is_err());
     }
+}
+
+#[tokio::test]
+async fn generic_acp_v1_in_memory_session_and_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir=std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let store=Arc::new(LocalStore::open(&dir.join("test.db")).unwrap());
+    let mut profile=store.get_env_profile("env-local-mac").unwrap().unwrap();
+    let bin=dir.join("fake-agent");
+    std::fs::write(&bin,r#"#!/usr/bin/python3 -u
+import json,sys
+def send(**kw):
+ print(json.dumps(dict(jsonrpc="2.0",**kw)),flush=True)
+for line in sys.stdin:
+ msg=json.loads(line)
+ method=msg["method"]
+ if method=="initialize":
+  send(id=msg["id"],result={"protocolVersion":1,"agentCapabilities":{}})
+ elif method=="session/new":
+  send(id=msg["id"],result={"sessionId":"abc"})
+ elif method=="session/prompt":
+  send(id=10,method="session/request_permission",params={"sessionId":"abc","options":[{"optionId":"no","kind":"reject_once","name":"No"}]})
+  reply=json.loads(sys.stdin.readline())
+  assert reply["result"]["outcome"]["optionId"]=="no"
+  send(method="session/update",params={"sessionId":"abc","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"denied"}}})
+  send(id=msg["id"],result={"stopReason":"end_turn"})
+ else: raise AssertionError(method)
+"#).unwrap();
+    std::fs::set_permissions(&bin,std::fs::Permissions::from_mode(0o700)).unwrap();
+    profile.agent_kind=AgentKind::Acp;
+    profile.codex_path=Some(bin.to_string_lossy().to_string());
+    profile.default_cwd=Some(dir.to_string_lossy().to_string());
+    store.upsert_env_profile(&profile).unwrap();
+    let mgr=Arc::new(EnvironmentManager::new(Arc::new(DiagnosticsStore::new()),store));
+    let mut events=mgr.subscribe_events();
+    let env=&profile.id;
+    mgr.connect_env(&profile).await.unwrap();
+    mgr.start_thread_unified(env,None,None,json!({})).await.unwrap();
+    mgr.start_turn_unified(env,"abc",vec![json!({"type":"text","text":"test"})],None,json!({"cwd":profile.default_cwd})).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(4),async {
+        loop {
+            match events.recv().await.unwrap() {
+                AppEvent::ServerRequest{request_id,..}=>{
+                    mgr.respond_server_request(env,request_id,json!({"outcome":{"outcome":"selected","optionId":"no"}})).await.unwrap();
+                    assert!(mgr.respond_server_request(env,json!(10),json!({})).await.is_err());
+                },
+                AppEvent::Notification{method,..} if method=="turn/completed"=>break,
+                _=>()
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(mgr.list_threads_unified(env,json!({})).await.unwrap()["data"][0]["id"],"abc");
+    let history=mgr.read_thread_unified(env,"abc",true).await.unwrap();
+    assert!(history.to_string().contains("denied"));
+    mgr.disconnect_all().await;
+    std::fs::remove_dir_all(dir).unwrap();
 }

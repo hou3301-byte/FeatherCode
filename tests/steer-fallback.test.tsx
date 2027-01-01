@@ -109,7 +109,7 @@ describe("运行中追加指令 (steer) 与排队容错", () => {
 
     expect(steerSpy).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
-    const queued = useAppStore.getState().queuedMessagesByThread[threadId] ?? [];
+    const queued = useAppStore.getState().queuedMessagesByThread[JSON.stringify([envId,threadId])] ?? [];
     expect(queued).toHaveLength(1);
     expect(queued[0].text).toBe("顺便加个测试");
   });
@@ -136,11 +136,11 @@ describe("运行中追加指令 (steer) 与排队容错", () => {
     ]);
     expect(startSpy).toHaveBeenCalledTimes(1);
     expect(startSpy.mock.calls[0][0].threadId).toBe(threadId);
-    expect(useAppStore.getState().queuedMessagesByThread[threadId] ?? []).toHaveLength(0);
+    expect(useAppStore.getState().queuedMessagesByThread[JSON.stringify([envId,threadId])] ?? []).toHaveLength(0);
   });
 
   it("Codex 轮次仍在执行但 steer 被服务端拒绝时，应自动转入队列保留消息与图片", async () => {
-    const { threadId } = setupRunningEnv("codex", "turn-active");
+    const { envId,threadId } = setupRunningEnv("codex", "turn-active");
     vi.spyOn(codexService, "steerTurn").mockRejectedValue(new Error("steer rejected"));
     vi.spyOn(codexService, "readThread").mockResolvedValue({
       thread: {
@@ -166,7 +166,7 @@ describe("运行中追加指令 (steer) 与排队容错", () => {
     });
 
     expect(startSpy).not.toHaveBeenCalled();
-    const queued = useAppStore.getState().queuedMessagesByThread[threadId] ?? [];
+    const queued = useAppStore.getState().queuedMessagesByThread[JSON.stringify([envId,threadId])] ?? [];
     expect(queued).toHaveLength(1);
     expect(queued[0].text).toBe("参考这张图");
     expect(queued[0].attachments).toHaveLength(1);

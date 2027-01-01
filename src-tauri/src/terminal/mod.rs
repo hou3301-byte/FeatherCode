@@ -62,6 +62,7 @@ impl TerminalManager {
                 let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
                 let mut builder = CommandBuilder::new(shell);
                 builder.arg("-l");
+                if let Some(home)=&profile.options.codex_home {builder.env("CODEX_HOME",home);}
                 builder.env("TERM", "xterm-256color");
                 builder.env("COLORTERM", "truecolor");
                 if let Some(ref dir) = safe_cwd {
@@ -89,6 +90,13 @@ impl TerminalManager {
                 let mut builder = CommandBuilder::new("/usr/bin/ssh");
                 for arg in &ssh_args {
                     builder.arg(arg);
+                }
+                if let Some(home)=&profile.options.codex_home {
+                    profile.validate_launch()?;
+                    builder.arg("export");
+                    builder.arg(format!("CODEX_HOME={home}"));
+                    builder.arg(";");
+                    if safe_cwd.is_none(){builder.arg("exec \"${SHELL:-/bin/bash}\" -l");}
                 }
                 if let Some(ref dir) = safe_cwd {
                     // 安全单引号转义目录路径，进入目标项目目录后直接 exec 用户登录 Shell
@@ -238,6 +246,7 @@ mod tests {
             ssh_port: None,
             codex_path: None,
             default_cwd: Some("/tmp".into()),
+            options: Default::default(),
             use_daemon_proxy: false,
             created_at: 0,
             updated_at: 0,

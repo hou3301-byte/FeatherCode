@@ -195,6 +195,7 @@ mod tests {
             ssh_port: None,
             codex_path: None,
             default_cwd: Some(path.to_string_lossy().into_owned()),
+            options: Default::default(),
             use_daemon_proxy: false,
             created_at: 0,
             updated_at: 0,

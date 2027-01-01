@@ -172,6 +172,7 @@ impl RelayClientHandle {
 
                         // 1. 事件批合流推送任务（250ms 微批合流，显著节省中继额度）
                         let mut events_rx = manager.subscribe_events();
+                        let filter=manager.clone();
                         let ev_out_tx = out_tx.clone();
                         let ev_room = room_id.clone();
                         let ev_task = tokio::spawn(async move {
@@ -182,6 +183,7 @@ impl RelayClientHandle {
                                     ev = events_rx.recv() => {
                                         match ev {
                                             Ok(app_ev) => {
+                                                if !filter.mobile_event(&app_ev,false) {continue;}
                                                 if matches!(
                                                     app_ev,
                                                     AppEvent::TerminalOutput { .. }
@@ -340,7 +342,7 @@ impl RelayClientHandle {
     }
 }
 
-async fn handle_encrypted_client_frame(
+pub(super) async fn handle_encrypted_client_frame(
     key: &[u8; 32],
     room_id: &str,
     frame_json: &str,
@@ -395,6 +397,7 @@ async fn handle_encrypted_client_frame(
             };
 
             let req = Request::builder()
+                .extension(super::push::EncryptedRelay)
                 .method(http_method)
                 .uri(&path)
                 .header(header::CONTENT_TYPE, "application/json")

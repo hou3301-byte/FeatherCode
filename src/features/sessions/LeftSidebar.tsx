@@ -317,7 +317,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
                   <span className="shrink-0">
-                    {activeProfile?.agentKind === "agy" ? "AGY" : "Codex"}
+                    {activeProfile?.agentKind === "acp" ? "ACP" : activeProfile?.agentKind === "agy" ? "AGY" : "Codex"}
                   </span>
                   <span className="truncate font-medium text-muted">
                     {activeProfile?.kind === "local"
@@ -380,7 +380,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       <div className="flex items-center gap-1.5">
                         <span className="truncate font-medium text-foreground">{p.name}</span>
                         <span className="shrink-0 rounded-full bg-surface-elevated px-1.5 py-0.2 font-mono text-[9.5px] uppercase text-muted">
-                          {p.agentKind === "agy" ? "AGY" : "Codex"}
+                          {p.agentKind === "acp" ? "ACP" : p.agentKind === "agy" ? "AGY" : "Codex"}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 truncate font-mono text-[10px] text-subtle">

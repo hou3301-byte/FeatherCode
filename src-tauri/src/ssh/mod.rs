@@ -147,10 +147,11 @@ pub async fn probe_local_agent(
     let bin_name = match agent_kind {
         AgentKind::Codex => "codex",
         AgentKind::Agy => "agy",
+        AgentKind::Acp => "acp",
     };
     let subcmd = match agent_kind {
         AgentKind::Codex => "app-server",
-        AgentKind::Agy => "acp",
+        AgentKind::Agy | AgentKind::Acp => "acp",
     };
 
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -259,10 +260,11 @@ pub async fn probe_ssh_agent(
     let bin_name = match agent_kind {
         AgentKind::Codex => "codex",
         AgentKind::Agy => "agy",
+        AgentKind::Acp => "acp",
     };
     let subcmd = match agent_kind {
         AgentKind::Codex => "app-server",
-        AgentKind::Agy => "acp",
+        AgentKind::Agy | AgentKind::Acp => "acp",
     };
 
     let base_args = match build_ssh_base_args(host, user, port, false) {

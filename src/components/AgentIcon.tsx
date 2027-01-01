@@ -1,7 +1,8 @@
-import { Sparkles } from "lucide-react";
+import { Sparkles, Plug } from "lucide-react";
 import type { AgentKind } from "@/types/codex";
 
 export function AgentIcon({ kind, className }: { kind: AgentKind; className: string }) {
+  if (kind === "acp") return <Plug aria-hidden="true" className={className} />;
   if (kind === "agy") return <Sparkles aria-hidden="true" className={className} />;
 
   // Codex 的云形轮廓与终端提示符，按小尺寸单色图标绘制。

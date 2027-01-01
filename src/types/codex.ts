@@ -1,5 +1,15 @@
 export type EnvKind = "local" | "ssh";
-export type AgentKind = "codex" | "agy";
+export type AgentKind = "codex" | "agy" | "acp";
+export interface EnvironmentOptions {
+  codexHome?: string | null;
+  acpArgs?: string[];
+  persistent?: boolean;
+  desktopOnly?: boolean;
+  lanOnly?: boolean;
+  work?: boolean;
+  mutedProjects?: string[];
+  push?: boolean;
+}
 
 export interface EnvProfile {
   id: string;
@@ -11,6 +21,7 @@ export interface EnvProfile {
   sshPort: number | null;
   codexPath: string | null;
   defaultCwd: string | null;
+  options?: EnvironmentOptions;
   useDaemonProxy: boolean;
   createdAt: number;
   updatedAt: number;
@@ -391,6 +402,8 @@ export interface AppUiPreferences {
 }
 
 export interface CompanionConfig {
+  lanIp?: string;
+  lanKey?: string;
   enabled: boolean;
   port: number;
   accessToken: string;
@@ -406,6 +419,7 @@ export interface CompanionConfig {
 }
 
 export interface CompanionConfigPatch {
+  lanIp?: string;
   enabled?: boolean;
   port?: number;
   publicUrl?: string;

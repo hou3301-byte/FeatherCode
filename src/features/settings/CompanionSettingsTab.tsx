@@ -35,6 +35,8 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
 
   const [relayEnabled, setRelayEnabled] = useState(true);
   const [relayUrlInput, setRelayUrlInput] = useState("https://relay.335210.xyz");
+  const [lanIp,setLanIp]=useState("");
+  const [lanPair,setLanPair]=useState(false);
   const [portInput, setPortInput] = useState("4789");
   const [publicUrlInput, setPublicUrlInput] = useState("");
   const [tunnelEnabled, setTunnelEnabled] = useState(false);
@@ -46,6 +48,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
     setRelayEnabled(st.config.relayEnabled);
     setRelayUrlInput(st.config.relayUrl || "https://relay.335210.xyz");
     setPortInput(String(st.config.port));
+    setLanIp(st.config.lanIp??"");
     setPublicUrlInput(st.config.publicUrl ?? "");
     setTunnelEnabled(st.config.tunnelEnabled);
     setTunnelHost(st.config.tunnelSshHost ?? "");
@@ -81,6 +84,10 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
   // 构造 E2EE 零知识扫码配对链接：密钥仅放在 URL `#` Fragment 中，永不发往中继服务器
   const relayPairLink = useMemo(() => {
     if (!status) return "";
+    if(lanPair && status.config.lanIp && status.config.lanKey){
+       const url="http://"+status.config.lanIp+":"+status.config.port;
+       return url+"/#"+new URLSearchParams({relay:url,room:"lan_"+status.config.relayRoomId,key:status.config.lanKey});
+    }
     const base = (status.config.relayUrl || "https://relay.335210.xyz").replace(/\/+$/, "");
     const hash = new URLSearchParams({
       relay: base,
@@ -88,7 +95,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
       key: status.config.relayE2eeKey,
     }).toString();
     return `${base}/#${hash}`;
-  }, [status]);
+  }, [status,lanPair]);
 
   // 本地离线生成高清二维码（零外部网络请求）
   useEffect(() => {
@@ -129,6 +136,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
     return {
       ...(enabledOverride !== undefined ? { enabled: enabledOverride } : {}),
       port,
+      lanIp:lanIp.trim(),
       publicUrl: publicUrlInput.trim(),
       tunnelEnabled,
       tunnelSshHost: tunnelHost.trim(),
@@ -324,7 +332,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
               <img
                 src={qrDataUrl}
                 alt="FeatherCode 手机扫码配对二维码"
-                className={`h-full w-full rounded-lg ${status.running && status.config.relayEnabled ? "" : "opacity-35 grayscale"}`}
+                className={`h-full w-full rounded-lg ${status.running && ((lanPair&&status.config.lanIp)||status.config.relayEnabled) ? "" : "opacity-35 grayscale"}`}
               />
             ) : (
               <Loader2 className="h-5 w-5 animate-spin text-subtle" />
@@ -339,6 +347,7 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
               </span>
             </div>
 
+            {status.config.lanIp && <label className="flex items-center gap-2"><input type="checkbox" checked={lanPair} onChange={e=>setLanPair(e.target.checked)}/>显示局域网专用配对码 · {status.config.lanIp}</label>}
             {status.relayDetail && (
               <div className="truncate font-mono text-[11px] text-subtle">{status.relayDetail}</div>
             )}
@@ -421,6 +430,11 @@ export const CompanionSettingsTab: React.FC<CompanionSettingsTabProps> = ({ sshH
               </label>
             </div>
 
+            <label className="block space-y-1">
+              <span className="text-muted">局域网加密直连（可选，仅供新版移动客户端扫码）</span>
+              <input className="fc-field" placeholder="Mac 私网 IPv4 地址，留空关闭" value={lanIp} onChange={e=>setLanIp(e.target.value)}/>
+              <span className="text-subtle">保存后在上方切换专用配对码。仅在指定私网地址开放加密 WebSocket，端口同下。请勿对外转发该端口。</span>
+            </label>
             {/* 本地端口与直连域名 */}
             <div className="grid grid-cols-3 gap-3 border-t border-border/60 pt-3">
               <label className="space-y-1">

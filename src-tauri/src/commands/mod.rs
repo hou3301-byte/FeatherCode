@@ -84,6 +84,8 @@ pub struct SaveEnvProfileInput {
     pub ssh_port: Option<u16>,
     pub codex_path: Option<String>,
     pub default_cwd: Option<String>,
+    #[serde(default)]
+    pub options: crate::storage::EnvironmentOptions,
     pub use_daemon_proxy: Option<bool>,
 }
 
@@ -155,10 +157,23 @@ pub fn save_env_profile(
         ssh_port,
         codex_path,
         default_cwd,
-        use_daemon_proxy: input.use_daemon_proxy.unwrap_or(false),
+        use_daemon_proxy: input.agent_kind == AgentKind::Codex && input.use_daemon_proxy.unwrap_or(false),
+        options: input.options,
         created_at: existing.map(|e| e.created_at).unwrap_or(now),
         updated_at: now,
     };
+    profile.validate_launch()?;
+    if profile.agent_kind==AgentKind::Acp && profile.default_cwd.as_ref().is_none_or(|p|!p.starts_with('/')){
+        return Err("通用 ACP 请填写默认项目绝对路径".into());
+    }
+    if let Some(old) = state.store.get_env_profile(&profile.id)? {
+        if old.agent_kind != profile.agent_kind || old.ssh_user != profile.ssh_user ||
+           old.ssh_host != profile.ssh_host || old.kind != profile.kind || old.ssh_port != profile.ssh_port ||
+           old.options.codex_home != profile.options.codex_home ||
+           (old.agent_kind == AgentKind::Acp && (old.codex_path != profile.codex_path || old.options.acp_args != profile.options.acp_args)) {
+            return Err("切换主机、账号或 ACP 程序请新建环境，以隔离历史与定时任务".into());
+        }
+    }
     state.store.upsert_env_profile(&profile)?;
     Ok(profile)
 }
@@ -245,7 +260,7 @@ pub async fn list_skills(
     env_id: String,
     cwd: Option<String>,
 ) -> Result<Value, String> {
-    if state.manager.get_agent_kind(&env_id).await? == AgentKind::Agy {
+    if state.manager.get_agent_kind(&env_id).await? != AgentKind::Codex {
         return Ok(json!({ "data": [] }));
     }
     let params = match cwd {
@@ -473,7 +488,7 @@ pub async fn archive_thread(
     archived: bool,
 ) -> Result<Value, String> {
     // AGY (ACP) 无原生归档 RPC，直接由前端本地按 envId 持久化归档状态
-    if state.manager.get_agent_kind(&env_id).await? == AgentKind::Agy {
+    if state.manager.get_agent_kind(&env_id).await? != AgentKind::Codex {
         return Ok(json!({ "localOnly": true, "archived": archived }));
     }
     let method = if archived {
@@ -1016,7 +1031,7 @@ pub async fn workspace_fuzzy_search(
     query: String,
 ) -> Result<Value, String> {
     let safe_root = validate_safe_path(&workspace_root).map_err(|e| e.to_string())?;
-    if state.manager.get_agent_kind(&env_id).await? == AgentKind::Agy {
+    if state.manager.get_agent_kind(&env_id).await? != AgentKind::Codex {
         let res = state
             .manager
             .exec_command_unified(

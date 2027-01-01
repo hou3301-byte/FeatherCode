@@ -193,6 +193,7 @@ function base64ToUint8Array(b64: string): Uint8Array {
 
 export class CompanionApiClient {
   private gateway: SavedGateway | null = null;
+  private lanSession = "";
   private relayKey: CryptoKey | null = null;
   private relayWs: WebSocket | null = null;
   private relayReadyPromise: Promise<void> | null = null;
@@ -254,7 +255,7 @@ export class CompanionApiClient {
 
   async ensureRelayConnected(): Promise<void> {
     if (!this.gateway || this.gateway.mode !== "relay") return;
-    if (this.relayWs && this.relayWs.readyState === WebSocket.OPEN) return;
+    if (this.relayWs && this.relayWs.readyState === WebSocket.OPEN && (!this.gateway.relayRoomId?.startsWith("lan_") || this.lanSession)) return;
     if (this.relayReadyPromise) return this.relayReadyPromise;
 
     const gw = this.gateway;
@@ -283,7 +284,9 @@ export class CompanionApiClient {
         }
       }, 12000);
 
-      ws.onopen = () => {
+      this.lanSession="";
+      const local=gw.relayRoomId?.startsWith("lan_");
+      const ready=()=>{
         window.clearTimeout(openTimeout);
         this.stateListener?.(true);
         if (!settled) {
@@ -292,6 +295,7 @@ export class CompanionApiClient {
         }
       };
 
+      ws.onopen=()=>{if(!local)ready()};
       ws.onerror = () => {
         window.clearTimeout(openTimeout);
         this.stateListener?.(false);
@@ -322,7 +326,18 @@ export class CompanionApiClient {
       };
 
       ws.onmessage = async (evt) => {
+        if(this.relayWs!==ws)return;
         const txt = String(evt.data);
+        if(local&&!settled){
+          try {
+            const hello=JSON.parse(txt);
+            if(hello.sys==="lan" && /^[a-zA-Z0-9_-]{43}$/.test(hello.session)){
+              this.lanSession=gw.relayRoomId+"."+hello.session;
+              ready();return;
+            }
+          }catch{ /* invalid greeting */ }
+          ws.close();return;
+        }
         // 中继明文状态帧（仅包含 hostOnline 布尔值，不含任何业务数据）
         if (txt.includes('"sys":')) {
           try {
@@ -340,7 +355,7 @@ export class CompanionApiClient {
         try {
           const msg = await decryptE2eeJson<
             RelayRpcResponse | RelayEventBatch | RelayChunkFrame | { t: string }
-          >(this.relayKey, gw.relayRoomId, txt);
+          >(this.relayKey, this.lanSession||gw.relayRoomId, txt);
           if (msg.t === "res") {
             const res = msg as RelayRpcResponse;
             const waiter = this.relayPending.get(res.id);
@@ -421,7 +436,7 @@ export class CompanionApiClient {
       throw new Error("E2EE 中继未连接");
     }
     const id = `r-${Date.now()}-${++this.reqCounter}`;
-    const frame = await encryptE2eeJson(this.relayKey, this.gateway.relayRoomId, {
+    const frame = await encryptE2eeJson(this.relayKey, this.lanSession||this.gateway.relayRoomId, {
       t: "req",
       id,
       method,
@@ -531,6 +546,18 @@ export class CompanionApiClient {
     } catch {
       // ignore
     }
+  }
+
+  async pushDestination(destination:string){
+    return this.request<{env:string;thread:string}>("/api/push",{method:"POST",bodyObj:{destination}});
+  }
+  async pushActivity(token:string,activity:unknown){
+    if(!this.isRelayMode())throw new Error("需要端到端加密连接");
+    return this.request("/api/push",{method:"POST",bodyObj:{token,activity}});
+  }
+  async pushDevice(token:string,enabled:boolean) {
+    if(!this.isRelayMode())throw new Error("需要端到端加密连接");
+    return this.request("/api/push",{method:"POST",bodyObj:{token,enabled}});
   }
 
   async bootstrap(): Promise<MobileBootstrapResponse> {

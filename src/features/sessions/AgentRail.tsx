@@ -1,3 +1,4 @@
+import { DesktopOverview } from "@/features/overview/DesktopOverview";
 import { AgentIcon } from "@/components/AgentIcon";
 import React from "react";
 import { Command, Plus, Settings } from "lucide-react";
@@ -43,6 +44,7 @@ export const AgentRail: React.FC<AgentRailProps> = ({
 
       {/* 红绿灯下方再启用右侧细分隔线，与左侧项目栏内容区自然对齐 */}
       <div className="flex min-h-0 w-full flex-1 flex-col items-center border-r border-border/75">
+        <DesktopOverview/>
         {/* Agent 环境图标列表（单击 1 次直达，支持 ⌘1~⌘9 瞬切） */}
         <div className="flex w-full flex-1 flex-col items-center gap-2 overflow-y-auto px-1.5 py-1.5">
         {profiles.map((p, idx) => {
@@ -63,7 +65,7 @@ export const AgentRail: React.FC<AgentRailProps> = ({
             !isActive &&
             Object.values(threadMetaByEnv[p.id] ?? {}).some((m) => m.unreadCompleted);
 
-          const engineLabel = isAgy ? "AGY" : "Codex";
+          const engineLabel = p.agentKind === "acp" ? "ACP" : isAgy ? "AGY" : "Codex";
           const hostBadge = shortHostBadge(p);
           const shortcutHint = idx < 9 ? ` · ⌘${idx + 1}` : "";
           const statusDesc =
@@ -94,13 +96,14 @@ export const AgentRail: React.FC<AgentRailProps> = ({
                 type="button"
                 aria-pressed={isActive}
                 onClick={() => onSwitchEnv(p.id)}
-                title={`${engineLabel} · ${p.name}（${statusDesc}）${shortcutHint}`}
+                title={`${p.options?.work?"工作 · ":""}${engineLabel} · ${p.name}（${statusDesc}）${shortcutHint}`}
                 className={`group relative flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl transition-all ${
                   isActive
                     ? "bg-surface text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.08] dark:bg-white/[0.11] dark:ring-white/[0.14]"
                     : "text-muted hover:bg-surface/75 hover:text-foreground"
                 }`}
               >
+                {p.options?.work && <span aria-label="工作账号" className="absolute top-1 left-1 size-2 rounded-full bg-orange-500" />}
                 <AgentIcon
                   kind={p.agentKind}
                   className={`size-[20px] shrink-0 ${isAgy ? "text-agy" : "text-codex"}`}

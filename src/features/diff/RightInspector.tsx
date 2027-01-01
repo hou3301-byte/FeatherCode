@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -14,7 +14,8 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { codexService, isTauriRuntime } from "@/services/codexService";
+import { Worktrees } from "@/features/overview/Worktrees";
+import { useWorkspaceTree } from "./useWorkspaceTree";
 import { FileTypeIcon } from "@/components/FileTypeIcon";
 import { RichFilePreview } from "@/components/RichFilePreview";
 import { SideChatPanel, type SideChatQuote } from "@/features/chat/SideChatPanel";
@@ -64,6 +65,7 @@ interface RightInspectorProps {
   gitSnapshot: GitWorkspaceSnapshot | null;
   onRefreshGit: () => void;
   // File preview
+  fileRevision?: number;
   previewFile: {
     path: string;
     fileKind?: "text" | "image" | "pdf" | "binary" | "directory";
@@ -86,12 +88,6 @@ interface RightInspectorProps {
   mcpServers: McpServerStatusItem[];
   skills: SkillMetadataItem[];
   onRefreshMcpAndSkills: () => void;
-}
-
-interface DirNode {
-  path: string;
-  name: string;
-  isDirectory: boolean;
 }
 
 export const RightInspector: React.FC<RightInspectorProps> = ({
@@ -122,6 +118,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onClearScopedDiff,
   gitSnapshot,
   onRefreshGit,
+  fileRevision,
   previewFile,
   onOpenFile,
   onOpenFileInSystem,
@@ -134,69 +131,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   skills,
   onRefreshMcpAndSkills,
 }) => {
-  // 文件树状态
-  const [dirEntries, setDirEntries] = useState<Record<string, DirNode[]>>({});
-  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
-  const [fileSearch, setFileSearch] = useState("");
-  const [searchResults, setSearchResults] = useState<Array<{ path: string; fileName: string }>>([]);
-
-  // MCP 展开状态
+  const {dirEntries,expandedDirs,toggleDir,scrollTarget,target,refresh,error,fileSearch,setFileSearch,searchResults} =
+    useWorkspaceTree(envId,cwd,activeTab==="files" && connected,previewFile,turnDiffText,fileRevision);
   const [expandedMcp, setExpandedMcp] = useState<Record<string, boolean>>({});
-
-  const loadDirectory = async (dirPath: string) => {
-    if (!envId || !cwd || !connected || !isTauriRuntime()) return;
-    try {
-      const res = await codexService.workspaceReadDir(envId, cwd, dirPath);
-      const entries: DirNode[] = (res.entries ?? [])
-        .filter((e) => !e.fileName.startsWith(".git"))
-        .map((e) => ({
-          name: e.fileName,
-          path: `${dirPath.replace(/\/$/, "")}/${e.fileName}`,
-          isDirectory: e.isDirectory,
-        }))
-        .sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name));
-      setDirEntries((prev) => ({ ...prev, [dirPath]: entries }));
-    } catch {
-      // ignore
-    }
-  };
-
-  useEffect(() => {
-    if (activeTab === "files" && cwd && connected) {
-      void loadDirectory(cwd);
-      setExpandedDirs((prev) => ({ ...prev, [cwd]: true }));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, cwd, connected, envId]);
-
-  useEffect(() => {
-    if (!fileSearch.trim() || !envId || !cwd || !connected || !isTauriRuntime()) {
-      setSearchResults([]);
-      return;
-    }
-    const timer = setTimeout(async () => {
-      try {
-        const res = await codexService.workspaceFuzzySearch(envId, cwd, fileSearch.trim());
-        setSearchResults(
-          (res.files ?? []).slice(0, 30).map((f) => ({
-            path: f.path,
-            fileName: f.file_name || f.path.split("/").pop() || f.path,
-          }))
-        );
-      } catch {
-        setSearchResults([]);
-      }
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [fileSearch, envId, cwd, connected]);
-
-  const toggleDir = (dirPath: string) => {
-    const next = !expandedDirs[dirPath];
-    setExpandedDirs((prev) => ({ ...prev, [dirPath]: next }));
-    if (next && !dirEntries[dirPath]) {
-      void loadDirectory(dirPath);
-    }
-  };
 
   const renderTree = (dirPath: string, depth = 0): React.ReactNode => {
     const list = dirEntries[dirPath] ?? [];
@@ -204,10 +141,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       <div key={node.path} className="px-1.5">
         <button
           type="button"
+          ref={target?.full===node.path ? scrollTarget : undefined}
+          aria-current={target?.full===node.path || undefined}
           onClick={() => (node.isDirectory ? toggleDir(node.path) : void onOpenFile(node.path))}
           style={{ paddingLeft: `${depth * 14 + 8}px` }}
           className={`flex w-full items-center gap-1.5 rounded-md py-[5px] pr-2 text-left text-[12.5px] transition-all ${
-            previewFile?.path === node.path
+            target?.full === node.path
               ? "bg-surface font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-inset ring-black/[0.06] dark:bg-white/[0.10] dark:ring-white/[0.12]"
               : "text-foreground/85 hover:bg-surface/70 hover:text-foreground"
           }`}
@@ -341,7 +280,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   placeholder="模糊搜索工作区文件..."
                   className="w-full bg-transparent text-[12px] text-foreground placeholder:text-subtle outline-none"
                 />
+                <button type="button" onClick={refresh} title="刷新文件树" aria-label="刷新文件树" className="text-muted hover:text-foreground"><RefreshCw size={14}/></button>
               </div>
+              {error && <button type="button" className="mt-1 text-xs text-warning" onClick={refresh}>{error}</button>}
+              {target && !target.parents.length && <div className="mt-1 truncate text-xs text-accent" title={target.full}>项目外文件 · {target.full}</div>}
             </div>
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="max-h-56 shrink-0 overflow-y-auto border-b border-border/75 py-1.5">
@@ -389,6 +331,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         {activeTab === "git" && (
           <div className="h-full space-y-4 overflow-y-auto p-3 text-xs">
+            {envId&&cwd&&connected&&<Worktrees key={JSON.stringify([envId,cwd])} envId={envId} cwd={cwd}/>}
             <div className="flex items-center justify-between">
               <div className="font-semibold text-foreground">Git 工作区状态</div>
               <button

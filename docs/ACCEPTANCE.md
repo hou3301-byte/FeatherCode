@@ -51,3 +51,12 @@
 - [x] `pnpm build` 通过
 - [x] `bash scripts/package-macos.sh` 生成可运行 `FeatherCode.app` (`7.1 MB`) 与 `FeatherCode_0.1.0_aarch64.dmg` (`4.3 MB`)
 - [ ] **未执行（无证书）**：Apple Developer 代码签名与公证（Notarization）未配置签名证书，当前为个人本地未签名构建（首次打开需右键「打开」放行）。
+
+## 7. v0.3.13 增量验收（多环境任务中心 / 局域网加密直连 / 文件树定位刷新）
+- [x] `bash scripts/health-check.sh` 全部 5 步通过：零遥测静态扫描 `PASS`、`pnpm lint` 0 错误、`pnpm test` 13 文件 / 75 项通过、`pnpm build:mobile` 已重建、`cargo test --manifest-path src-tauri/Cargo.toml` 44 项通过、`cargo check --manifest-path src-tauri-mobile/Cargo.toml` 通过、`pnpm build` 通过。
+- [x] SSH 保活断线恢复测试：`python3 tests/ssh_recovery.py` 通过（`OK: same PID, replayed offline response, next request received once`）。
+- [x] 关键单元测试覆盖：`companion::lan::encrypted_private_session_bootstraps_then_respects_revocation`、`companion::mobile_access_applies_to_bootstrap_http_and_events`、`jobs::only_one_scheduler_can_claim_and_deleting_environment_clears_jobs`、`worktrees::worktree_round_trip_requires_review_and_clean_checkout`、`codex::generic_acp_v1_in_memory_session_and_permission`、`tests/overview-and-tree.test.tsx`。
+- [ ] **待真机验证**：iOS APNs 后台推送与实时活动需配置 Apple Developer 签名、APNs Key 及独立运行 `scripts/apns-provider.mjs` 后在真机验证。
+- [ ] **待真机验证**：远程 Linux 真实 SSH 断线恢复与 `CODEX_HOME` 多账号切换。
+- [x] macOS Release 打包：`bash scripts/package-macos.sh` 通过（含 `codesign --verify --deep --strict` 临时签名校验），产出 `FeatherCode.app`（`15.21 MiB`）与 `FeatherCode_0.3.13_aarch64.dmg`（`9.4M`）。
+- [x] `cargo check --manifest-path src-tauri-mobile/Cargo.toml`（`v0.3.13`）通过。

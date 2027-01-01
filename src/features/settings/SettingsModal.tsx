@@ -43,6 +43,7 @@ interface SettingsModalProps {
     sshPort?: number | null;
     codexPath?: string | null;
     defaultCwd?: string | null;
+    options?: EnvProfile["options"];
     useDaemonProxy?: boolean;
   }) => Promise<EnvProfile>;
   onDeleteProfile: (envId: string) => Promise<void>;
@@ -79,6 +80,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     sshPort: string;
     codexPath: string;
     defaultCwd: string;
+    options: NonNullable<EnvProfile["options"]>;
+    args: string;
     useDaemonProxy: boolean;
   }>({
     name: "",
@@ -89,7 +92,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     sshPort: "",
     codexPath: "",
     defaultCwd: "",
-    useDaemonProxy: false,
+    options: { desktopOnly: true }, args: "", useDaemonProxy: false,
   });
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -114,7 +117,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       sshPort: sshHosts[0]?.port ? String(sshHosts[0].port) : "",
       codexPath: "",
       defaultCwd: "",
-      useDaemonProxy: false,
+      options: { desktopOnly: true }, args: "", useDaemonProxy: false,
     });
   };
 
@@ -130,7 +133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       sshPort: p.sshPort ? String(p.sshPort) : "",
       codexPath: p.codexPath ?? "",
       defaultCwd: p.defaultCwd ?? "",
-      useDaemonProxy: p.useDaemonProxy,
+      options: p.options ?? {}, args: p.options?.acpArgs?.join(" ") ?? "", useDaemonProxy: p.useDaemonProxy,
     });
   };
 
@@ -148,7 +151,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         sshPort: form.kind === "ssh" && form.sshPort.trim() ? Number(form.sshPort) : null,
         codexPath: form.codexPath.trim() || null,
         defaultCwd: form.defaultCwd.trim() || null,
-        useDaemonProxy: form.useDaemonProxy,
+        options: {
+          ...form.options,
+          persistent: form.kind === "ssh" && !!form.options.persistent,
+          push: !form.options.desktopOnly && !form.options.lanOnly && !!form.options.push,
+          mutedProjects: form.options.mutedProjects?.map(path=>path.trim()).filter(Boolean) ?? [],
+          codexHome: form.agentKind === "codex" ? form.options.codexHome?.trim() || null : null,
+          acpArgs: form.agentKind === "acp" ? form.args.trim().split(/\s+/).filter(Boolean) : [],
+        },
+        useDaemonProxy: form.agentKind === "codex" && form.useDaemonProxy,
       });
       setEditingId(null);
       // 自动测试新保存的环境
@@ -275,6 +286,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             className="w-full rounded-xl border border-border bg-background px-2.5 py-1.5 text-foreground outline-none focus:border-accent"
                           >
                             <option value="codex">OpenAI Codex (App Server)</option>
+                            <option value="acp">通用 ACP · v1</option>
                             <option value="agy">Antigravity AGY (ACP)</option>
                           </select>
                         </label>
@@ -334,12 +346,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       <div className="grid grid-cols-2 gap-3">
                         <label className="space-y-1">
-                          <span className="text-muted">Codex 二进制路径（留空自动探测）</span>
+                          <span className="text-muted">{form.agentKind === "acp" ? "可信 ACP 可执行文件（绝对路径）" : (form.agentKind === "agy" ? "AGY" : "Codex") + " 路径（留空自动探测）"}</span>
                           <input
                             type="text"
                             value={form.codexPath}
                             onChange={(e) => setForm({ ...form, codexPath: e.target.value })}
-                            placeholder="/home/devuser/.local/bin/codex"
+                            placeholder={form.agentKind === "acp" ? "/usr/local/bin/agent" : "/home/devuser/.local/bin/" + form.agentKind}
                             className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-foreground outline-none focus:border-accent"
                           />
                         </label>
@@ -355,7 +367,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </label>
                       </div>
 
-                      <label className="flex items-start gap-2 rounded border border-border bg-background p-2.5">
+                      {form.agentKind === "codex" && <label className="block space-y-1">
+                        <span>账号目录 · CODEX_HOME（可选）</span>
+                        <input className="fc-field" value={form.options.codexHome ?? ""} placeholder="留空沿用默认账号，或填写目标主机上已登录的独立目录" onChange={e=>setForm({...form,options:{...form.options,codexHome:e.target.value}})} />
+                        <span className="text-subtle">先在对应主机用官方 CLI 登录。每个账号新建一个环境，名称用作账号别名。</span>
+                      </label>}
+                      {form.agentKind === "acp" && <label className="block space-y-1">
+                        <span>启动参数（空格分隔）</span>
+                        <input className="fc-field" value={form.args} placeholder="例如 acp 或 --stdio，独立适配器可留空" onChange={e=>setForm({...form,args:e.target.value})}/>
+                        <span className="text-subtle">上方需填可信程序的绝对路径。仅使用已登录的 ACP v1 程序，沿用其模型与权限，请勿填密钥。部分程序不支持历史。</span>
+                      </label>}
+                      {form.agentKind === "agy" && <p className="text-subtle">AGY 沿用主机用户的官方登录。不同账号请使用独立系统用户或主机。</p>}
+                      <div className="grid gap-2">
+                        {form.kind==="ssh" && <label><input type="checkbox" checked={!!form.options.persistent} onChange={e=>setForm({...form,options:{...form.options,persistent:e.target.checked}})}/> SSH 断线保活 · Linux 和 Mac 需 Python 3，断网最多等待 12 小时。主动断开结束进程，退出应用后不能接回。重新连接后生效。</label>}
+                        <label><input type="checkbox" checked={!form.options.desktopOnly} onChange={e=>setForm({...form,options:{...form.options,desktopOnly:!e.target.checked}})}/> 允许已配对手机访问此环境的会话、文件和审批</label>
+                        {!form.options.desktopOnly && <label><input type="checkbox" checked={!!form.options.lanOnly} onChange={e=>setForm({...form,options:{...form.options,lanOnly:e.target.checked}})}/> 仅允许私网地址直连，禁止中继与回环隧道</label>}
+                        <label><input type="checkbox" checked={!!form.options.work} onChange={e=>setForm({...form,options:{...form.options,work:e.target.checked}})}/> 在环境栏用橙色标记工作账号</label>
+                        <label>静音项目（每行一个完整目录，关闭桌面和 iOS 提醒）
+                          <textarea className="fc-field" rows={2} value={form.options.mutedProjects?.join("\n")??""} onChange={e=>setForm({...form,options:{...form.options,mutedProjects:e.target.value.split("\n")}})}/>
+                        </label>
+                        {!form.options.desktopOnly && !form.options.lanOnly && <label><input type="checkbox" checked={!!form.options.push} onChange={e=>setForm({...form,options:{...form.options,push:e.target.checked}})}/> 允许 iOS 推送状态提醒（需要本机 APNs 提供程序）</label>}
+                      </div>
+                      {form.agentKind === "codex" && <label className="flex items-start gap-2 rounded border border-border bg-background p-2.5">
                         <input
                           type="checkbox"
                           checked={form.useDaemonProxy}
@@ -370,7 +403,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             仅当目标环境已提前运行 `codex app-server daemon start` 时开启；默认直连模式下 SSH 断开会终止本次直连进程。
                           </div>
                         </div>
-                      </label>
+                      </label>}
 
                       {formError && (
                         <div className="rounded border border-danger/40 bg-danger/10 px-2.5 py-1.5 text-danger">
@@ -417,7 +450,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 )}
                                 <span>{p.name}</span>
                                 <span className="rounded-full bg-surface-elevated px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-muted">
-                                  {p.agentKind === "agy" ? "AGY" : "Codex"}
+                                  {p.agentKind === "acp" ? "ACP" : p.agentKind === "agy" ? "AGY" : "Codex"}
                                 </span>
                                 {p.useDaemonProxy && (
                                   <span className="rounded bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent">
@@ -429,7 +462,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 {p.kind === "ssh"
                                   ? `ssh://${p.sshUser ? `${p.sshUser}@` : ""}${p.sshHost}${p.sshPort ? `:${p.sshPort}` : ""}`
                                   : "local://localhost"}
-                                {p.codexPath ? ` · ${p.codexPath}` : " · 自动探测 codex"}
+                                {p.codexPath ? ` · ${p.codexPath}` : ` · 自动探测 ${p.agentKind ?? "codex"}`}
                               </div>
                             </div>
 

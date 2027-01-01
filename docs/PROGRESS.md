@@ -76,13 +76,21 @@
   - **多格式本地离线富预览**：新增统一 `RichFilePreview`（按需懒加载分包，零 CDN 依赖），支持图片全屏放大灯箱（滚轮缩放、双击放大、拖拽平移、`Esc` 关闭）、PDF（`pdfjs-dist` 本地 Worker）、Word（`.docx` + 白名单净化）、PPT（`.pptx` 幻灯片还原 + 备注 + 键盘切页）、表格（`.xlsx`/`.csv`/`.tsv` 多 Sheet 与源码切换）及音视频预览；桌面后端对 ≤ 25 MB 的 PDF/Office/音视频返回 `dataBase64`（移动端中继保持轻量）。
   - **独立 Origin HTML 沙箱预览**：注册零端口自定义协议 `fcpreview://`（`HtmlPreviewStore` 最多 16 份、HTML 读取上限放宽至 2 MB），配合独立预览 CSP 与 `sandbox="allow-scripts allow-forms"`（严禁 `allow-same-origin`），支持适应/手机宽度切换、刷新与系统浏览器打开。
   - **三栏设计统一与质感升级**：文件链接芯片升级为中性柔和玻璃芯片（去掉撞色与长下划线），网页外链改用沉静海青石板蓝；全局选中态与强调色回归常规系统蓝（浅色 `#2563eb` / 深色 `#60a5fa`），统一左右搜索框、无衬线文件树字体、对比度及微浮起白卡片选中语言。
+- [x] **v0.3.13 多环境任务中心、远程保活、Worktree/ACP/定时任务与文件树定位刷新**：
+  - **全局任务中心、额度看板与菜单栏入口**：新增桌面/移动端共用 `Overview`（待处理/执行中/失败/已完成未读分组、跨环境筛选、就地审批与额度窗口倒计时），补齐 macOS 菜单栏托盘入口（`open-task-center`），修复跨环境同审批 ID / 排队消息键冲突；桌面端打开任务中心自动刷新已连接环境额度与线程。
+  - **环境手机访问隔离与局域网加密直连**：新增 `desktopOnly`、`lanOnly`、`mutedProjects`、`push` 与工作账号角标；后端 `mobile_filter` / `api_bootstrap` / 事件流统一强制隔离；新增默认关闭的私网 IPv4 加密 WebSocket 监听（`src-tauri/src/companion/lan.rs`，绑定失败同步写入 `last_error`），HTTP 网关仍仅监听 `127.0.0.1`。
+  - **SSH 远程任务保活与断线补发**：新增 `src-tauri/src/transport/keepalive.py` 与 `remote.py`，通过 Linux abstract Unix socket 保持远端进程存活并在重连后补发断线期间输出（`tests/ssh_recovery.py` 验证通过）。
+  - **Git Worktree 并行开发、通用 ACP v1、多账号 `CODEX_HOME` 与定时任务**：新增 `worktrees.rs`（创建/比较/快进合并/干净校验清理）、`launch.rs`（通用 ACP 单参数校验与独立 `CODEX_HOME`）、`jobs.rs`（默认停用、CAS 防重触发、随环境删除清理）与可选独立 APNs 提供程序链路（`companion/push.rs`、`scripts/apns-provider.mjs`、`TaskPush.swift`、`src-tauri-mobile/src/push.rs`、`usePush.ts`，载荷仅含通用状态与随机查找键）。
+  - **文件树自动定位与动态刷新**：抽离 `useWorkspaceTree.ts`，点击回复中的文件链接自动展开父目录、选中高亮并滚至视野，文件变动/聚焦/刷新/8s 周期自动同步已展开目录并安全剪除已删除的展开目录，避免旧请求串环境覆盖。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
+2. **iOS 后台推送与实时活动真机验证**：需 Apple Developer 签名、APNs Key 与运行独立 `scripts/apns-provider.mjs` 提供程序后在真机完成端到端验收；当前已完成 Rust/Swift/TS 编译与离线逻辑测试。
+3. **macOS 打包已完成**：已产出 `FeatherCode.app`（`15.21 MiB`）与 `FeatherCode_0.3.13_aarch64.dmg`（`9.4M`），通过本地 ad-hoc 签名校验（未公证）。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.12_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.13_aarch64.dmg`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

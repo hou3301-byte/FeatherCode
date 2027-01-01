@@ -75,7 +75,7 @@ pub fn validate_safe_path(path: &str) -> Result<String, SecurityError> {
 pub fn is_forbidden_credential_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase().replace('\\', "/");
     let forbidden_patterns = [
-        "/.codex/auth.json",
+        "/auth.json",
         "/.ssh/id_",
         "/.ssh/known_hosts",
         "/.claude/.credentials",

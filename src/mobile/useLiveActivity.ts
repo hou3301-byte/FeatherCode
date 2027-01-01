@@ -90,5 +90,7 @@ export function useLiveActivity(
     };
   }, [native, booting, status, agent, count, started]);
 
-  return { onEvent, onRead };
+  const target = count === 1 && first && (!waiting || (waiting.envId === first.env && waiting.threadId === first.thread))
+    ? {env:first.env,thread:first.thread,started:first.started} : null;
+  return { onEvent, onRead, target };
 }

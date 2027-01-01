@@ -526,7 +526,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100))
       : null;
 
-  const configBar = <ModelConfigBar models={models} settings={settings} onChange={onSettingsChange} />;
+  const configBar = profile?.agentKind==="acp"?<span className="text-xs text-muted">ACP · 沿用 Agent 模型与权限</span>:<ModelConfigBar models={models} settings={settings} onChange={onSettingsChange} />;
   const widthClass =
     contentWidth === "full"
       ? "max-w-none"
@@ -756,8 +756,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           onCompositionEnd={() => setIsComposing(false)}
           title="Enter 发送，Shift + Enter 换行"
           placeholder={(() => {
-            const isAgy = profile?.agentKind === "agy";
-            const engine = isAgy ? "AGY" : "Codex";
+            const isAgy = profile?.agentKind !== "codex";
+            const engine = profile?.agentKind==="acp"?"ACP":isAgy ? "AGY" : "Codex";
             const host =
               profile?.kind === "local"
                 ? "Mac"
@@ -813,7 +813,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             )}
 
             {isRunning &&
-              profile?.agentKind !== "agy" &&
+              profile?.agentKind === "codex" &&
               (text.trim() || attachments.length > 0) && (
                 <button
                   type="button"
@@ -841,19 +841,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             <button
               type="button"
               disabled={disabled || (!text.trim() && attachments.length === 0)}
-              onClick={() => void executeSend(isRunning && profile?.agentKind === "agy" ? "queue" : "auto")}
-              aria-label={isRunning ? (profile?.agentKind === "agy" ? "排队" : "追加") : "发送"}
+              onClick={() => void executeSend(isRunning && profile?.agentKind !== "codex" ? "queue" : "auto")}
+              aria-label={isRunning ? (profile?.agentKind !== "codex" ? "排队" : "追加") : "发送"}
               className={`inline-flex h-8 items-center justify-center gap-1 rounded-full bg-accent text-xs font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:bg-surface-elevated disabled:text-subtle ${isRunning ? "px-3" : "w-8"}`}
               title={
                 isRunning
-                  ? profile?.agentKind === "agy"
+                  ? profile?.agentKind !== "codex"
                     ? "加入发送队列，当前任务结束后自动发送 (Enter)"
                     : "向当前任务追加指令 (turn/steer)"
                   : "发送消息 (Enter)"
               }
             >
               {isRunning ? (
-                profile?.agentKind === "agy" ? (
+                profile?.agentKind !== "codex" ? (
                   <>
                     <ListPlus className="h-3.5 w-3.5" />
                     <span>排队</span>

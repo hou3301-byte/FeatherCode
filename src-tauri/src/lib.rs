@@ -1,3 +1,6 @@
+mod launch;
+mod jobs;
+mod worktrees;
 pub mod codex;
 pub mod commands;
 pub mod companion;
@@ -81,6 +84,26 @@ pub fn run() {
                 companion_boot.auto_start_if_enabled().await;
             });
 
+            tauri::async_runtime::spawn(jobs::run(store.clone(),manager.clone()));
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::{tray::{TrayIconBuilder,TrayIconEvent,MouseButtonState},Emitter};
+                if TrayIconBuilder::with_id("tasks")
+                    .icon(app.default_window_icon().unwrap().clone())
+                    .tooltip("FeatherCode 任务中心")
+                    .on_tray_icon_event(|tray, event| {
+                        if matches!(event, TrayIconEvent::Click {button_state:MouseButtonState::Up,..}) {
+                            if let Some(window)=tray.app_handle().get_webview_window("main"){
+                                let _=window.show();
+                                let _=window.unminimize();
+                                let _=window.set_focus();
+                                let _=window.emit("open-task-center",());
+                            }
+                        }
+                    }).build(app).is_err(){
+                    diagnostics.warn("tray",None,"无法创建任务中心菜单栏入口");
+                }
+            }
             app.manage(AppState {
                 store,
                 manager,
@@ -103,6 +126,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            jobs::schedules,
+            worktrees::worktree,
             commands::register_event_channel,
             commands::list_ssh_hosts,
             commands::list_env_profiles,

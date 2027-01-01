@@ -27,3 +27,8 @@
 ## ADR-006：严禁客户端发起任何额外模型调用
 - **日期**：2026-12-29
 - **决定**：所有会话标题默认使用官方 `thread.name` 或截取首条消息前 40 字，绝不调用模型生成标题/摘要/翻译/意图分类；不注入任何隐藏系统提示词。
+
+## ADR-007：借鉴 Alma 多环境工作流时保持现有协议栈与零凭证隔离
+- **日期**：2027-01-01
+- **决定**：引入全局任务中心、全局额度看板、环境级手机访问权限隔离（`desktopOnly` / `lanOnly` / `mutedProjects` / `push`）、默认关闭的私网 IPv4 加密 WebSocket 监听（`lan.rs`）、SSH 可选内存缓冲保活（`keepalive.py` + `remote.py`）、Git Worktree 并行开发、通用 ACP v1、独立 `CODEX_HOME` 多账号以及默认停用的本地定时任务；保留 Codex App Server 与 AGY ACP 既有深集成。
+- **理由**：HTTP 伴侣网关维持仅监听 `127.0.0.1`；iOS APNs 与实时活动密钥仅存于独立运行的服务脚本 `scripts/apns-provider.mjs` 中，推送载荷仅携带通用状态与随机查找键，桌面与中继均不接触业务明文与 APNs 私钥。

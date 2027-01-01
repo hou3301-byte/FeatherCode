@@ -370,3 +370,10 @@ button:focus-visible {
 :root.dark .hljs-meta,
 :root.dark .hljs-meta .hljs-keyword { color: #98b0c7; }
 :root.dark .hljs-deletion { color: #f48d82; }
+
+.fc-field {
+  @apply block w-full min-w-0 rounded-lg border border-border bg-background px-2.5 py-2 text-foreground outline-none focus:border-accent;
+}
+.fc-action {
+  @apply inline-flex items-center justify-center rounded-lg bg-surface-hover px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent hover:text-accent-fg disabled:opacity-40;
+}

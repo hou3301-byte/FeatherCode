@@ -339,6 +339,7 @@ function buildSandboxPolicy(mode: SandboxModeOption, cwd: string | null) {
 
 export const useAppStore = create<AppStoreState>((set, get) => {
   const listRequests = new Map<string, number>();
+  let previewSequence=0;
   const projectChanged = (envId: string, threadId: string, cwd: string) => {
     listRequests.set(envId, (listRequests.get(envId) ?? 0) + 1);
     const cur = get().envStates[envId];
@@ -371,11 +372,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     for (const ev of batch) {
       const current = nextEnvStates[ev.envId] ?? createEmptyEnvRuntimeState(ev.envId);
       const updated = reduceAppEvent(current, ev);
+      const shouldNotify = (threadId:string) => {
+        const muted = prevState.envProfiles.find(p=>p.id===ev.envId)?.options?.mutedProjects;
+        const cwd = updated.threads.find(t=>t.id===threadId)?.cwd;
+        return prevState.preferences.desktopNotifications && (!muted?.length || (!!cwd && !muted.includes(cwd)));
+      };
       nextEnvStates = { ...nextEnvStates, [ev.envId]: updated };
 
       if (ev.kind === "notification") {
         if (ev.method === "turn/diff/updated" && typeof ev.params.diff === "string" && ev.params.diff.trim()) {
-          shouldOpenDiff = true;
+          if (ev.envId === prevState.activeEnvId && ev.params.threadId === updated.activeThreadId &&
+              !(prevState.preferences.rightSidebarOpen && prevState.rightPanelTab === "files")) {
+            shouldOpenDiff = true;
+          }
         }
         if (ev.method === "turn/completed") {
           const tid = String(ev.params.threadId ?? "");
@@ -384,13 +393,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             if (ev.envId !== prevState.activeEnvId || tid !== updated.activeThreadId) {
               unreadToMark.push({ envId: ev.envId, threadId: tid });
             } else {
-              void notifyNative("FeatherCode · 任务已完成", "当前会话轮次已执行完毕", prevState.preferences.desktopNotifications);
+              void notifyNative("FeatherCode · 任务已完成", "当前会话轮次已执行完毕", shouldNotify(tid));
             }
           }
         }
       } else if (ev.kind === "serverRequest") {
         approvalToast = "收到新的审批或用户输入请求，请及时确认";
-        void notifyNative("FeatherCode · 等待审批", "Codex 任务需要你的权限确认", prevState.preferences.desktopNotifications);
+        void notifyNative("FeatherCode · 等待审批", "有任务需要你的确认", shouldNotify(String(ev.params.threadId??ev.params.sessionId??"")));
       }
     }
 
@@ -438,11 +447,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     // 轮次结束后自动刷新额度，并出队发送排队消息（严格绑定原 envId/threadId，防止切换会话串发）
     for (const done of completedThreadsToDequeue) {
       void get().refreshRateLimits(done.envId);
-      const q = get().queuedMessagesByThread[done.threadId];
+      const queueKey=JSON.stringify([done.envId,done.threadId]);
+      const q = get().queuedMessagesByThread[queueKey];
       if (q && q.length > 0) {
         const [first, ...rest] = q;
         set((s) => ({
-          queuedMessagesByThread: { ...s.queuedMessagesByThread, [done.threadId]: rest },
+          queuedMessagesByThread: { ...s.queuedMessagesByThread, [queueKey]: rest },
         }));
         void get().sendUserMessage({
           text: first.text,
@@ -597,7 +607,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           get().activeEnvId !== envId) return;
       const turns = env.turnsByThread[threadId] ?? [];
       const target = turns.find((t) => t.id === turnId);
-      const isAgy = profile.agentKind === "agy";
+      const isAgy = profile.agentKind !== "codex";
       if (!target || target.status !== "completed" || target.error ||
           (isAgy && (target !== turns.at(-1) || !env.capabilities?.supportsThreadFork))) return;
       const source = env.threads.find((t) => t.id === threadId);
@@ -919,6 +929,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     selectProject: async (envId, path) => {
+      if (get().activeEnvId === envId && path !== get().selectedProjectPathByEnv[envId]) {
+        previewSequence++;
+        set({ previewFile: null });
+      }
       set((s) => ({
         selectedProjectPathByEnv: { ...s.selectedProjectPathByEnv, [envId]: path },
       }));
@@ -937,7 +951,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const request = (listRequests.get(envId) ?? 0) + 1;
       listRequests.set(envId, request);
       const wantArchived = opts?.archived ?? get().showArchived;
-      const isAgy = get().envProfiles.find((p) => p.id === envId)?.agentKind === "agy";
+      const isAgy = get().envProfiles.find((p) => p.id === envId)?.agentKind !== "codex";
       const localArchivedSet = new Set(loadLocalArchivedByEnv()[envId] ?? []);
       try {
         const res = await codexService.listThreads({
@@ -1234,7 +1248,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         const envState = get().envStates[envId];
         const turns = envState?.turnsByThread[threadId] ?? [];
         const isEmptyThread = turns.length === 0;
-        const isAgy = get().envProfiles.find((p) => p.id === envId)?.agentKind === "agy";
+        const isAgy = get().envProfiles.find((p) => p.id === envId)?.agentKind !== "codex";
         if (isEmptyThread || isAgy || /rollout|not found|not persisted|method not found/i.test(msg)) {
           localOnly = true;
         } else {
@@ -1415,7 +1429,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       const freshEnv = get().envStates[envId];
       const profile = get().envProfiles.find((p) => p.id === envId);
-      const isAgy = profile?.agentKind === "agy";
+      const isAgy = profile?.agentKind !== "codex";
       const turns = freshEnv?.turnsByThread[threadId] ?? [];
       const activeTurn = [...turns].reverse().find((t) => t.status === "inProgress");
 
@@ -1451,7 +1465,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         set((s) => ({
           queuedMessagesByThread: {
             ...s.queuedMessagesByThread,
-            [threadId!]: [...(s.queuedMessagesByThread[threadId!] ?? []), qItem],
+            [JSON.stringify([envId,threadId])]: [...(s.queuedMessagesByThread[JSON.stringify([envId,threadId])] ?? []), qItem],
           },
         }));
         get().showToast("info", toastText);
@@ -1635,7 +1649,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set((s) => ({
         queuedMessagesByThread: {
           ...s.queuedMessagesByThread,
-          [threadId]: (s.queuedMessagesByThread[threadId] ?? []).filter((m) => m.id !== msgId),
+          [JSON.stringify([s.activeEnvId,threadId])]: (s.queuedMessagesByThread[JSON.stringify([s.activeEnvId,threadId])] ?? []).filter((m) => m.id !== msgId),
         },
       }));
     },
@@ -1780,7 +1794,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             });
           } else {
             // AGY 开启「附带所在轮次上下文」时，提取划选所在轮次的一问一答作为背景
-            if (profile?.agentKind === "agy" && wantInherit && mainThreadId) {
+            if (profile?.agentKind !== "codex" && wantInherit && mainThreadId) {
               const mainTurns = envState.turnsByThread[mainThreadId] ?? [];
               const targetTurnId = quotes.find((q) => q.turnId)?.turnId;
               const targetTurn =
@@ -1888,7 +1902,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         const inputItems = [{ type: "text", text: finalText, text_elements: [] }];
 
         if (runningTurn) {
-          if (profile?.agentKind === "agy") {
+          if (profile?.agentKind !== "codex") {
             get().showToast("info", "AGY 侧边回答进行中，请等待当前回答完成或先点击停止");
             return;
           }
@@ -1942,7 +1956,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           const cur = s.envStates[req.envId];
           if (!cur) return s;
           const nextPending = cur.pendingRequests.filter((r) => r.id !== req.id);
-          void updateDockBadge(nextPending.length);
+          void updateDockBadge(nextPending.length + Object.values(s.envStates).reduce((n,st)=>n+(st.envId===req.envId?0:st.pendingRequests.length),0));
           return {
             envStates: {
               ...s.envStates,
@@ -2005,14 +2019,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     openFilePreview: async (envId, workspaceRoot, targetPath) => {
+      const seq=++previewSequence;
+      const project=get().selectedProjectPathByEnv[envId];
       try {
         const file = await codexService.workspaceReadFile(envId, workspaceRoot, targetPath);
+        if(seq!==previewSequence||get().activeEnvId!==envId||project!==get().selectedProjectPathByEnv[envId])return;
         set((s) => ({
           previewFile: file,
           rightPanelTab: "files",
           preferences: { ...s.preferences, rightSidebarOpen: true },
         }));
       } catch (e) {
+        if (seq !== previewSequence || get().activeEnvId !== envId) return;
         get().showToast("error", `打开文件失败：${e instanceof Error ? e.message : String(e)}`);
       }
     },

@@ -59,8 +59,8 @@ interface MessageListProps {
   onForkTurn?: (turnId: string) => Promise<void>;
 }
 
-function getRunningPhaseText(turn: TurnRecord, agentKind?: "codex" | "agy"): string {
-  const engine = agentKind === "agy" ? "AGY" : "Codex";
+function getRunningPhaseText(turn: TurnRecord, agentKind?: "codex" | "agy" | "acp"): string {
+  const engine = agentKind === "acp" ? "ACP" : agentKind === "agy" ? "AGY" : "Codex";
   const lastItem = turn.items[turn.items.length - 1];
   if (!lastItem) return `${engine} 正在思考中…`;
   if (lastItem.type === "reasoning") return `${engine} 正在深度思考…`;
@@ -389,7 +389,7 @@ const AgentAnswerRow: React.FC<{
 const DesktopTurnSection: React.FC<{
   turn: TurnRecord;
   isLastTurn: boolean;
-  agentKind?: "codex" | "agy";
+  agentKind?: "codex" | "agy" | "acp";
   cwd: string | null;
   threadId?: string | null;
   boundPlan: { explanation: string | null; steps: TurnPlanStep[] } | null;
@@ -427,7 +427,7 @@ const DesktopTurnSection: React.FC<{
     );
     const collapsibleSummary = turn.status === "completed" && !turn.error && hasFinalAnswer;
     const canForkBase =
-      turn.status === "completed" && !turn.error && (agentKind !== "agy" || isLastTurn);
+      turn.status === "completed" && !turn.error && (agentKind === "codex" || isLastTurn);
 
     return (
       <article

@@ -118,9 +118,10 @@ marker = "  # FeatherCode Live Activity"
 text = text.split(marker)[0].rstrip()
 if "NSSupportsLiveActivities:" not in text:
     text = text.replace("        LSRequiresIPhoneOS: true", "        LSRequiresIPhoneOS: true\n        NSSupportsLiveActivities: true")
-text = re.sub(r"(?m)^      - path: \.\./\.\./ios/Task(?:Attributes|Activity)\.swift\n", "", text)
+text = re.sub(r"(?m)^      - path: \.\./\.\./ios/Task(?:Attributes|Activity|Push)\.swift\n", "", text)
 text = text.replace("      - path: Assets.xcassets", """      - path: ../../ios/TaskAttributes.swift
       - path: ../../ios/TaskActivity.swift
+      - path: ../../ios/TaskPush.swift
       - path: Assets.xcassets""", 1)
 if "      - target: FeatherCodeActivity" not in text:
     text = text.replace("    dependencies:", """    dependencies:
@@ -169,6 +170,16 @@ extern "C" void fc_register_activity_handler(decltype(&fc_update_activity));
 """ + source.replace("ffi::start_app();", "fc_register_activity_handler(fc_update_activity);\n    ffi::start_app();")
     main.write_text(source)
 
+if "fc_register_push_handler" not in source:
+    source = """#include <stdint.h>
+extern "C" void fc_push_control(int32_t);
+extern "C" void fc_register_push_handler(decltype(&fc_push_control));
+""" + source.replace("ffi::start_app();", "fc_register_push_handler(fc_push_control);\n    ffi::start_app();")
+    main.write_text(source)
+import os
+text = text.replace("      properties:\n        aps-environment: development\n", "")
+if os.environ.get("FC_APNS") == "1":
+    text = re.sub(r"(?m)^(      path: .*\.entitlements)$", r"\1\n      properties:\n        aps-environment: development", text,count=1)
 yml_path.write_text(text, encoding="utf-8")
 print("project.yml updated successfully")
 PY

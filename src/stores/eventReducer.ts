@@ -15,6 +15,7 @@ import type {
 } from "@/types/codex";
 
 export interface EnvRuntimeState {
+  fileRevision?: number;
   envId: string;
   connectionState: ConnectionState;
   connectionDetail: string | null;
@@ -214,7 +215,7 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
       rawId: event.requestId,
       envId: event.envId,
       method: event.method,
-      threadId: typeof params.threadId === "string" ? params.threadId : undefined,
+      threadId: typeof params.threadId === "string" ? params.threadId : typeof params.sessionId === "string" ? params.sessionId : undefined,
       turnId: typeof params.turnId === "string" ? params.turnId : undefined,
       itemId: typeof params.itemId === "string" ? params.itemId : undefined,
       params,
@@ -229,6 +230,10 @@ export function reduceAppEvent(state: EnvRuntimeState, event: AppEvent): EnvRunt
   // Notification 归约
   const { method, params } = event;
 
+  if (method === "turn/completed" || method === "fs/changed" ||
+      (method === "item/completed" && (params.item as ThreadItem | undefined)?.type === "fileChange")) {
+    state = { ...state, fileRevision: (state.fileRevision ?? 0) + 1 };
+  }
   switch (method) {
     case "account/updated": {
       const incoming = params as {

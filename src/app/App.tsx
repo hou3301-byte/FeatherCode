@@ -542,7 +542,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => store.setSettingsOpen(true)}
-                title={`${activeProfile.agentKind === "agy" ? "AGY" : "Codex"} · ${activeProfile.name}（点击管理环境）`}
+                title={`${activeProfile.agentKind === "acp" ? "ACP" : activeProfile.agentKind === "agy" ? "AGY" : "Codex"} · ${activeProfile.name}（点击管理环境）`}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight transition-opacity hover:opacity-85 ${
                   activeProfile.agentKind === "agy"
                     ? "bg-accent-subtle text-accent"
@@ -550,7 +550,7 @@ export const App: React.FC = () => {
                 }`}
               >
                 <AgentIcon kind={activeProfile.agentKind} className="size-4 shrink-0" />
-                <span>{activeProfile.agentKind === "agy" ? "AGY" : "Codex"}</span>
+                <span>{activeProfile.agentKind === "acp" ? "ACP" : activeProfile.agentKind === "agy" ? "AGY" : "Codex"}</span>
                 <span className="opacity-55">·</span>
                 <span className="max-w-[110px] truncate font-mono text-[10.5px] font-medium">
                   {activeProfile.kind === "local"
@@ -698,7 +698,7 @@ export const App: React.FC = () => {
           }}
           onForkTurn={
             activeEnvId && activeThreadId && activeEnvState?.connectionState === "connected" &&
-            (activeProfile?.agentKind !== "agy" || activeEnvState.capabilities?.supportsThreadFork)
+            (activeProfile?.agentKind === "codex" || activeEnvState.capabilities?.supportsThreadFork)
               ? (turnId) => store.forkFromTurn(activeEnvId, activeThreadId, turnId)
               : undefined
           }
@@ -894,7 +894,7 @@ export const App: React.FC = () => {
           tokenUsage={
             activeThreadId ? (activeEnvState?.tokenUsageByThread[activeThreadId] ?? null) : null
           }
-          queuedMessages={activeThreadId ? (queuedMessagesByThread[activeThreadId] ?? []) : []}
+          queuedMessages={activeThreadId ? (queuedMessagesByThread[JSON.stringify([activeEnvId,activeThreadId])] ?? []) : []}
           quotedSnippets={mainQuotedSnippets}
           onRemoveQuoted={(id) =>
             setMainQuotedSnippets((prev) => prev.filter((item) => item.id !== id))
@@ -977,6 +977,7 @@ export const App: React.FC = () => {
             onRefreshGit={() =>
               activeEnvId && effectiveCwd && void store.refreshGitWorkspace(activeEnvId, effectiveCwd)
             }
+            fileRevision={activeEnvState?.fileRevision}
             previewFile={previewFile}
             onOpenFile={(targetPath) =>
               activeEnvId && effectiveCwd

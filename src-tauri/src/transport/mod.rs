@@ -1,7 +1,7 @@
 use crate::diagnostics::DiagnosticsStore;
 use crate::security::{redact_sensitive, validate_codex_binary_path};
 use crate::ssh::build_ssh_base_args;
-use crate::storage::{AgentKind, EnvKind, EnvProfile};
+use crate::storage::{EnvKind, EnvProfile};
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -31,6 +31,7 @@ pub struct TransportExitEvent {
 pub struct StdioTransport {
     writer_tx: mpsc::Sender<String>,
     child: Arc<Mutex<Option<Child>>>,
+    persistent: bool,
 }
 
 impl StdioTransport {
@@ -50,51 +51,35 @@ impl StdioTransport {
         let safe_codex = validate_codex_binary_path(resolved_codex_path)
             .map_err(|e| format!("Codex 二进制路径校验失败：{}", e))?;
 
+        profile.validate_launch()?;
+        let args = profile.agent_args();
         let mut cmd = match profile.kind {
             EnvKind::Local => {
                 let mut c = Command::new(&safe_codex);
-                match profile.agent_kind {
-                    AgentKind::Codex => {
-                        if profile.use_daemon_proxy {
-                            c.args(["app-server", "proxy"]);
-                        } else {
-                            c.args(["app-server", "--stdio"]);
-                        }
-                    }
-                    AgentKind::Agy => {
-                        c.args(["acp", "--stdio", "--disable-telemetry"]);
-                    }
-                }
+                if let Some(home) = &profile.options.codex_home { c.env("CODEX_HOME", home); }
+                c.args(&args);
                 c
             }
             EnvKind::Ssh => {
-                let host = profile
-                    .ssh_host
-                    .as_deref()
-                    .ok_or_else(|| "SSH 环境缺少主机名配置".to_string())?;
-                let base_args = build_ssh_base_args(
-                    host,
-                    profile.ssh_user.as_deref(),
-                    profile.ssh_port,
-                    true,
-                )?;
-                let mut c = Command::new("/usr/bin/ssh");
-                c.args(&base_args);
-                c.arg(&safe_codex);
-                match profile.agent_kind {
-                    AgentKind::Codex => {
-                        c.arg("app-server");
-                        if profile.use_daemon_proxy {
-                            c.arg("proxy");
-                        } else {
-                            c.arg("--stdio");
-                        }
-                    }
-                    AgentKind::Agy => {
-                        c.args(["acp", "--stdio", "--disable-telemetry"]);
-                    }
+                let base = build_ssh_base_args(
+                    profile.ssh_host.as_deref().ok_or("SSH 环境缺少主机名")?,
+                    profile.ssh_user.as_deref(), profile.ssh_port, true)?;
+                let mut argv = vec![];
+                if let Some(home) = &profile.options.codex_home {
+                    argv.extend(["env".to_string(), format!("CODEX_HOME={home}")]);
                 }
-                c
+                argv.push(safe_codex.clone());
+                argv.extend(args);
+                if profile.options.persistent {
+                    let mut c = Command::new("/usr/bin/python3");
+                    c.args(["-I","-u","-c", include_str!("keepalive.py")])
+                     .arg(serde_json::to_string(&base).unwrap()).arg(serde_json::to_string(&argv).unwrap()).arg(include_str!("remote.py"));
+                    c
+                } else {
+                    let mut c = Command::new("/usr/bin/ssh");
+                    c.args(&base).args(argv);
+                    c
+                }
             }
         };
 
@@ -171,7 +156,8 @@ impl StdioTransport {
                     diag_e.warn("stderr", Some(&env_id_e), &clean);
                     let mut guard = stderr_tail_c.lock().await;
                     if guard.len() > 2048 {
-                        let start = guard.len() - 1024;
+                        let mut start = guard.len() - 1024;
+                        while !guard.is_char_boundary(start) {start+=1;}
                         *guard = guard[start..].to_string();
                     }
                     guard.push_str(&clean);
@@ -183,7 +169,7 @@ impl StdioTransport {
         // stdout 读取 + 退出监控协程
         let child_wait = child_arc.clone();
         let is_ssh = profile.kind == EnvKind::Ssh;
-        let is_daemon = profile.use_daemon_proxy;
+        let is_daemon = profile.use_daemon_proxy || profile.options.persistent;
         let env_id_r = profile.id.clone();
         let diag_r = diagnostics.clone();
         tokio::spawn(async move {
@@ -255,6 +241,7 @@ impl StdioTransport {
             Self {
                 writer_tx,
                 child: child_arc,
+                persistent: profile.options.persistent,
             },
             line_rx,
             exit_rx,
@@ -271,6 +258,10 @@ impl StdioTransport {
     pub async fn shutdown(&self) {
         let mut guard = self.child.lock().await;
         if let Some(mut child) = guard.take() {
+            if self.persistent {
+                let _ = self.writer_tx.try_send("fc:close".into());
+                if tokio::time::timeout(std::time::Duration::from_secs(2),child.wait()).await.is_ok(){return;}
+            }
             let _ = child.kill().await;
             let _ = child.wait().await;
         }

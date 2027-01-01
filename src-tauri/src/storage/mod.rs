@@ -17,6 +17,20 @@ pub enum AgentKind {
     #[default]
     Codex,
     Agy,
+    Acp,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EnvironmentOptions {
+    pub codex_home: Option<String>,
+    pub acp_args: Vec<String>,
+    pub persistent: bool,
+    pub desktop_only: bool,
+    pub lan_only: bool,
+    pub work: bool,
+    pub muted_projects: Vec<String>,
+    pub push: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +46,8 @@ pub struct EnvProfile {
     pub ssh_port: Option<u16>,
     pub codex_path: Option<String>,
     pub default_cwd: Option<String>,
+    #[serde(default)]
+    pub options: EnvironmentOptions,
     pub use_daemon_proxy: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -61,7 +77,7 @@ pub struct ThreadLocalMeta {
 }
 
 pub struct LocalStore {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
 }
 
 impl LocalStore {
@@ -122,6 +138,9 @@ impl LocalStore {
                 cwd TEXT NOT NULL,
                 PRIMARY KEY (env_id, thread_id)
             );
+            CREATE TABLE IF NOT EXISTS scheduled_jobs (id TEXT PRIMARY KEY,env_id TEXT NOT NULL,data TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS remove_schedules AFTER DELETE ON env_profiles
+                BEGIN DELETE FROM scheduled_jobs WHERE env_id=OLD.id; END;
             CREATE TABLE IF NOT EXISTS app_preferences (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -129,6 +148,10 @@ impl LocalStore {
             "#,
         )
         .map_err(|e| format!("初始化 SQLite 表结构失败：{}", e))?;
+        if conn.prepare("SELECT options FROM env_profiles LIMIT 0").is_err() {
+            conn.execute("ALTER TABLE env_profiles ADD COLUMN options TEXT NOT NULL DEFAULT '{}'", [])
+                .map_err(|e| e.to_string())?;
+        }
         // 兼容老版本数据库，增量补齐 agent_kind 字段
         let _ = conn.execute(
             "ALTER TABLE env_profiles ADD COLUMN agent_kind TEXT NOT NULL DEFAULT 'codex'",
@@ -155,6 +178,7 @@ impl LocalStore {
             ssh_port: None,
             codex_path: None,
             default_cwd: local_home.clone(),
+            options: Default::default(),
             use_daemon_proxy: false,
             created_at: now,
             updated_at: now,
@@ -174,7 +198,8 @@ impl LocalStore {
                     ssh_port: None,
                     codex_path: None,
                     default_cwd: local_home,
-                    use_daemon_proxy: false,
+                    options: Default::default(),
+            use_daemon_proxy: false,
                     created_at: now + 1,
                     updated_at: now + 1,
                 };
@@ -188,7 +213,7 @@ impl LocalStore {
         let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, kind, agent_kind, ssh_host, ssh_user, ssh_port, codex_path, default_cwd, use_daemon_proxy, created_at, updated_at FROM env_profiles ORDER BY created_at ASC",
+                "SELECT id, name, kind, agent_kind, ssh_host, ssh_user, ssh_port, codex_path, default_cwd, use_daemon_proxy, created_at, updated_at, options FROM env_profiles ORDER BY created_at ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -200,7 +225,7 @@ impl LocalStore {
                     EnvKind::Local
                 };
                 let agent_str: String = row.get(3)?;
-                let agent_kind = if agent_str == "agy" {
+                let agent_kind = if agent_str == "acp" { AgentKind::Acp } else if agent_str == "agy" {
                     AgentKind::Agy
                 } else {
                     AgentKind::Codex
@@ -219,6 +244,8 @@ impl LocalStore {
                     use_daemon_proxy: row.get::<_, i64>(9)? != 0,
                     created_at: row.get(10)?,
                     updated_at: row.get(11)?,
+                    options: serde_json::from_str(&row.get::<_,String>(12)?)
+                        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e)))?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -228,6 +255,12 @@ impl LocalStore {
             list.push(r.map_err(|e| e.to_string())?);
         }
         Ok(list)
+    }
+
+    pub fn mobile_allowed(&self,id:&str,lan:bool)->bool {
+        self.conn.lock().ok().and_then(|db| db.query_row(
+            "SELECT options FROM env_profiles WHERE id=?1",[id],|r|r.get::<_,String>(0)).ok())
+            .and_then(|s| serde_json::from_str::<EnvironmentOptions>(&s).ok()).is_some_and(|o|!o.desktop_only && (!o.lan_only || lan))
     }
 
     pub fn get_env_profile(&self, id: &str) -> Result<Option<EnvProfile>, String> {
@@ -244,11 +277,12 @@ impl LocalStore {
         let agent_str = match profile.agent_kind {
             AgentKind::Codex => "codex",
             AgentKind::Agy => "agy",
+            AgentKind::Acp => "acp",
         };
         conn.execute(
             r#"
-            INSERT INTO env_profiles (id, name, kind, agent_kind, ssh_host, ssh_user, ssh_port, codex_path, default_cwd, use_daemon_proxy, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            INSERT INTO env_profiles (id, name, kind, agent_kind, ssh_host, ssh_user, ssh_port, codex_path, default_cwd, use_daemon_proxy, created_at, updated_at, options)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 kind = excluded.kind,
@@ -259,6 +293,7 @@ impl LocalStore {
                 codex_path = excluded.codex_path,
                 default_cwd = excluded.default_cwd,
                 use_daemon_proxy = excluded.use_daemon_proxy,
+                options = excluded.options,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -274,6 +309,7 @@ impl LocalStore {
                 if profile.use_daemon_proxy { 1 } else { 0 },
                 profile.created_at,
                 profile.updated_at,
+                serde_json::to_string(&profile.options).map_err(|e| e.to_string())?,
             ],
         )
         .map_err(|e| e.to_string())?;

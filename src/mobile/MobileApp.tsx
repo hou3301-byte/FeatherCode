@@ -1,3 +1,5 @@
+import {usePush,releasePush} from "./usePush";
+import { Overview } from "@/features/overview/Overview";
 import { useLiveActivity } from "./useLiveActivity";
 import { MobileModelPicker, resolveModelChoice, type ModelChoice } from "./MobileModelPicker";
 import { MobileProjectPicker } from "./MobileProjectPicker";
@@ -233,6 +235,8 @@ export const MobileApp: React.FC = () => {
   const [selectedPaths, setSelectedPaths] = useState<Record<string, string>>({});
   const [choices, setChoices] = useState<Record<string, ModelChoice>>({});
   const listRequests = useRef(new Map<string, number>());
+  const [overview,setOverview]=useState(false);
+  const [outcomes,setOutcomes]=useState<Record<string,string>>({});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [diffSheetOpen, setDiffSheetOpen] = useState(false);
   const [diffSheetRaw, setDiffSheetRaw] = useState("");
@@ -270,7 +274,7 @@ export const MobileApp: React.FC = () => {
   const [sideStreamingDelta, setSideStreamingDelta] = useState("");
   const [sideSending, setSideSending] = useState(false);
 
-  const { onEvent: trackEvent, onRead: trackRead } = useLiveActivity(
+  const { onEvent: trackEvent, onRead: trackRead, target } = useLiveActivity(
     authed, booting, wsConnected, profiles, pendingApprovals
   );
   const isComposingRef = useRef(false);
@@ -434,6 +438,7 @@ export const MobileApp: React.FC = () => {
     ) => {
       const seq = ++openThreadSeqRef.current;
       const cacheKey = `${envId}:${threadId}`;
+      setOutcomes(prev=>({...prev,[cacheKey]:""}));
       const previous = threadCacheRef.current.get(cacheKey);
       const isSwitching = activeThreadIdRef.current !== threadId;
 
@@ -551,6 +556,14 @@ export const MobileApp: React.FC = () => {
     [threadTailLimit, recordThread, trackRead]
   );
 
+  const selectTask = (env?:string,id?:string)=>{
+    if(!env || !id || snapshots[env]?.state!=="connected"){setOverview(true);return;}
+    setDrawerOpen(false);setOverview(false);
+    if(env!==activeEnvId){setSideThread(null);setSideStreamingDelta("");setActiveThread(null);setStreamingDelta("");clearNativeSelection();}
+    activeEnvIdRef.current=env;setActiveEnvId(env);void openThread(env,id);
+  };
+  const push=usePush(authed&&wsConnected,selectTask,target);
+
   const handleLoadMoreTurns = useCallback(() => {
     if (!activeEnvId || !activeThreadId || loadingMoreTurns) return;
     const nextTail = threadTailLimit + 20;
@@ -589,7 +602,7 @@ export const MobileApp: React.FC = () => {
       if (ev.kind === "serverRequest") {
         const idStr = JSON.stringify(ev.requestId);
         setPendingApprovals((prev) => [
-          ...prev.filter((x) => x.id !== idStr),
+          ...prev.filter((x) => x.envId !== ev.envId || x.id !== idStr),
           {
             id: idStr,
             rawId: ev.requestId,
@@ -610,7 +623,7 @@ export const MobileApp: React.FC = () => {
       if (ev.kind === "notification") {
         if (ev.method === "serverRequest/resolved") {
           const idStr = JSON.stringify(ev.params?.requestId);
-          setPendingApprovals((prev) => prev.filter((x) => x.id !== idStr));
+          setPendingApprovals((prev) => prev.filter((x) => x.envId !== ev.envId || x.id !== idStr));
           return;
         }
 
@@ -630,6 +643,8 @@ export const MobileApp: React.FC = () => {
         }
         if (tid && (ev.method === "turn/started" || ev.method === "turn/completed")) {
           const updatedAt = Date.now();
+          const result=(ev.params.turn as {status?:string})?.status;
+          setOutcomes(prev=>({...prev,[ev.envId+":"+tid]:ev.method==="turn/started"?"":result==="failed"?"failed":ev.envId!==activeEnvIdRef.current||tid!==activeThreadIdRef.current?"unread":""}));
           setThreadsByEnv((prev) => {
             const list = prev[ev.envId] ?? [];
             const current = list.find((t) => t.id === tid);
@@ -1039,7 +1054,7 @@ export const MobileApp: React.FC = () => {
 
   const handleForkTurn = useCallback(async (turnId: string) => {
     if (!activeEnvId || !activeThreadId || !activeProfile || !isConnected) return;
-    const isAgy = activeProfile.agentKind === "agy";
+    const isAgy = activeProfile.agentKind !== "codex";
     const target = activeThread?.turns?.find((turn) => turn.id === turnId);
     if (target?.status !== "completed" || target.error ||
         (isAgy && (target !== activeThread?.turns?.at(-1) || streamingDelta))) return;
@@ -1386,6 +1401,7 @@ export const MobileApp: React.FC = () => {
 
   const handleLogout = async () => {
     disconnectWs();
+    await releasePush();
     await companionApi.logout();
     saveActiveGatewayId(null);
     setAuthed(false);
@@ -1541,6 +1557,24 @@ export const MobileApp: React.FC = () => {
           />
         </button>
 
+        <Overview open={overview} onChange={setOverview}
+          extra={push.available?<div className="py-2 text-xs"><button disabled={push.busy} className="fc-action" onClick={()=>void push.toggle()}>{push.busy?"正在调节…":push.enabled?"关闭 iOS 状态推送":"开启 iOS 状态推送"}</button>{push.error&&<p className="mt-1 text-danger">{push.error}</p>}</div>:undefined}
+          sources={profiles.map(profile=>({profile,state:snapshots[profile.id]?.state??"disconnected",
+            threads:(threadsByEnv[profile.id]??[]).map(t=>outcomes[profile.id+":"+t.id]==="failed"?{...t,status:"failed"}:t),
+            requests:pendingApprovals.filter(r=>r.envId===profile.id),limits:snapshots[profile.id]?.rateLimits,
+            unread:(id:string)=>outcomes[profile.id+":"+id]==="unread"
+          }))}
+          onOpen={()=>{for(const p of profiles)if(snapshots[p.id]?.state==="connected")void loadThreads(p.id)}}
+          onRefresh={async()=>{
+            await Promise.all(profiles.filter(p=>snapshots[p.id]?.state==="connected").map(async p=>{
+              await Promise.all([loadThreads(p.id),companionApi.refreshRateLimits(p.id).catch(()=>null)]);
+            }));await loadBootstrap();
+          }}
+          onRespond={async(req,result)=>{
+            await companionApi.respondApproval(req.envId,req.rawId,result);
+            setPendingApprovals(prev=>prev.filter(x=>x.envId!==req.envId||x.id!==req.id));
+          }}
+          onSelect={selectTask}/>
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
@@ -1558,7 +1592,7 @@ export const MobileApp: React.FC = () => {
             )}
             <span className="truncate">
               {activeProfile
-                ? `${activeProfile.agentKind === "agy" ? "AGY" : "Codex"} · ${activeProfile.name}`
+                ? `${activeProfile.agentKind === "acp" ? "ACP" : activeProfile.agentKind === "agy" ? "AGY" : "Codex"} · ${activeProfile.name}`
                 : "选择环境"}
             </span>
           </span>
@@ -1599,11 +1633,12 @@ export const MobileApp: React.FC = () => {
       {/* 全局置顶权限审批卡片 */}
       {pendingApprovals.length > 0 && (
         <MobileApprovalBanner
+          key={JSON.stringify([pendingApprovals[0].envId,pendingApprovals[0].id])}
           request={pendingApprovals[0]}
           profiles={profiles}
           onRespond={async (req, result) => {
             await companionApi.respondApproval(req.envId, req.rawId, result);
-            setPendingApprovals((prev) => prev.filter((x) => x.id !== req.id));
+            setPendingApprovals((prev) => prev.filter((x) => x.envId !== req.envId || x.id !== req.id));
           }}
         />
       )}

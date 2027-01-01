@@ -220,7 +220,7 @@ const SingleApprovalCard: React.FC<{
           <Shield className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <div className="min-w-0 flex-1 space-y-2">
             <div className="text-xs font-semibold text-foreground">
-              AGY 等待权限审批：{toolCall.title || toolCall.kind || "执行操作"}
+              ACP 等待权限审批：{toolCall.title || toolCall.kind || "执行操作"}
             </div>
             {toolCall.rawInput !== undefined && (
               <pre className="max-h-32 overflow-auto rounded-xl border border-border bg-surface-elevated p-2 font-mono text-[11px] text-muted">
