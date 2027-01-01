@@ -30,7 +30,7 @@
       "icons/icon.png"
     ],
     "iOS": {
-      "bundleVersion": "16",
+      "bundleVersion": "17",
       "minimumSystemVersion": "15.0"
     }
   }
