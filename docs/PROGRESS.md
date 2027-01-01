@@ -82,15 +82,21 @@
   - **SSH 远程任务保活与断线补发**：新增 `src-tauri/src/transport/keepalive.py` 与 `remote.py`，通过 Linux abstract Unix socket 保持远端进程存活并在重连后补发断线期间输出（`tests/ssh_recovery.py` 验证通过）。
   - **Git Worktree 并行开发、通用 ACP v1、多账号 `CODEX_HOME` 与定时任务**：新增 `worktrees.rs`（创建/比较/快进合并/干净校验清理）、`launch.rs`（通用 ACP 单参数校验与独立 `CODEX_HOME`）、`jobs.rs`（默认停用、CAS 防重触发、随环境删除清理）与可选独立 APNs 提供程序链路（`companion/push.rs`、`scripts/apns-provider.mjs`、`TaskPush.swift`、`src-tauri-mobile/src/push.rs`、`usePush.ts`，载荷仅含通用状态与随机查找键）。
   - **文件树自动定位与动态刷新**：抽离 `useWorkspaceTree.ts`，点击回复中的文件链接自动展开父目录、选中高亮并滚至视野，文件变动/聚焦/刷新/8s 周期自动同步已展开目录并安全剪除已删除的展开目录，避免旧请求串环境覆盖。
+- [x] **v0.3.14 多 Agent 工作流编排、ChatGPT 网页交接扩展与设置/任务中心重设计**：
+  - **多 Agent 串并行工作流与任务中心升级**：任务中心升级为看板/列表/工作流/定时任务四视图，支持跨环境筛选、搜索、任务验收与可编辑工作流模板；支持 `{{输入}}` 与 `{{1}}` 模板插值、同组并行汇总、人工审核、复用会话、项目内 UTF-8 交付文件读取（≤ 2 MiB）、工作账号跨环境隔离与应用重启后自动暂停保护。
+  - **ChatGPT 网页交接浏览器扩展（`extensions/chatgpt/` v0.2.0）**：内置独立扩展并随二进制打包，在「设置 → 浏览器扩展」支持为 Chrome / Edge 一键准备扩展文件、定位文件夹并引导打开扩展管理页；专用标签页自动预填空白输入框并在每条已完成回复下方注入「交回 FeatherCode」按钮（点击即直接交回并推进下一步，内置防双击重复提交），同时保留右键选中文字交回至预览编辑器，单次交接使用 `127.0.0.1` 随机临时端口与一次性票据且限时 1 小时、零 Cookie 读取。
+  - **分组可搜索设置与稳定性修复**：重设计分组导航可搜索设置弹窗，集中管理本机/远端环境与浏览器扩展；修复多窗口事件同步与移动端断连残留会话刷新问题。
+  - **v0.3.14 打包、本地覆盖安装与全链路发布**：完成全量健康检查与隔离 Chromium 联调，产出 `FeatherCode.app`（`15.32 MiB`）与 `FeatherCode_0.3.14_aarch64.dmg`（`9.45 MiB`，SHA-256 `b513df7ec2ac448312f2cf6b67a3a4c030f1a75db2827493bb25dff9f38f0331`），覆盖安装本机 `/Applications/FeatherCode.app`（旧版 `0.3.11` 已备份），并完成 GitHub Release `v0.3.14` 与官网公开下载全链路验收。
 
 ## 已知限制与待续项
 1. **macOS 公证签名**：当前 DMG 为 Apple Silicon 本地构建（未公证），首次打开需按 README 提示右键「打开」或执行 `xattr -cr`。
 2. **iOS 后台推送与实时活动真机验证**：需 Apple Developer 签名、APNs Key 与运行独立 `scripts/apns-provider.mjs` 提供程序后在真机完成端到端验收；当前已完成 Rust/Swift/TS 编译与离线逻辑测试。
-3. **macOS 打包已完成**：已产出 `FeatherCode.app`（`15.21 MiB`）与 `FeatherCode_0.3.13_aarch64.dmg`（`9.4M`），通过本地 ad-hoc 签名校验（未公证）。
+3. **macOS 打包已完成**：已产出 `FeatherCode.app`（`15.32 MiB`）与 `FeatherCode_0.3.14_aarch64.dmg`（`9.45 MiB`），通过本地 ad-hoc 签名校验（未公证）。
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.13_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.3.14_aarch64.dmg`
+- ChatGPT 网页交接扩展源码：`extensions/chatgpt/`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
 - 产品官网源码：`website/index.html`、`.github/workflows/pages.yml`

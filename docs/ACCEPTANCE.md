@@ -60,3 +60,11 @@
 - [ ] **待真机验证**：远程 Linux 真实 SSH 断线恢复与 `CODEX_HOME` 多账号切换。
 - [x] macOS Release 打包：`bash scripts/package-macos.sh` 通过（含 `codesign --verify --deep --strict` 临时签名校验），产出 `FeatherCode.app`（`15.21 MiB`）与 `FeatherCode_0.3.13_aarch64.dmg`（`9.4M`）。
 - [x] `cargo check --manifest-path src-tauri-mobile/Cargo.toml`（`v0.3.13`）通过。
+
+## 8. v0.3.14 增量验收（多 Agent 工作流 / ChatGPT 网页交接扩展 / 全链路发布）
+- [x] `bash scripts/health-check.sh` 全部通过：零遥测静态扫描 `PASS`、`pnpm lint` 0 错误、`pnpm test` 88 项通过（含 `tests/workflows.test.ts` 与 `tests/mobile-workspace.test.tsx`）、`cargo test --manifest-path src-tauri/Cargo.toml` 48 项通过、`cargo check --manifest-path src-tauri-mobile/Cargo.toml`（`v0.3.14`）通过、`pnpm build` 通过。
+- [x] SSH 保活断线恢复测试：`python3 tests/ssh_recovery.py` 通过（`OK: same PID, replayed offline response, next request received once`）。
+- [x] 隔离 Chromium + 模拟网页 + 真实 Rust 接收端联调通过：覆盖已完成回复显示「交回 FeatherCode」按钮、正在生成/用户消息不显示按钮、双击 8,000+ 字回复仅接收一次、选区右键交回预览、取消/暂停/过期拦截以及多标签页隔离。
+- [x] macOS Release 打包与覆盖安装：`bash scripts/package-macos.sh` 产出 `FeatherCode.app`（`15.32 MiB`，确认内置全部 4 个扩展文件）与 `FeatherCode_0.3.14_aarch64.dmg`（`9,904,011` 字节，SHA-256 `b513df7ec2ac448312f2cf6b67a3a4c030f1a75db2827493bb25dff9f38f0331`）；`hdiutil verify` 与 `codesign --verify --deep --strict` 通过；本机 `/Applications/FeatherCode.app` 已由 `0.3.11` 覆盖升级至 `0.3.14`（旧版已备份至 `~/Library/Caches/FeatherCode/Backups/FeatherCode-0.3.11-20270101-213917.zip`）。
+- [x] GitHub Release 与官网全链路发布核验：GitHub Release `v0.3.14`（Latest）已发布并上传 DMG，公开下载流式 SHA-256 与本地构建完全一致；GitHub Pages 部署成功，官网 `https://hou3301-byte.github.io/FeatherCode/` 已更新为 `v0.3.14` 且下载链接可用。
+- [ ] **待真实账号环境验证**：已登录态真实 ChatGPT 网页（DOM 结构适配与发送流）及 Microsoft Edge 实机侧载与交接。
