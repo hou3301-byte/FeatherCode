@@ -889,18 +889,64 @@ pub async fn read_workspace_preview_inner(
     target_path: &str,
     include_binary_preview: bool,
 ) -> Result<Value, String> {
-    let (checked, artifact) = manager.preview_target(env_id, workspace_root, target_path).await?;
+    read_workspace_preview_with_session(
+        manager,
+        env_id,
+        workspace_root,
+        target_path,
+        include_binary_preview,
+        None,
+    )
+    .await
+}
+
+pub async fn read_workspace_preview_with_session(
+    manager: &EnvironmentManager,
+    env_id: &str,
+    workspace_root: &str,
+    target_path: &str,
+    include_binary_preview: bool,
+    session_id: Option<&str>,
+) -> Result<Value, String> {
+    let (mut checked, artifact) = manager.preview_target(env_id, workspace_root, target_path).await?;
 
     // 若目标路径指向目录（如交付报告目录链接），自动返回目录文件清单供直接浏览与点开
     let looks_like_dir = artifact.is_none() && (target_path.trim().ends_with('/') ||
         std::path::Path::new(&checked).is_dir());
-    let bytes_res = if let Some(bytes) = artifact {
+    let mut bytes_res = if let Some(bytes) = artifact {
         Ok(bytes)
     } else if looks_like_dir {
         Err("EISDIR".to_string())
     } else {
         manager.read_file_bytes(env_id, &checked).await
     };
+
+    // 路径在工作区顶层不存在时，自动在工作区子目录（含 Codex 模糊搜索 / SSH find / Mac-VM 路径映射）与 AGY 会话产物目录回退定位
+    if let Err(ref err) = bytes_res {
+        let lower_err = err.to_ascii_lowercase();
+        let is_missing = !looks_like_dir
+            && (lower_err.contains("no such file")
+                || lower_err.contains("enoent")
+                || lower_err.contains("not found")
+                || lower_err.contains("cannot find"));
+        if is_missing {
+            if let Some(resolved) = manager
+                .resolve_missing_preview_path(
+                    env_id,
+                    workspace_root,
+                    target_path,
+                    &checked,
+                    session_id,
+                )
+                .await
+            {
+                if let Ok(found_bytes) = manager.read_file_bytes(env_id, &resolved).await {
+                    checked = resolved;
+                    bytes_res = Ok(found_bytes);
+                }
+            }
+        }
+    }
 
     let bytes = match bytes_res {
         Ok(b) => b,
@@ -1032,8 +1078,40 @@ pub async fn workspace_read_file(
     env_id: String,
     workspace_root: String,
     target_path: String,
+    session_id: Option<String>,
 ) -> Result<Value, String> {
-    read_workspace_preview_inner(&state.manager, &env_id, &workspace_root, &target_path, true).await
+    read_workspace_preview_with_session(
+        &state.manager,
+        &env_id,
+        &workspace_root,
+        &target_path,
+        true,
+        session_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn inspect_subagent(
+    state: State<'_, AppState>,
+    env_id: String,
+    parent_thread_id: Option<String>,
+    subagent_id: Option<String>,
+    log_path: Option<String>,
+    subagent_index: Option<usize>,
+    role_hint: Option<String>,
+) -> Result<Value, String> {
+    state
+        .manager
+        .inspect_subagent(
+            &env_id,
+            parent_thread_id.as_deref(),
+            subagent_id.as_deref(),
+            log_path.as_deref(),
+            subagent_index.unwrap_or(0),
+            role_hint.as_deref(),
+        )
+        .await
 }
 
 #[tauri::command]

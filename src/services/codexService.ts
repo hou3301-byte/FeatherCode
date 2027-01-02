@@ -191,7 +191,12 @@ export const codexService = {
       { envId, workspaceRoot, targetPath }
     ),
 
-  workspaceReadFile: (envId: string, workspaceRoot: string, targetPath: string) =>
+  workspaceReadFile: (
+    envId: string,
+    workspaceRoot: string,
+    targetPath: string,
+    sessionId?: string | null
+  ) =>
     invoke<{
       path: string;
       fileKind?: "text" | "image" | "pdf" | "binary" | "directory";
@@ -201,7 +206,12 @@ export const codexService = {
       entries?: Array<{ name: string; path: string; isDirectory: boolean }>;
       truncated: boolean;
       sizeBytes: number;
-    }>("workspace_read_file", { envId, workspaceRoot, targetPath }),
+    }>("workspace_read_file", {
+      envId,
+      workspaceRoot,
+      targetPath,
+      sessionId: sessionId ?? null,
+    }),
 
   openFileInSystem: (envId: string, workspaceRoot: string, targetPath: string) =>
     invoke<string>("open_file_in_system", { envId, workspaceRoot, targetPath }),
@@ -215,6 +225,46 @@ export const codexService = {
       modifiedAtMs: number | null;
       exists: boolean;
     }>("tail_task_log", { envId, logPath, maxBytes }),
+
+  inspectSubagent: (
+    envId: string,
+    params: {
+      parentThreadId?: string | null;
+      subagentId?: string | null;
+      logPath?: string | null;
+      subagentIndex?: number;
+      roleHint?: string | null;
+    }
+  ) =>
+    invoke<{
+      found: boolean;
+      conversationId?: string | null;
+      logPath?: string | null;
+      role?: string | null;
+      agentType?: string | null;
+      model?: string | null;
+      prompt?: string | null;
+      status?: "running" | "completed" | "failed" | string;
+      stepCount?: number;
+      toolCallCount?: number;
+      currentAction?: string | null;
+      latestThinking?: string | null;
+      latestOutput?: string | null;
+      updatedAtMs?: number | null;
+      recentEvents?: Array<{
+        kind: "thinking" | "tool" | "message" | string;
+        title: string;
+        detail?: string;
+        time?: string;
+      }>;
+    }>("inspect_subagent", {
+      envId,
+      parentThreadId: params.parentThreadId ?? null,
+      subagentId: params.subagentId ?? null,
+      logPath: params.logPath ?? null,
+      subagentIndex: params.subagentIndex ?? 0,
+      roleHint: params.roleHint ?? null,
+    }),
 
   revealInFinder: (envId: string, workspaceRoot: string, targetPath: string) =>
     invoke<string>("reveal_in_finder", { envId, workspaceRoot, targetPath }),

@@ -1028,6 +1028,300 @@ pub fn extract_acp_text(update: &Value) -> String {
     String::new()
 }
 
+pub fn extract_subagent_launch_meta(text: &str) -> Option<(Option<String>, Option<String>)> {
+    let mut conv_id: Option<String> = None;
+    let mut log_path: Option<String> = None;
+
+    if let Some(start) = text.find('{') {
+        if let Some(end) = text[start..].find('}') {
+            if let Ok(obj) = serde_json::from_str::<Value>(&text[start..=start + end]) {
+                if let Some(cid) = obj.get("conversationId").and_then(|v| v.as_str()) {
+                    if !cid.trim().is_empty() {
+                        conv_id = Some(cid.trim().to_string());
+                    }
+                }
+                if let Some(uri) = obj.get("logAbsoluteUri").and_then(|v| v.as_str()) {
+                    let clean = uri.trim().strip_prefix("file://").unwrap_or(uri.trim());
+                    if clean.starts_with('/') {
+                        log_path = Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if conv_id.is_none() {
+        for line in text.lines() {
+            if let Some(idx) = line.find("\"conversationId\"") {
+                let rest = &line[idx + "\"conversationId\"".len()..];
+                if let Some(colon) = rest.find(':') {
+                    let val = rest[colon + 1..]
+                        .trim()
+                        .trim_matches(|c| matches!(c, '"' | ',' | ' ' | '}'));
+                    if !val.is_empty() && val.len() <= 128 {
+                        conv_id = Some(val.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if log_path.is_none() {
+        if let Some(idx) = text.find("file://") {
+            let raw_uri = text[idx + "file://".len()..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c| matches!(c, '"' | '\'' | ')' | ',' | ';' | '}'));
+            if raw_uri.starts_with('/') {
+                log_path = Some(raw_uri.to_string());
+            }
+        }
+    }
+
+    if conv_id.is_none() && log_path.is_none() {
+        None
+    } else {
+        Some((conv_id, log_path))
+    }
+}
+
+/// 从父会话 transcript.jsonl 反查第 target_index 个 invoke_subagent 的角色、指令、conversationId 与 logPath
+pub fn find_subagent_in_parent_transcript(
+    parent_jsonl: &str,
+    target_index: usize,
+    role_hint: Option<&str>,
+) -> Option<Value> {
+    #[derive(Clone, Default)]
+    struct LaunchRec {
+        role: Option<String>,
+        agent_type: Option<String>,
+        model: Option<String>,
+        prompt: Option<String>,
+        conv_id: Option<String>,
+        log_path: Option<String>,
+    }
+
+    let mut launches: Vec<LaunchRec> = Vec::new();
+    for raw in parent_jsonl.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if let Some(tcs) = obj.get("tool_calls").and_then(|v| v.as_array()) {
+            for tc in tcs {
+                if tc.get("name").and_then(|v| v.as_str()) != Some("invoke_subagent") {
+                    continue;
+                }
+                let args = tc.get("args").unwrap_or(&Value::Null);
+                launches.push(LaunchRec {
+                    role: args.get("Role").and_then(|v| v.as_str()).map(|s| s.trim().to_string()),
+                    agent_type: args.get("TypeName").and_then(|v| v.as_str()).map(|s| s.trim().to_string()),
+                    model: args.get("Model").and_then(|v| v.as_str()).map(|s| s.trim().to_string()),
+                    prompt: args.get("Prompt").and_then(|v| v.as_str()).map(|s| s.trim().chars().take(360).collect()),
+                    conv_id: None,
+                    log_path: None,
+                });
+            }
+        }
+        if let Some(content) = obj.get("content").and_then(|v| v.as_str()) {
+            if content.contains("Created the following subagent") || content.contains("\"conversationId\"") {
+                if let Some((cid, lp)) = extract_subagent_launch_meta(content) {
+                    if let Some(slot) = launches.iter_mut().find(|r| r.conv_id.is_none() && r.log_path.is_none()) {
+                        slot.conv_id = cid;
+                        slot.log_path = lp;
+                    } else if cid.is_some() || lp.is_some() {
+                        launches.push(LaunchRec {
+                            conv_id: cid,
+                            log_path: lp,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if launches.is_empty() {
+        return None;
+    }
+    let chosen = if let Some(hint) = role_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        launches
+            .iter()
+            .rev()
+            .find(|r| r.role.as_deref() == Some(hint))
+            .or_else(|| launches.get(target_index))
+            .or_else(|| launches.last())
+    } else {
+        launches.get(target_index).or_else(|| launches.last())
+    }?;
+
+    Some(json!({
+        "role": chosen.role,
+        "agentType": chosen.agent_type,
+        "model": chosen.model,
+        "prompt": chosen.prompt,
+        "conversationId": chosen.conv_id,
+        "logPath": chosen.log_path
+    }))
+}
+
+fn format_hms_from_iso(raw: Option<&str>) -> String {
+    let Some(s) = raw else { return String::new() };
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s.trim()) {
+        return dt.format("%H:%M:%S").to_string();
+    }
+    String::new()
+}
+
+fn describe_subagent_tool_call(tc: &Value) -> String {
+    let name = tc.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+    let args = tc.get("args").unwrap_or(&Value::Null);
+    match name {
+        "run_command" => {
+            let summary = args
+                .get("toolSummary")
+                .or_else(|| args.get("CommandLine"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("执行命令");
+            format!("命令 · {}", summary.chars().take(60).collect::<String>())
+        }
+        "read_file" => {
+            let p = args.get("Path").and_then(|v| v.as_str()).unwrap_or("");
+            let base = p.rsplit('/').next().unwrap_or(p);
+            format!("读取 · {}", base)
+        }
+        "write_file" | "edit_file" => {
+            let p = args.get("Path").and_then(|v| v.as_str()).unwrap_or("");
+            let base = p.rsplit('/').next().unwrap_or(p);
+            format!("修改 · {}", base)
+        }
+        "search_web" => {
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            format!("联网搜索 · {}", q.chars().take(48).collect::<String>())
+        }
+        "send_message" => "向主代理汇报结果".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// 解析子 Agent 的 transcript.jsonl，返回结构化的实时进度、步骤计数、时间线与最新内容
+pub fn parse_subagent_transcript(jsonl: &str, modified_at_ms: Option<i64>) -> Value {
+    let mut step_count = 0usize;
+    let mut tool_call_count = 0usize;
+    let mut model: Option<String> = None;
+    let mut latest_thinking = String::new();
+    let mut latest_output = String::new();
+    let mut current_action = String::new();
+    let mut recent_events: Vec<Value> = Vec::new();
+    let mut sent_report = false;
+    let mut last_planner_done_without_tools = false;
+    let mut has_error = false;
+
+    for raw in jsonl.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let status = obj.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let time_str = format_hms_from_iso(obj.get("created_at").and_then(|v| v.as_str()));
+        if status.eq_ignore_ascii_case("ERROR") || status.eq_ignore_ascii_case("FAILED") {
+            has_error = true;
+        }
+        if let Some(m) = obj.get("model").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            model = Some(m.to_string());
+        }
+
+        if kind == "PLANNER_RESPONSE" {
+            step_count += 1;
+            let thinking = obj.get("thinking").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !thinking.is_empty() {
+                latest_thinking = thinking.chars().take(420).collect();
+                let preview: String = thinking.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
+                current_action = format!("思考 · {}", preview);
+                recent_events.push(json!({
+                    "kind": "thinking",
+                    "title": "思考分析",
+                    "detail": preview,
+                    "time": time_str
+                }));
+            }
+            let tcs = obj.get("tool_calls").and_then(|v| v.as_array());
+            let has_tools = tcs.map(|a| !a.is_empty()).unwrap_or(false);
+            if let Some(arr) = tcs {
+                for tc in arr {
+                    tool_call_count += 1;
+                    if tc.get("name").and_then(|v| v.as_str()) == Some("send_message") {
+                        sent_report = true;
+                    }
+                    let desc = describe_subagent_tool_call(tc);
+                    current_action = desc.clone();
+                    recent_events.push(json!({
+                        "kind": "tool",
+                        "title": desc,
+                        "detail": "",
+                        "time": time_str
+                    }));
+                }
+            }
+            let content = obj.get("content").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !content.is_empty() {
+                latest_output = content.chars().take(1200).collect();
+                let preview: String = content.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
+                recent_events.push(json!({
+                    "kind": "message",
+                    "title": if has_tools { "阶段说明" } else { "执行汇报" },
+                    "detail": preview,
+                    "time": time_str
+                }));
+            }
+            last_planner_done_without_tools = !has_tools && status.eq_ignore_ascii_case("DONE");
+        }
+    }
+
+    if recent_events.len() > 10 {
+        let keep_from = recent_events.len() - 10;
+        recent_events = recent_events.split_off(keep_from);
+    }
+
+    let now_ms = Utc::now().timestamp_millis();
+    let recently_active = modified_at_ms
+        .map(|m| now_ms.saturating_sub(m) < 45_000)
+        .unwrap_or(false);
+
+    let state_str = if has_error && !recently_active {
+        "failed"
+    } else if last_planner_done_without_tools || (sent_report && !recently_active) {
+        "completed"
+    } else if step_count == 0 || recently_active || !last_planner_done_without_tools {
+        if !recently_active && !latest_output.is_empty() {
+            "completed"
+        } else {
+            "running"
+        }
+    } else {
+        "completed"
+    };
+
+    json!({
+        "status": state_str,
+        "model": model,
+        "stepCount": step_count,
+        "toolCallCount": tool_call_count,
+        "currentAction": if current_action.is_empty() { Value::Null } else { json!(current_action) },
+        "latestThinking": if latest_thinking.is_empty() { Value::Null } else { json!(latest_thinking) },
+        "latestOutput": if latest_output.is_empty() { Value::Null } else { json!(latest_output) },
+        "recentEvents": recent_events
+    })
+}
+
 pub fn extract_background_task_meta(text: &str) -> Option<Value> {
     let mut task_id: Option<String> = None;
     let mut log_path: Option<String> = None;
@@ -1248,6 +1542,59 @@ pub fn map_acp_tool_call(update: &Value) -> Value {
         Some(c) => json!(c),
         None => Value::Null,
     };
+
+    // 识别子 Agent 调用（invoke_subagent），映射为标准 collabAgentToolCall 以便前端展示实时子代理进度卡片
+    let is_subagent = tool_name == "invoke_subagent"
+        || raw_title.map(|t| t.contains("invoke_subagent")).unwrap_or(false)
+        || output_text
+            .as_deref()
+            .map(|s| s.contains("Created the following subagent"))
+            .unwrap_or(false);
+    if is_subagent {
+        let args = update
+            .get("args")
+            .or_else(|| update.get("rawInput"))
+            .unwrap_or(&Value::Null);
+        let role = args
+            .get("Role")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let agent_type = args
+            .get("TypeName")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let model = args
+            .get("Model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let prompt = args
+            .get("Prompt")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (conv_id, log_path) = output_text
+            .as_deref()
+            .and_then(extract_subagent_launch_meta)
+            .unwrap_or((None, None));
+        let display_agent = role.or(agent_type).unwrap_or("子代理");
+        return json!({
+            "id": tool_id,
+            "type": "collabAgentToolCall",
+            "tool": "invoke_subagent",
+            "status": mapped_status,
+            "agentPath": display_agent,
+            "kind": agent_type.map(|s| json!(s)).unwrap_or(Value::Null),
+            "model": model.map(|s| json!(s)).unwrap_or(Value::Null),
+            "prompt": prompt.map(|s| json!(s)).unwrap_or(Value::Null),
+            "agentThreadId": conv_id.map(|s| json!(s)).unwrap_or(Value::Null),
+            "logPath": log_path.map(|s| json!(s)).unwrap_or(Value::Null),
+            "aggregatedOutput": output_text.filter(|s| !s.is_empty())
+        });
+    }
+
     let bg_meta = output_text
         .as_deref()
         .and_then(extract_background_task_meta);
@@ -1279,6 +1626,48 @@ pub fn map_acp_tool_call(update: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_map_invoke_subagent_and_parse_subagent_transcript() {
+        let item = map_acp_tool_call(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "sub-1",
+            "name": "invoke_subagent",
+            "title": "Run invoke_subagent",
+            "args": {
+                "Role": "源码审计专员",
+                "TypeName": "research",
+                "Model": "flash",
+                "Prompt": "检查相对路径解析逻辑"
+            },
+            "status": "completed",
+            "rawOutput": "Created the following subagent:\n{\"conversationId\":\"sub-conv-42\",\"logAbsoluteUri\":\"file:///tmp/brain/sub-conv-42/transcript.jsonl\"}"
+        }));
+        assert_eq!(item["type"], "collabAgentToolCall");
+        assert_eq!(item["agentPath"], "源码审计专员");
+        assert_eq!(item["agentThreadId"], "sub-conv-42");
+        assert_eq!(item["logPath"], "/tmp/brain/sub-conv-42/transcript.jsonl");
+
+        let parent_jsonl = concat!(
+            "{\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"invoke_subagent\",\"args\":{\"Role\":\"前端排查员\",\"TypeName\":\"research\",\"Prompt\":\"查文件点击\"}}]}\n",
+            "{\"type\":\"GENERIC\",\"content\":\"Created the following subagent:\\n{\\\"conversationId\\\":\\\"sub-99\\\",\\\"logAbsoluteUri\\\":\\\"file:///tmp/sub-99.jsonl\\\"}\"}\n"
+        );
+        let found = find_subagent_in_parent_transcript(parent_jsonl, 0, None).unwrap();
+        assert_eq!(found["role"], "前端排查员");
+        assert_eq!(found["conversationId"], "sub-99");
+        assert_eq!(found["logPath"], "/tmp/sub-99.jsonl");
+
+        let sub_jsonl = concat!(
+            "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2027-01-02T14:20:01+08:00\",\"thinking\":\"先检查目录结构\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/src/App.tsx\"}}]}\n",
+            "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2027-01-02T14:20:09+08:00\",\"content\":\"已定位根因并汇报主代理\",\"tool_calls\":[]}\n"
+        );
+        let snap = parse_subagent_transcript(sub_jsonl, None);
+        assert_eq!(snap["status"], "completed");
+        assert_eq!(snap["stepCount"], 2);
+        assert_eq!(snap["toolCallCount"], 1);
+        assert_eq!(snap["latestOutput"], "已定位根因并汇报主代理");
+        assert!(snap["recentEvents"].as_array().unwrap().len() >= 3);
+    }
 
     #[test]
     fn test_extract_background_task_meta_and_preserve_command() {

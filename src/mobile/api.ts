@@ -812,12 +812,51 @@ export class CompanionApiClient {
   async readFile(
     envId: string,
     workspaceRoot: string,
-    path: string
+    path: string,
+    sessionId?: string | null
   ): Promise<MobileFilePreviewData> {
     const q = new URLSearchParams({ workspaceRoot, path });
+    if (sessionId) q.set("sessionId", sessionId);
     return this.request<MobileFilePreviewData>(
       `/api/envs/${encodeURIComponent(envId)}/file?${q.toString()}`
     );
+  }
+
+  async inspectSubagent(
+    envId: string,
+    params: {
+      parentThreadId?: string | null;
+      subagentId?: string | null;
+      logPath?: string | null;
+      subagentIndex?: number;
+      roleHint?: string | null;
+    }
+  ): Promise<{
+    found: boolean;
+    conversationId?: string | null;
+    logPath?: string | null;
+    role?: string | null;
+    agentType?: string | null;
+    model?: string | null;
+    prompt?: string | null;
+    status?: string;
+    stepCount?: number;
+    toolCallCount?: number;
+    currentAction?: string | null;
+    latestThinking?: string | null;
+    latestOutput?: string | null;
+    updatedAtMs?: number | null;
+    recentEvents?: Array<{ kind: string; title: string; detail?: string; time?: string }>;
+  }> {
+    const q = new URLSearchParams();
+    if (params.parentThreadId) q.set("parentThreadId", params.parentThreadId);
+    if (params.subagentId) q.set("subagentId", params.subagentId);
+    if (params.logPath) q.set("logPath", params.logPath);
+    if (typeof params.subagentIndex === "number") {
+      q.set("subagentIndex", String(params.subagentIndex));
+    }
+    if (params.roleHint) q.set("roleHint", params.roleHint);
+    return this.request(`/api/envs/${encodeURIComponent(envId)}/subagent?${q.toString()}`);
   }
 
   async tailTaskLog(

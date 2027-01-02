@@ -1,7 +1,7 @@
 {
   "name": "feathercode",
   "private": true,
-  "version": "0.4.4",
+  "version": "0.4.5",
   "type": "module",
   "description": "FeatherCode - 轻量级个人专属 Codex macOS 桌面客户端",
   "scripts": {

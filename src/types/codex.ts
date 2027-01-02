@@ -237,6 +237,9 @@ export interface ThreadItem {
   // subAgent / collab
   agentPath?: string;
   agentThreadId?: string;
+  logPath?: string | null;
+  receiverThreadIds?: string[];
+  agentsStates?: Record<string, unknown>;
   kind?: string;
   model?: string | null;
   prompt?: string | null;

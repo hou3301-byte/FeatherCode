@@ -1,7 +1,7 @@
 # FeatherCode 开发进度跟踪 (PROGRESS.md)
 
 ## 当前阶段
-**v0.4.4 全线发布（macOS DMG / 本机覆盖安装 / GitHub Release / 焕新官网与 README / iOS TestFlight build 19）**
+**v0.4.5 全线发布（macOS DMG / 本机覆盖安装 / GitHub Release / 官网 / iOS TestFlight build 20）**
 
 ## 已完成事项
 - [x] **阶段一（调研与技术验证）**：
@@ -99,7 +99,7 @@
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.4_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.5_aarch64.dmg`
 - ChatGPT 网页交接扩展源码：`extensions/chatgpt/`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
@@ -143,3 +143,6 @@
   - 后端（`agy_adapter.rs` / `codex/mod.rs` / `commands/mod.rs` / `companion/mod.rs`）保留 AGY 真实命令行与 `toolSummary`，解析后台任务 `taskId`/`logPath`/`running` 元数据，新增本机 Seek 与 SSH 参数数组安全日志 `tail_task_log`（桌面命令 + 伴侣网关 `/api/envs/{env_id}/task-log`）。
   - 前端（`eventReducer.ts` / `ToolActivityBlock.tsx`）增量合并工具更新不丢失原命令与后台任务状态；运行中命令自动展开流式输出视口并自动跟底（上滑释放 + 回底胶囊）；后台任务展示「后台运行中」呼吸徽章、1.5s Live Tail 实时日志轮询、暂停/继续跟踪、手动刷新与一键打开完整日志。
   - 重设计正文可预览文件链接（`.fc-source-link`）：去掉生硬黑下划线，采用明暗双主题沉静海青蓝文字 + 极薄海青微雾底 + 1px 柔和内微边 + 自然折行微胶囊，与行内代码及外链形成清晰优雅的视觉层次。
+- **Codex & AGY 双引擎子 Agent 实时进度监控 + 相对路径/短文件名智能定位根治**：
+  - 子 Agent 实时可见：AGY `invoke_subagent` 映射为 `collabAgentToolCall` 并支持从父会话 `transcript.jsonl` 反查角色/指令/`conversationId`/`logPath`，实时解析子 Agent `transcript.jsonl` 步骤、工具调用、思考与最新汇报；Codex 子代理直接通过官方 `thread/read` 解析实时进展；前端新增 `SubagentMonitorCard`（1.8s 自动跟踪、角色与步数徽章、实时活动时间线、最新汇报与一键查看完整日志，桌面与移动端双端同步）。
+  - 根治点击相对路径/短文件名报错（`No such file or directory`）：前端优先匹配本会话已修改/读取路径（`pathMatch.ts`）并透传 `sessionId`；后端在精确路径不存在时自动触发三级安全回退（Codex `fuzzyFileSearch`、本机有限深度递归、SSH 参数数组 `find` 兼容 `/Users/` ↔ `/mnt/mac/Users/` 映射、以及 AGY 会话 `brain/` 目录回退），双引擎与本机/SSH 全场景打通。

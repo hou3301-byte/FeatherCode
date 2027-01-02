@@ -2252,6 +2252,562 @@ impl EnvironmentManager {
             .await
     }
 
+    /// 当点击正文中的相对路径/短文件名在工作区顶层不存在时，自动在工作区子目录（支持本机与 SSH /mnt/mac 映射、Codex fuzzyFileSearch）与 AGY 会话产物目录中安全定位真实文件
+    pub async fn resolve_missing_preview_path(
+        &self,
+        env_id: &str,
+        workspace_root: &str,
+        target_path: &str,
+        checked_path: &str,
+        session_id: Option<&str>,
+    ) -> Option<String> {
+        let clean_root = workspace_root.trim().trim_end_matches('/');
+        let raw = target_path.trim().replace('\\', "/");
+        let raw = raw.strip_prefix("./").unwrap_or(&raw);
+        let rel = if !raw.starts_with('/') && !raw.starts_with("~/") {
+            raw.trim_start_matches('/').to_string()
+        } else if !clean_root.is_empty() && clean_root != "/" {
+            checked_path
+                .replace('\\', "/")
+                .strip_prefix(&format!("{}/", clean_root))
+                .unwrap_or("")
+                .trim_start_matches('/')
+                .to_string()
+        } else {
+            String::new()
+        };
+
+        if rel.is_empty() || rel.contains("..") {
+            return None;
+        }
+        let rel_norm = format!("/{}", rel);
+        let basename = rel.rsplit('/').next().unwrap_or(&rel);
+        if basename.is_empty() || basename.contains('\0') {
+            return None;
+        }
+
+        // 1. Codex 环境优先使用官方 fuzzyFileSearch 定位子目录文件
+        if matches!(self.get_agent_kind(env_id).await, Ok(AgentKind::Codex))
+            && !clean_root.is_empty()
+            && clean_root != "/"
+        {
+            if let Ok(resp) = self
+                .rpc_call(
+                    env_id,
+                    "fuzzyFileSearch",
+                    Some(json!({ "query": basename, "roots": [clean_root] })),
+                    8,
+                )
+                .await
+            {
+                let mut candidates: Vec<String> = Vec::new();
+                if let Some(arr) = resp.get("files").and_then(|v| v.as_array()) {
+                    for entry in arr {
+                        let p = entry
+                            .get("path")
+                            .or_else(|| entry.get("filePath"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if p.is_empty() {
+                            continue;
+                        }
+                        let full = if p.starts_with('/') {
+                            p.to_string()
+                        } else {
+                            format!("{}/{}", clean_root, p.trim_start_matches('/'))
+                        };
+                        candidates.push(full);
+                    }
+                }
+                if let Some(exact) = candidates
+                    .iter()
+                    .find(|p| p.replace('\\', "/").ends_with(&rel_norm))
+                    .or_else(|| {
+                        candidates
+                            .iter()
+                            .find(|p| p.replace('\\', "/").ends_with(&format!("/{}", basename)))
+                    })
+                {
+                    if crate::workspace::ensure_safe_preview_path("/", exact).is_ok() {
+                        return Some(exact.clone());
+                    }
+                }
+            }
+        }
+
+        let profile = self.store.get_env_profile(env_id).ok().flatten()?;
+        let mut candidate_roots: Vec<String> = Vec::new();
+        if !clean_root.is_empty() && clean_root != "/" {
+            candidate_roots.push(clean_root.to_string());
+            if profile.kind == EnvKind::Local {
+                if let Some(rest) = clean_root.strip_prefix("/mnt/mac/Users/") {
+                    candidate_roots.push(format!("/Users/{}", rest));
+                }
+            } else if let Some(rest) = clean_root.strip_prefix("/Users/") {
+                candidate_roots.push(format!("/mnt/mac/Users/{}", rest));
+            }
+        }
+
+        // 2. 本机环境：有限深度递归扫描工作区子目录 + AGY 会话产物目录
+        if profile.kind == EnvKind::Local {
+            fn walk_match(
+                dir: &std::path::Path,
+                depth: usize,
+                rel_norm: &str,
+                basename: &str,
+                best_exact: &mut Option<String>,
+                best_name: &mut Option<String>,
+            ) {
+                if depth > 7 || best_exact.is_some() {
+                    return;
+                }
+                let Ok(rd) = std::fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in rd.flatten() {
+                    let file_name = entry.file_name();
+                    let name = file_name.to_string_lossy();
+                    if matches!(
+                        name.as_ref(),
+                        ".git" | "node_modules" | "target" | "dist" | "dist-mobile" | ".next" | ".venv"
+                    ) {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk_match(&path, depth + 1, rel_norm, basename, best_exact, best_name);
+                        if best_exact.is_some() {
+                            return;
+                        }
+                    } else if path.is_file() {
+                        let p_str = path.to_string_lossy().replace('\\', "/");
+                        if p_str.ends_with(rel_norm) {
+                            *best_exact = Some(p_str);
+                            return;
+                        }
+                        if best_name.is_none() && name.as_ref() == basename {
+                            *best_name = Some(p_str);
+                        }
+                    }
+                }
+            }
+
+            if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(home) = dirs::home_dir() {
+                    for base_dir in [
+                        home.join(".gemini/antigravity-cli/brain").join(sid),
+                        home.join(".gemini/antigravity/brain").join(sid),
+                    ] {
+                        for sub in ["", "scratch"] {
+                            let cand = if sub.is_empty() {
+                                base_dir.join(&rel)
+                            } else {
+                                base_dir.join(sub).join(&rel)
+                            };
+                            if cand.is_file() {
+                                let s = cand.to_string_lossy().into_owned();
+                                if crate::workspace::ensure_safe_preview_path("/", &s).is_ok() {
+                                    return Some(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for root in &candidate_roots {
+                let root_path = std::path::PathBuf::from(root);
+                if !root_path.is_dir() {
+                    continue;
+                }
+                let r_norm = rel_norm.clone();
+                let b_name = basename.to_string();
+                let found = tokio::task::spawn_blocking(move || {
+                    let mut exact = None;
+                    let mut by_name = None;
+                    walk_match(&root_path, 0, &r_norm, &b_name, &mut exact, &mut by_name);
+                    exact.or(by_name)
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(hit) = found {
+                    if crate::workspace::ensure_safe_preview_path("/", &hit).is_ok() {
+                        return Some(hit);
+                    }
+                }
+            }
+            return None;
+        }
+
+        // 3. SSH 远程环境：严格参数数组调用 find（兼容 /Users 与 /mnt/mac 挂载路径，绝不拼接 Shell）
+        let pattern = format!("*{}", rel_norm);
+        for root in &candidate_roots {
+            let args = vec![
+                root.clone(),
+                "-maxdepth".to_string(),
+                "7".to_string(),
+                "-not".to_string(),
+                "-path".to_string(),
+                "*/.git/*".to_string(),
+                "-not".to_string(),
+                "-path".to_string(),
+                "*/node_modules/*".to_string(),
+                "-not".to_string(),
+                "-path".to_string(),
+                "*/target/*".to_string(),
+                "-type".to_string(),
+                "f".to_string(),
+                "-path".to_string(),
+                pattern.clone(),
+                "-print".to_string(),
+                "-quit".to_string(),
+            ];
+            if let Ok((0, out, _)) = run_profile_command(&profile, "find", &args, None).await {
+                if let Some(hit) = out.lines().map(str::trim).find(|l| l.starts_with('/')) {
+                    if crate::workspace::ensure_safe_preview_path("/", hit).is_ok() {
+                        return Some(hit.to_string());
+                    }
+                }
+            }
+        }
+
+        // 若带路径后缀未命中且为多段路径，降级按文件名唯一查找（如文档移动了上级目录）
+        if rel.contains('/') {
+            for root in &candidate_roots {
+                let args = vec![
+                    root.clone(),
+                    "-maxdepth".to_string(),
+                    "7".to_string(),
+                    "-not".to_string(),
+                    "-path".to_string(),
+                    "*/.git/*".to_string(),
+                    "-not".to_string(),
+                    "-path".to_string(),
+                    "*/node_modules/*".to_string(),
+                    "-not".to_string(),
+                    "-path".to_string(),
+                    "*/target/*".to_string(),
+                    "-type".to_string(),
+                    "f".to_string(),
+                    "-name".to_string(),
+                    basename.to_string(),
+                    "-print".to_string(),
+                    "-quit".to_string(),
+                ];
+                if let Ok((0, out, _)) = run_profile_command(&profile, "find", &args, None).await {
+                    if let Some(hit) = out.lines().map(str::trim).find(|l| l.starts_with('/')) {
+                        if crate::workspace::ensure_safe_preview_path("/", hit).is_ok() {
+                            return Some(hit.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. SSH 远程 AGY 会话产物目录回退
+        if let Some(sid) = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        {
+            let probe_script = r#"for b in "$HOME/.gemini/antigravity-cli/brain/$1" "$HOME/.gemini/antigravity/brain/$1"; do for f in "$b/$2" "$b/scratch/$2"; do if [ -f "$f" ]; then printf '%s\n' "$f"; exit 0; fi; done; done; exit 1"#;
+            if let Ok((0, out, _)) = run_profile_command(
+                &profile,
+                "sh",
+                &[
+                    "-c".to_string(),
+                    probe_script.to_string(),
+                    "--".to_string(),
+                    sid.to_string(),
+                    rel.clone(),
+                ],
+                None,
+            )
+            .await
+            {
+                if let Some(hit) = out.lines().map(str::trim).find(|l| l.starts_with('/')) {
+                    if crate::workspace::ensure_safe_preview_path("/", hit).is_ok() {
+                        return Some(hit.to_string());
+                    }
+                }
+            }
+        }
+
+        None
+    }
+
+    /// 实时检查子 Agent 的执行进度与内容（同时支持 AGY transcript.jsonl 与 Codex thread/read）
+    pub async fn inspect_subagent(
+        &self,
+        env_id: &str,
+        parent_thread_id: Option<&str>,
+        subagent_id: Option<&str>,
+        log_path: Option<&str>,
+        subagent_index: usize,
+        role_hint: Option<&str>,
+    ) -> Result<Value, String> {
+        let agent_kind = self.get_agent_kind(env_id).await.unwrap_or(AgentKind::Agy);
+
+        // 1. Codex 引擎：若存在子线程 ID，直接走官方 thread/read 解析实时步骤与最新回复
+        if agent_kind == AgentKind::Codex {
+            let Some(cid) = subagent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+                return Ok(json!({ "found": false }));
+            };
+            let raw = self.read_thread_unified(env_id, cid, true).await?;
+            let turns = raw
+                .pointer("/thread/turns")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut step_count = 0usize;
+            let mut tool_call_count = 0usize;
+            let mut latest_thinking = String::new();
+            let mut latest_output = String::new();
+            let mut current_action = String::new();
+            let mut recent_events: Vec<Value> = Vec::new();
+            let mut is_running = false;
+            let mut has_error = false;
+
+            for turn in &turns {
+                let st = turn.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                if st == "inProgress" {
+                    is_running = true;
+                } else if st == "failed" {
+                    has_error = true;
+                }
+                if let Some(items) = turn.get("items").and_then(|v| v.as_array()) {
+                    for it in items {
+                        step_count += 1;
+                        let itype = it.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        match itype {
+                            "reasoning" => {
+                                if let Some(s) = it.get("summary").and_then(|v| v.as_array()).and_then(|a| a.last()).and_then(|v| v.as_str()) {
+                                    latest_thinking = s.chars().take(420).collect();
+                                    current_action = format!("思考 · {}", s.chars().take(80).collect::<String>());
+                                    recent_events.push(json!({ "kind": "thinking", "title": "思考分析", "detail": s.chars().take(90).collect::<String>(), "time": "" }));
+                                }
+                            }
+                            "commandExecution" => {
+                                tool_call_count += 1;
+                                let cmd = it.get("command").and_then(|v| v.as_str()).unwrap_or("执行命令");
+                                let title = format!("命令 · {}", cmd.chars().take(60).collect::<String>());
+                                current_action = title.clone();
+                                recent_events.push(json!({ "kind": "tool", "title": title, "detail": "", "time": "" }));
+                            }
+                            "fileChange" => {
+                                tool_call_count += 1;
+                                let n = it.get("changes").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(1);
+                                let title = format!("修改 {} 个文件", n);
+                                current_action = title.clone();
+                                recent_events.push(json!({ "kind": "tool", "title": title, "detail": "", "time": "" }));
+                            }
+                            "agentMessage" => {
+                                if let Some(txt) = it.get("text").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                                    latest_output = txt.chars().take(1200).collect();
+                                    recent_events.push(json!({ "kind": "message", "title": "执行汇报", "detail": txt.chars().take(100).collect::<String>(), "time": "" }));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if recent_events.len() > 10 {
+                recent_events = recent_events.split_off(recent_events.len() - 10);
+            }
+            return Ok(json!({
+                "found": true,
+                "conversationId": cid,
+                "logPath": Value::Null,
+                "role": role_hint,
+                "agentType": "codex",
+                "model": raw.pointer("/thread/model"),
+                "status": if is_running { "running" } else if has_error { "failed" } else { "completed" },
+                "stepCount": step_count,
+                "toolCallCount": tool_call_count,
+                "currentAction": if current_action.is_empty() { Value::Null } else { json!(current_action) },
+                "latestThinking": if latest_thinking.is_empty() { Value::Null } else { json!(latest_thinking) },
+                "latestOutput": if latest_output.is_empty() { Value::Null } else { json!(latest_output) },
+                "recentEvents": recent_events
+            }));
+        }
+
+        // 2. AGY 引擎：必要时先从父会话 transcript 反查子 Agent 元数据，再读取子 Agent 的 transcript.jsonl
+        let profile = self
+            .store
+            .get_env_profile(env_id)?
+            .ok_or_else(|| "未找到指定的环境配置".to_string())?;
+
+        let read_brain_transcript = |sid: &str| {
+            let sid = sid.to_string();
+            let prof = profile.clone();
+            async move {
+                let valid = !sid.is_empty()
+                    && sid.len() <= 128
+                    && sid
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                if !valid {
+                    return None;
+                }
+                if prof.kind == EnvKind::Local {
+                    let home = dirs::home_dir()?;
+                    for base in [
+                        home.join(".gemini/antigravity-cli/brain").join(&sid),
+                        home.join(".gemini/antigravity/brain").join(&sid),
+                    ] {
+                        for fname in ["transcript.jsonl", "transcript_full.jsonl"] {
+                            let p = base.join(".system_generated/logs").join(fname);
+                            if let Ok(meta) = tokio::fs::metadata(&p).await {
+                                if let Ok(content) = tokio::fs::read_to_string(&p).await {
+                                    let mtime = meta
+                                        .modified()
+                                        .ok()
+                                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                        .map(|d| d.as_millis() as i64);
+                                    return Some((p.to_string_lossy().into_owned(), content, mtime));
+                                }
+                            }
+                        }
+                    }
+                    None
+                } else {
+                    let script = r#"for b in "$HOME/.gemini/antigravity-cli/brain/$1" "$HOME/.gemini/antigravity/brain/$1"; do for fn in transcript.jsonl transcript_full.jsonl; do f="$b/.system_generated/logs/$fn"; if [ -f "$f" ]; then printf 'PATH:%s\n' "$f"; tail -c 393216 "$f"; exit 0; fi; done; done; exit 1"#;
+                    let (code, out, _) = run_profile_command(
+                        &prof,
+                        "sh",
+                        &[
+                            "-c".to_string(),
+                            script.to_string(),
+                            "--".to_string(),
+                            sid,
+                        ],
+                        None,
+                    )
+                    .await
+                    .ok()?;
+                    if code != 0 || out.is_empty() {
+                        return None;
+                    }
+                    let mut lines = out.splitn(2, '\n');
+                    let first = lines.next().unwrap_or("");
+                    let body = lines.next().unwrap_or("").to_string();
+                    let p = first.strip_prefix("PATH:").unwrap_or("").trim().to_string();
+                    Some((p, body, Some(chrono::Utc::now().timestamp_millis())))
+                }
+            }
+        };
+
+        let mut resolved_cid = subagent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut resolved_log = log_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut resolved_role = role_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut resolved_type: Option<String> = None;
+        let mut resolved_model: Option<String> = None;
+        let mut resolved_prompt: Option<String> = None;
+
+        if (resolved_cid.is_none() && resolved_log.is_none()) || resolved_role.is_none() {
+            if let Some(pid) = parent_thread_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some((_, parent_txt, _)) = read_brain_transcript(pid).await {
+                    if let Some(meta) = agy_adapter::find_subagent_in_parent_transcript(
+                        &parent_txt,
+                        subagent_index,
+                        resolved_role.as_deref(),
+                    ) {
+                        if resolved_cid.is_none() {
+                            resolved_cid = meta.get("conversationId").and_then(|v| v.as_str()).map(str::to_string);
+                        }
+                        if resolved_log.is_none() {
+                            resolved_log = meta.get("logPath").and_then(|v| v.as_str()).map(str::to_string);
+                        }
+                        if resolved_role.is_none() {
+                            resolved_role = meta.get("role").and_then(|v| v.as_str()).map(str::to_string);
+                        }
+                        resolved_type = meta.get("agentType").and_then(|v| v.as_str()).map(str::to_string);
+                        resolved_model = meta.get("model").and_then(|v| v.as_str()).map(str::to_string);
+                        resolved_prompt = meta.get("prompt").and_then(|v| v.as_str()).map(str::to_string);
+                    }
+                }
+            }
+        }
+
+        let sub_data = if let Some(ref lp) = resolved_log {
+            if let Ok(tailed) = self.tail_task_log(env_id, lp, 65_536).await {
+                if tailed.get("exists").and_then(|v| v.as_bool()) == Some(true) {
+                    Some((
+                        tailed.get("path").and_then(|v| v.as_str()).unwrap_or(lp).to_string(),
+                        tailed.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        tailed.get("modifiedAtMs").and_then(|v| v.as_i64()),
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let sub_data = match sub_data {
+            Some(d) => Some(d),
+            None => {
+                if let Some(ref cid) = resolved_cid {
+                    read_brain_transcript(cid).await
+                } else {
+                    None
+                }
+            }
+        };
+
+        let Some((final_path, body, mtime)) = sub_data else {
+            return Ok(json!({
+                "found": resolved_cid.is_some() || resolved_role.is_some(),
+                "conversationId": resolved_cid,
+                "logPath": resolved_log,
+                "role": resolved_role,
+                "agentType": resolved_type,
+                "model": resolved_model,
+                "prompt": resolved_prompt,
+                "status": "running",
+                "stepCount": 0,
+                "toolCallCount": 0,
+                "recentEvents": []
+            }));
+        };
+
+        let mut parsed = agy_adapter::parse_subagent_transcript(&body, mtime);
+        if let Some(obj) = parsed.as_object_mut() {
+            obj.insert("found".to_string(), json!(true));
+            obj.insert("conversationId".to_string(), json!(resolved_cid));
+            obj.insert("logPath".to_string(), json!(if final_path.is_empty() { resolved_log } else { Some(final_path) }));
+            if let Some(r) = resolved_role {
+                obj.insert("role".to_string(), json!(r));
+            }
+            if let Some(t) = resolved_type {
+                obj.insert("agentType".to_string(), json!(t));
+            }
+            if obj.get("model").map(|v| v.is_null()).unwrap_or(true) {
+                if let Some(m) = resolved_model {
+                    obj.insert("model".to_string(), json!(m));
+                }
+            }
+            if let Some(p) = resolved_prompt {
+                obj.insert("prompt".to_string(), json!(p));
+            }
+            obj.insert("updatedAtMs".to_string(), json!(mtime));
+        }
+        Ok(parsed)
+    }
+
     /// 读取文件原始字节（Codex 走 fs/readFile；AGY 本地直接读文件、SSH 走无损 base64，限 15MB）
     /// 安全读取后台任务日志文件的末尾字节（本机直接 Seek 读取，SSH 远程参数数组调用 tail），支持实时 Live Tail
     pub async fn tail_task_log(
@@ -2264,7 +2820,7 @@ impl EnvironmentManager {
 
         let (checked, _) = self.preview_target(env_id, "/", raw_path).await?;
         let lower = checked.to_ascii_lowercase();
-        let allowed_ext = lower.ends_with(".log") || lower.ends_with(".txt");
+        let allowed_ext = lower.ends_with(".log") || lower.ends_with(".txt") || lower.ends_with(".jsonl");
         let allowed_dir = lower.contains("/.gemini/")
             || lower.contains("/.system_generated/")
             || lower.starts_with("/tmp/")
@@ -3133,6 +3689,43 @@ async fn test_tail_task_log_reads_tail_and_blocks_non_log_paths() {
         .tail_task_log("env-local-mac", "/Users/momo/secret.rs", 1024)
         .await
         .is_err());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn test_resolve_missing_preview_path_finds_nested_subdirectory_file() {
+    let dir = std::env::temp_dir().join(format!("fc-nested-{}", uuid::Uuid::new_v4()));
+    let nested = dir.join("zongwu-yingwang").join("策划");
+    std::fs::create_dir_all(&nested).unwrap();
+    let target_file = nested.join("设定与边界总览.md");
+    let single_file = nested.join("第二十一章写作包-v1.md");
+    std::fs::write(&target_file, "# 设定总览").unwrap();
+    std::fs::write(&single_file, "# 写作包").unwrap();
+
+    let store = Arc::new(LocalStore::open(&dir.join("test.db")).unwrap());
+    let mgr = Arc::new(EnvironmentManager::new(
+        Arc::new(DiagnosticsStore::new()),
+        store,
+    ));
+
+    let root = dir.to_string_lossy().into_owned();
+    let checked = format!("{}/策划/设定与边界总览.md", root);
+    let hit = mgr
+        .resolve_missing_preview_path("env-local-mac", &root, "策划/设定与边界总览.md", &checked, None)
+        .await;
+    assert_eq!(hit.as_deref(), Some(target_file.to_string_lossy().as_ref()));
+
+    let hit2 = mgr
+        .resolve_missing_preview_path(
+            "env-local-mac",
+            &root,
+            "第二十一章写作包-v1.md",
+            &format!("{}/第二十一章写作包-v1.md", root),
+            None,
+        )
+        .await;
+    assert_eq!(hit2.as_deref(), Some(single_file.to_string_lossy().as_ref()));
 
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -15,7 +15,7 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-145B78?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.4.4-D97757?style=flat-square" alt="Release v0.4.4" /></a>
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.4.5-D97757?style=flat-square" alt="Release v0.4.5" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20iOS%2016.2%2B%20%C2%B7%20PWA-1D1C1A?style=flat-square" alt="macOS 13+ / iOS 16.2+ / PWA" />
   <img src="https://img.shields.io/badge/telemetry-Zero-24784A?style=flat-square" alt="Zero Telemetry" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-58544C?style=flat-square" alt="MIT License" /></a>
@@ -63,13 +63,11 @@
 
 ---
 
-## v0.4.4 核心更新亮点
+## v0.4.5 核心更新亮点
 
-- **后台任务可视化与实时流式输出（桌面 + iOS）**：保留 AGY 真实命令行与摘要，自动识别后台任务 `taskId` 与日志路径；前台命令执行中自动展开实时跟底输出，后台任务支持 1.5s 安全磁盘 Live Tail（本机 Seek / SSH 参数数组 `tail -c`）、暂停/继续跟踪、手动刷新与一键预览完整日志。
-- **正文可预览文件质感升级**：取消生硬黑下划线，升级为明暗双主题适配的海青微雾行内文件令牌（柔和微底 + 1px 细微内边 + 自然折行），与行内代码及网页外链一眼区分。
-- **iOS 锁屏任务卡与灵动岛全面重构**：三层高密度锁屏卡片 + 灵动岛 Compact / Minimal 环形进度 / Expanded 四态重做，支持 `feathercode://task` 点击直达、终态耗时留存 3 分钟与 Face ID 锁屏隐私保护。
-- **AGY 原生实时追加（Steering）与跨端权威队列同步**：桌面与 iOS 在 AGY 运行中均可实时追加方向，待发送队列收口至 Rust 单一权威源实时双向同步，并补齐移动端无 `turnId` 直接中断、会话重命名/归档、`/compact` 与 `@` 文件引用。
-- **精简开源协议与文档**：清理全部历史参考说明，统一使用根目录独立 [LICENSE](./LICENSE)（MIT License）。
+- **Codex & AGY 双引擎子 Agent 实时进度监控（桌面 + iOS）**：自动识别子代理调用（含历史 `Run invoke_subagent`），AGY 支持自动从父会话反查角色、委派任务、`conversationId` 与子代理 `transcript.jsonl`，Codex 直连官方 `thread/read`；实时呈现角色与步数徽章、当前执行动作、活动时间线、最新汇报内容与一键查看完整日志（运行中每 `1.8s` 自动刷新，完成后自动停轮询）。
+- **彻底根治点击相对路径/短文件名报错**：前端 0ms 优先匹配当前会话已修改/读取的子目录真实路径，后端精确路径未命中时自动触发三级安全回退（Codex `fuzzyFileSearch`、本机有限深度扫描、SSH 参数数组 `find` 兼容 `/Users/` ↔ `/mnt/mac/Users/` 挂载路径与 AGY 会话产物目录），彻底解决子目录与短文件名点击报 `No such file or directory` 问题。
+- **后台任务实时日志、海青可预览文件令牌与 iOS 锁屏任务卡**：延续 `v0.4.4` 的前台/后台 Live Tail 日志追踪、海青微雾行内文件令牌、项目四列看板小队、AGY 实时追加与权威队列同步，以及重构后的 iOS 锁屏实时活动任务卡与灵动岛。
 
 ---
 
@@ -96,7 +94,7 @@
 
 ### 方式一：直接下载安装包（推荐）
 
-[下载 FeatherCode 0.4.4 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.4/FeatherCode_0.4.4_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.4.4) 或 [iOS 构建与 TestFlight 指南](./docs/ios-testflight-guide.md)。
+[下载 FeatherCode 0.4.5 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.5/FeatherCode_0.4.5_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.4.5) 或 [iOS 构建与 TestFlight 指南](./docs/ios-testflight-guide.md)。
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 此包使用本地临时签名，未经 Apple Developer ID 公证。建议先对照发行说明核对 DMG 的 SHA-256，首次启动如遇系统提示请在「系统设置 → 隐私与安全性」放行。

@@ -713,6 +713,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/envs/{env_id}/file", get(api_read_file))
         .route("/api/envs/{env_id}/file/raw", get(api_read_file_raw))
         .route("/api/envs/{env_id}/task-log", get(api_tail_task_log))
+        .route("/api/envs/{env_id}/subagent", get(api_inspect_subagent))
         .route("/api/envs/{env_id}/files/search", get(api_fuzzy_search_files))
         .route("/api/envs/{env_id}/rate-limits", get(api_rate_limits))
         .route("/api/ws", get(api_ws_upgrade))
@@ -2209,6 +2210,7 @@ async fn api_git_inspect(
 struct FilePreviewQuery {
     workspace_root: Option<String>,
     path: String,
+    session_id: Option<String>,
     token: Option<String>,
 }
 
@@ -2222,7 +2224,16 @@ async fn api_read_file(
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
     let root = q.workspace_root.as_deref().unwrap_or("/");
-    match read_workspace_preview_inner(&state.manager, &env_id, root, &q.path, false).await {
+    match crate::commands::read_workspace_preview_with_session(
+        &state.manager,
+        &env_id,
+        root,
+        &q.path,
+        false,
+        q.session_id.as_deref(),
+    )
+    .await
+    {
         Ok(val) => json_ok(val),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
@@ -2287,6 +2298,43 @@ async fn api_tail_task_log(
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
     match state.manager.tail_task_log(&env_id, &q.path, 16_384).await {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubagentInspectQuery {
+    parent_thread_id: Option<String>,
+    subagent_id: Option<String>,
+    log_path: Option<String>,
+    subagent_index: Option<usize>,
+    role_hint: Option<String>,
+    token: Option<String>,
+}
+
+async fn api_inspect_subagent(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Query(q): Query<SubagentInspectQuery>,
+) -> Response {
+    if !state.verify_auth(&headers, q.token.as_deref()).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    match state
+        .manager
+        .inspect_subagent(
+            &env_id,
+            q.parent_thread_id.as_deref(),
+            q.subagent_id.as_deref(),
+            q.log_path.as_deref(),
+            q.subagent_index.unwrap_or(0),
+            q.role_hint.as_deref(),
+        )
+        .await
+    {
         Ok(val) => json_ok(val),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }

@@ -504,9 +504,25 @@ export const App: React.FC = () => {
     [activeEnvId]
   );
 
+  const inspectSubagent = useCallback(
+    (params: {
+      subagentId?: string | null;
+      logPath?: string | null;
+      subagentIndex?: number;
+      roleHint?: string | null;
+    }) => {
+      if (!activeEnvId) return Promise.resolve(null);
+      return codexService.inspectSubagent(activeEnvId, {
+        ...params,
+        parentThreadId: activeThreadId,
+      });
+    },
+    [activeEnvId, activeThreadId]
+  );
+
   return (
     <MarkdownMediaProvider value={markdownMediaValue}>
-    <TaskLogTailProvider tailTaskLog={tailTaskLog}>
+    <TaskLogTailProvider tailTaskLog={tailTaskLog} inspectSubagent={inspectSubagent}>
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
       <InstantHints />
       <div className="contents" inert={filled}>

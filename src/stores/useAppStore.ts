@@ -1,4 +1,5 @@
 import { titleModel } from "@/services/titleModel";
+import { collectKnownThreadPaths, resolvePathFromKnownThreadFiles } from "@/utils/pathMatch";
 import { create } from "zustand";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
@@ -2182,8 +2183,26 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     openFilePreview: async (envId, workspaceRoot, targetPath) => {
       const seq=++previewSequence;
       const project=get().selectedProjectPathByEnv[envId];
+      const envState = get().envStates[envId];
+      const activeTid = envState?.activeThreadId ?? null;
+      const knownPaths = activeTid
+        ? collectKnownThreadPaths(
+            envState?.turnsByThread[activeTid],
+            envState?.agentModifiedPathsByThread[activeTid]
+          )
+        : [];
+      const resolvedTarget = resolvePathFromKnownThreadFiles(
+        targetPath,
+        workspaceRoot,
+        knownPaths
+      );
       try {
-        const file = await codexService.workspaceReadFile(envId, workspaceRoot, targetPath);
+        const file = await codexService.workspaceReadFile(
+          envId,
+          workspaceRoot,
+          resolvedTarget,
+          activeTid
+        );
         if(seq!==previewSequence||get().activeEnvId!==envId||project!==get().selectedProjectPathByEnv[envId])return;
         set((s) => ({
           previewFile: file,

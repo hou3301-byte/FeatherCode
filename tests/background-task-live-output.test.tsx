@@ -7,6 +7,7 @@ import {
 } from "@/features/tools/ToolActivityBlock";
 import { classifyToolItem } from "@/features/tools/toolAggregator";
 import { createEmptyEnvRuntimeState, reduceAppEvent } from "@/stores/eventReducer";
+import { collectKnownThreadPaths, resolvePathFromKnownThreadFiles } from "@/utils/pathMatch";
 import type { ThreadItem } from "@/types/codex";
 
 afterEach(() => {
@@ -169,5 +170,130 @@ describe("后台任务实时跟踪与脚本流式输出", () => {
       logPath: "/tmp/task-7.log",
       running: false,
     });
+  });
+
+  it("子代理卡片实时展示角色、步数、时间线与最新汇报，并支持点击打开完整日志", async () => {
+    vi.useFakeTimers();
+    const inspectSubagent = vi
+      .fn()
+      .mockResolvedValueOnce({
+        found: true,
+        conversationId: "sub-42",
+        logPath: "/tmp/sub-42.jsonl",
+        role: "源码审计专员",
+        agentType: "research",
+        model: "flash",
+        prompt: "检查相对路径解析逻辑",
+        status: "running",
+        stepCount: 3,
+        toolCallCount: 4,
+        currentAction: "读取 · App.tsx",
+        recentEvents: [
+          { kind: "tool", title: "读取 · App.tsx", time: "14:21:02" },
+        ],
+      })
+      .mockResolvedValueOnce({
+        found: true,
+        conversationId: "sub-42",
+        logPath: "/tmp/sub-42.jsonl",
+        role: "源码审计专员",
+        agentType: "research",
+        model: "flash",
+        status: "completed",
+        stepCount: 5,
+        toolCallCount: 6,
+        latestOutput: "已定位全部相对路径问题并回报主代理",
+        recentEvents: [
+          { kind: "tool", title: "读取 · App.tsx", time: "14:21:02" },
+          { kind: "message", title: "执行汇报", detail: "已定位全部相对路径问题", time: "14:21:10" },
+        ],
+      });
+    const onOpenFile = vi.fn();
+
+    // 即使历史记录里仍是 commandExecution("Run invoke_subagent") 也能自动识别为子代理实时面板
+    const item: ThreadItem = {
+      id: "sub-row-1",
+      type: "commandExecution",
+      command: "Run invoke_subagent",
+      status: "completed",
+    };
+    const entry = classifyToolItem(item);
+    entry.subagentIndex = 0;
+    expect(entry.category).toBe("subagent");
+
+    render(
+      <TaskLogTailProvider inspectSubagent={inspectSubagent}>
+        <ToolActivityBlock
+          groups={[
+            {
+              id: "g-sub",
+              category: "subagent",
+              summaryText: "已调度 1 个子任务",
+              items: [entry],
+              hasRunning: false,
+              hasFailed: false,
+            },
+          ]}
+          totalCount={1}
+          hasRunning={false}
+          onOpenFile={onOpenFile}
+        />
+      </TaskLogTailProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(inspectSubagent).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText(/源码审计专员/).length).toBeGreaterThan(0);
+    expect(screen.getByText("运行中 · 第 3 步")).toBeTruthy();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1850);
+      await Promise.resolve();
+    });
+    expect(inspectSubagent).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("已完成 · 5 步")).toBeTruthy();
+    expect(screen.getByText(/已定位全部相对路径问题并回报主代理/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "完整日志" }));
+    expect(onOpenFile).toHaveBeenCalledWith("/tmp/sub-42.jsonl");
+  });
+
+  it("点击短相对路径或裸文件名时优先命中当前会话已修改的子目录真实路径", () => {
+    const known = collectKnownThreadPaths(
+      [
+        {
+          id: "turn-1",
+          status: "completed",
+          items: [
+            {
+              id: "fc-1",
+              type: "fileChange",
+              changes: [
+                {
+                  path: "/Users/momo/xs/春水/zongwu-yingwang/策划/设定与边界总览.md",
+                  kind: { type: "update" },
+                  diff: "",
+                },
+                {
+                  path: "/Users/momo/xs/春水/zongwu-yingwang/第二十一章写作包-v1.md",
+                  kind: { type: "add" },
+                  diff: "",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      []
+    );
+
+    expect(
+      resolvePathFromKnownThreadFiles("策划/设定与边界总览.md", "/Users/momo/xs/春水", known)
+    ).toBe("/Users/momo/xs/春水/zongwu-yingwang/策划/设定与边界总览.md");
+    expect(
+      resolvePathFromKnownThreadFiles("第二十一章写作包-v1.md", "/Users/momo/xs/春水", known)
+    ).toBe("/Users/momo/xs/春水/zongwu-yingwang/第二十一章写作包-v1.md");
   });
 });

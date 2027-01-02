@@ -16,6 +16,7 @@ export interface ClassifiedToolItem {
   title: string;
   subtitle?: string;
   status: "running" | "completed" | "failed" | "declined";
+  subagentIndex?: number;
 }
 
 export interface ToolActivityGroup {
@@ -92,12 +93,24 @@ export function classifyToolItem(item: ThreadItem): ClassifiedToolItem {
     };
   }
 
-  if (item.type === "collabAgentToolCall" || item.type === "subAgentActivity") {
+  if (
+    item.type === "collabAgentToolCall" ||
+    item.type === "subAgentActivity" ||
+    (item.type === "commandExecution" &&
+      typeof item.command === "string" &&
+      item.command.includes("invoke_subagent"))
+  ) {
+    const label =
+      item.agentPath && item.agentPath !== "invoke_subagent"
+        ? item.agentPath
+        : item.kind && item.kind !== "other"
+          ? item.kind
+          : "子代理";
     return {
       item,
       category: "subagent",
-      title: `子任务 · ${item.agentPath || item.tool || "Subagent"}`,
-      subtitle: item.prompt ? String(item.prompt).slice(0, 60) : undefined,
+      title: label === "子代理" ? "调用子代理" : `子代理 · ${label}`,
+      subtitle: item.prompt ? String(item.prompt).slice(0, 64) : item.model ?? undefined,
       status,
     };
   }
@@ -175,6 +188,7 @@ export function buildTurnTimelineSegments(turnId: string, items: ThreadItem[]): 
   let pendingThoughts: ThreadItem[] = [];
   let runSeq = 0;
   let thoughtSeq = 0;
+  let subagentSeq = 0;
 
   const flushThoughts = () => {
     if (pendingThoughts.length === 0) return;
@@ -242,7 +256,11 @@ export function buildTurnTimelineSegments(turnId: string, items: ThreadItem[]): 
       segments.push({ kind: "compaction", item });
     } else {
       flushThoughts();
-      pendingTools.push(classifyToolItem(item));
+      const classified = classifyToolItem(item);
+      if (classified.category === "subagent") {
+        classified.subagentIndex = subagentSeq++;
+      }
+      pendingTools.push(classified);
     }
   }
   flushThoughts();

@@ -45,6 +45,7 @@ import {
   Zap,
 } from "lucide-react";
 import { deriveThreadTitle } from "@/i18n/zhCN";
+import { collectKnownThreadPaths, resolvePathFromKnownThreadFiles } from "@/utils/pathMatch";
 import { createEmptyEnvRuntimeState, reduceAppEvent } from "@/stores/eventReducer";
 import type {
   AppEvent,
@@ -1237,13 +1238,20 @@ export const MobileApp: React.FC = () => {
     async (targetPath: string) => {
       if (!activeEnvId || !targetPath.trim()) return;
       const root = projectPath || "/";
+      const knownPaths = collectKnownThreadPaths(activeThread?.turns);
+      const resolvedTarget = resolvePathFromKnownThreadFiles(targetPath, root, knownPaths);
       setFileSheetOpen(true);
       setFileSheetLoading(true);
       setFileSheetError(null);
       setFileSheetData(null);
       setFileSheetRawUrl(null);
       try {
-        const data = await companionApi.readFile(activeEnvId, root, targetPath);
+        const data = await companionApi.readFile(
+          activeEnvId,
+          root,
+          resolvedTarget,
+          activeThreadId
+        );
         setFileSheetData(data);
         if (!companionApi.isRelayMode()) {
           const url = await companionApi.resolveRawFileUrl(activeEnvId, root, data.path);
@@ -1255,7 +1263,7 @@ export const MobileApp: React.FC = () => {
         setFileSheetLoading(false);
       }
     },
-    [activeEnvId, projectPath]
+    [activeEnvId, projectPath, activeThread, activeThreadId]
   );
 
   const handleOpenDiffSheet = async (turnDiff?: string) => {
@@ -2023,6 +2031,22 @@ export const MobileApp: React.FC = () => {
     [activeEnvId]
   );
 
+  const mobileInspectSubagent = useCallback(
+    (params: {
+      subagentId?: string | null;
+      logPath?: string | null;
+      subagentIndex?: number;
+      roleHint?: string | null;
+    }) => {
+      if (!activeEnvId) return Promise.resolve(null);
+      return companionApi.inspectSubagent(activeEnvId, {
+        ...params,
+        parentThreadId: activeThreadId,
+      });
+    },
+    [activeEnvId, activeThreadId]
+  );
+
   const mobileMarkdownMedia = useMemo<MarkdownMediaContextValue>(
     () => ({
       allowExternalImages: true,
@@ -2152,7 +2176,7 @@ export const MobileApp: React.FC = () => {
 
   return (
     <MarkdownMediaProvider value={mobileMarkdownMedia}>
-    <TaskLogTailProvider tailTaskLog={mobileTailTaskLog}>
+    <TaskLogTailProvider tailTaskLog={mobileTailTaskLog} inspectSubagent={mobileInspectSubagent}>
     <div ref={viewportRef} className={`relative flex h-[100dvh] w-full max-w-[100vw] flex-col bg-background text-foreground ${isNewChat ? "overflow-y-auto" : "overflow-hidden"}`}>
       {/* 极简原生感顶栏 */}
       <header
