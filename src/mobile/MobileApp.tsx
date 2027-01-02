@@ -17,6 +17,7 @@ import {
   MarkdownMediaProvider,
   type MarkdownMediaContextValue,
 } from "@/components/MarkdownRenderer";
+import { TaskLogTailProvider } from "@/features/tools/ToolActivityBlock";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
@@ -2014,6 +2015,14 @@ export const MobileApp: React.FC = () => {
     resetQuotes();
   };
 
+  const mobileTailTaskLog = useCallback(
+    (logPath: string) => {
+      if (!activeEnvId) return Promise.resolve(null);
+      return companionApi.tailTaskLog(activeEnvId, logPath);
+    },
+    [activeEnvId]
+  );
+
   const mobileMarkdownMedia = useMemo<MarkdownMediaContextValue>(
     () => ({
       allowExternalImages: true,
@@ -2143,6 +2152,7 @@ export const MobileApp: React.FC = () => {
 
   return (
     <MarkdownMediaProvider value={mobileMarkdownMedia}>
+    <TaskLogTailProvider tailTaskLog={mobileTailTaskLog}>
     <div ref={viewportRef} className={`relative flex h-[100dvh] w-full max-w-[100vw] flex-col bg-background text-foreground ${isNewChat ? "overflow-y-auto" : "overflow-hidden"}`}>
       {/* 极简原生感顶栏 */}
       <header
@@ -3181,6 +3191,7 @@ export const MobileApp: React.FC = () => {
         }}
       />
     </div>
+    </TaskLogTailProvider>
     </MarkdownMediaProvider>
   );
 };

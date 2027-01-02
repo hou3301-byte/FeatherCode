@@ -1,7 +1,7 @@
 # FeatherCode 开发进度跟踪 (PROGRESS.md)
 
 ## 当前阶段
-**v0.4.3 全线发布（macOS DMG / 本机覆盖安装实测启动 / GitHub Release / 官网 / iOS TestFlight build 18）**
+**v0.4.4 全线发布（macOS DMG / 本机覆盖安装 / GitHub Release / 焕新官网与 README / iOS TestFlight build 19）**
 
 ## 已完成事项
 - [x] **阶段一（调研与技术验证）**：
@@ -99,7 +99,7 @@
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.3_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.4_aarch64.dmg`
 - ChatGPT 网页交接扩展源码：`extensions/chatgpt/`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
@@ -139,3 +139,7 @@
 - **清理旧第三方/参考描述与 iOS 锁屏任务卡（Live Activity + 灵动岛）全面重构**：
   - 彻底清理官网、README、工程文档、注释与测试中的旧参考说明与历史声明文件，统一使用根目录独立 `LICENSE`（MIT License）。
   - 重构 iOS 锁屏实时活动与灵动岛四态（`useLiveActivity.ts` → `live_activity.rs` UTF-8 JSON 桥接 → `TaskAttributes.swift` / `TaskActivity.swift` / `TaskWidget.swift`）：锁屏卡片升级暖炭品牌底色 + 双引擎徽章（AGY 暖橙 / Codex 石板青）、项目/环境标签、任务标题、当前工具/步骤/审批详情行、分段步骤进度条（≤ 8 步分段胶囊 / > 8 步平滑条）、修改文件数、并发任务数、定格终态耗时（留存 3 分钟）与 `feathercode://task` 点击直达；默认配合 iOS `.privacySensitive()`（Face ID 解锁可见）并在移动端任务中心提供「锁屏详情」一键隐私开关，且完全向后兼容 `scripts/apns-provider.mjs` 最小字段远程推送。
+- **后台任务实时监控、脚本实时输出与正文可预览文件质感升级**：
+  - 后端（`agy_adapter.rs` / `codex/mod.rs` / `commands/mod.rs` / `companion/mod.rs`）保留 AGY 真实命令行与 `toolSummary`，解析后台任务 `taskId`/`logPath`/`running` 元数据，新增本机 Seek 与 SSH 参数数组安全日志 `tail_task_log`（桌面命令 + 伴侣网关 `/api/envs/{env_id}/task-log`）。
+  - 前端（`eventReducer.ts` / `ToolActivityBlock.tsx`）增量合并工具更新不丢失原命令与后台任务状态；运行中命令自动展开流式输出视口并自动跟底（上滑释放 + 回底胶囊）；后台任务展示「后台运行中」呼吸徽章、1.5s Live Tail 实时日志轮询、暂停/继续跟踪、手动刷新与一键打开完整日志。
+  - 重设计正文可预览文件链接（`.fc-source-link`）：去掉生硬黑下划线，采用明暗双主题沉静海青蓝文字 + 极薄海青微雾底 + 1px 柔和内微边 + 自然折行微胶囊，与行内代码及外链形成清晰优雅的视觉层次。

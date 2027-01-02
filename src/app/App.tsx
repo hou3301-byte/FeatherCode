@@ -39,6 +39,7 @@ import {
   MarkdownMediaProvider,
   type MarkdownMediaContextValue,
 } from "@/components/MarkdownRenderer";
+import { TaskLogTailProvider } from "@/features/tools/ToolActivityBlock";
 import type { ContentWidthMode, TurnRecord } from "@/types/codex";
 
 function buildThreadMarkdownExport(title: string, cwd: string, turns: TurnRecord[]): string {
@@ -495,8 +496,17 @@ export const App: React.FC = () => {
     ? (activeThreadSummary.forkedFromId ? "分支 · " : "") + deriveThreadTitle(activeThreadSummary.name, activeThreadSummary.preview)
     : "新会话";
 
+  const tailTaskLog = useCallback(
+    (logPath: string) => {
+      if (!activeEnvId) return Promise.resolve(null);
+      return codexService.tailTaskLog(activeEnvId, logPath);
+    },
+    [activeEnvId]
+  );
+
   return (
     <MarkdownMediaProvider value={markdownMediaValue}>
+    <TaskLogTailProvider tailTaskLog={tailTaskLog}>
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
       <InstantHints />
       <div className="contents" inert={filled}>
@@ -1134,6 +1144,7 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </TaskLogTailProvider>
     </MarkdownMediaProvider>
   );
 };

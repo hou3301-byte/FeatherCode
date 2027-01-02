@@ -2253,6 +2253,157 @@ impl EnvironmentManager {
     }
 
     /// 读取文件原始字节（Codex 走 fs/readFile；AGY 本地直接读文件、SSH 走无损 base64，限 15MB）
+    /// 安全读取后台任务日志文件的末尾字节（本机直接 Seek 读取，SSH 远程参数数组调用 tail），支持实时 Live Tail
+    pub async fn tail_task_log(
+        &self,
+        env_id: &str,
+        raw_path: &str,
+        max_bytes: usize,
+    ) -> Result<Value, String> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+        let (checked, _) = self.preview_target(env_id, "/", raw_path).await?;
+        let lower = checked.to_ascii_lowercase();
+        let allowed_ext = lower.ends_with(".log") || lower.ends_with(".txt");
+        let allowed_dir = lower.contains("/.gemini/")
+            || lower.contains("/.system_generated/")
+            || lower.starts_with("/tmp/")
+            || lower.starts_with("/private/tmp/")
+            || lower.starts_with("/var/folders/")
+            || lower.starts_with("/private/var/folders/")
+            || lower.contains("/logs/");
+        if !allowed_ext || !allowed_dir {
+            return Err("仅支持跟踪受控任务日志（.log / .txt）".to_string());
+        }
+
+        let limit = max_bytes.clamp(1024, 65_536);
+        let profile = self
+            .store
+            .get_env_profile(env_id)?
+            .ok_or_else(|| "未找到指定的环境配置".to_string())?;
+
+        if profile.kind == EnvKind::Local {
+            let effective_path = if tokio::fs::try_exists(&checked).await.unwrap_or(false) {
+                checked.clone()
+            } else if let Some(rest) = checked.strip_prefix("/mnt/mac/Users/") {
+                format!("/Users/{}", rest)
+            } else {
+                checked.clone()
+            };
+            let meta = match tokio::fs::metadata(&effective_path).await {
+                Ok(m) => m,
+                Err(_) => {
+                    return Ok(json!({
+                        "path": effective_path,
+                        "content": "",
+                        "totalBytes": 0,
+                        "truncated": false,
+                        "modifiedAtMs": Value::Null,
+                        "exists": false
+                    }));
+                }
+            };
+            let total_bytes = meta.len();
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64);
+            let mut file = tokio::fs::File::open(&effective_path)
+                .await
+                .map_err(|e| format!("读取任务日志失败：{}", e))?;
+            let truncated = total_bytes > limit as u64;
+            if truncated {
+                let offset = total_bytes.saturating_sub(limit as u64);
+                file.seek(std::io::SeekFrom::Start(offset))
+                    .await
+                    .map_err(|e| format!("定位任务日志末尾失败：{}", e))?;
+            }
+            let mut buf = Vec::with_capacity((total_bytes as usize).min(limit));
+            file.read_to_end(&mut buf)
+                .await
+                .map_err(|e| format!("读取任务日志失败：{}", e))?;
+            let mut text = String::from_utf8_lossy(&buf).into_owned();
+            // 若从中间字节截断，丢弃第一行残缺片段避免乱码
+            if truncated {
+                if let Some(pos) = text.find('\n') {
+                    text = text[pos + 1..].to_string();
+                }
+            }
+            return Ok(json!({
+                "path": effective_path,
+                "content": text,
+                "totalBytes": total_bytes,
+                "truncated": truncated,
+                "modifiedAtMs": modified_ms,
+                "exists": true
+            }));
+        }
+
+        // SSH 远程环境：严格使用参数数组调用 tail -c，禁止任何 Shell 拼接
+        let limit_str = limit.to_string();
+        let (code, stdout, _stderr) = run_profile_command(
+            &profile,
+            "tail",
+            &["-c".to_string(), limit_str.clone(), checked.clone()],
+            None,
+        )
+        .await?;
+        if code != 0 {
+            if let Some(rest) = checked.strip_prefix("/Users/") {
+                let vm_path = format!("/mnt/mac/Users/{}", rest);
+                let (c2, o2, _) = run_profile_command(
+                    &profile,
+                    "tail",
+                    &["-c".to_string(), limit_str, vm_path.clone()],
+                    None,
+                )
+                .await?;
+                if c2 == 0 {
+                    let truncated = o2.len() >= limit;
+                    let text = if truncated {
+                        o2.find('\n').map(|p| o2[p + 1..].to_string()).unwrap_or(o2)
+                    } else {
+                        o2
+                    };
+                    return Ok(json!({
+                        "path": vm_path,
+                        "content": text,
+                        "totalBytes": text.len(),
+                        "truncated": truncated,
+                        "modifiedAtMs": chrono::Utc::now().timestamp_millis(),
+                        "exists": true
+                    }));
+                }
+            }
+            return Ok(json!({
+                "path": checked,
+                "content": "",
+                "totalBytes": 0,
+                "truncated": false,
+                "modifiedAtMs": Value::Null,
+                "exists": false
+            }));
+        }
+        let truncated = stdout.len() >= limit;
+        let text = if truncated {
+            stdout
+                .find('\n')
+                .map(|p| stdout[p + 1..].to_string())
+                .unwrap_or(stdout)
+        } else {
+            stdout
+        };
+        Ok(json!({
+            "path": checked,
+            "content": text,
+            "totalBytes": text.len(),
+            "truncated": truncated,
+            "modifiedAtMs": chrono::Utc::now().timestamp_millis(),
+            "exists": true
+        }))
+    }
+
     pub async fn read_file_bytes(&self, env_id: &str, path: &str) -> Result<Vec<u8>, String> {
         let safe_path = validate_safe_path(path).map_err(|e| e.to_string())?;
         if self.get_agent_kind(env_id).await? != AgentKind::Codex {
@@ -2944,5 +3095,44 @@ fn test_spawn_queue_dispatcher_works_outside_tokio_context() {
     ));
     // 必须在普通同步线程（无 Tokio reactor 上下文，对应 Tauri setup 钩子）中不 panic
     mgr.spawn_queue_dispatcher();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn test_tail_task_log_reads_tail_and_blocks_non_log_paths() {
+    let dir = std::env::temp_dir().join(format!("fc-logtail-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(LocalStore::open(&dir.join("test.db")).unwrap());
+    let mgr = Arc::new(EnvironmentManager::new(
+        Arc::new(DiagnosticsStore::new()),
+        store,
+    ));
+    let log_file = dir.join("task-99.log");
+    let mut big = String::new();
+    for i in 0..300 {
+        big.push_str(&format!("line-{:04}: build step output\n", i));
+    }
+    std::fs::write(&log_file, &big).unwrap();
+
+    let tailed = mgr
+        .tail_task_log("env-local-mac", log_file.to_str().unwrap(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(tailed["exists"], true);
+    assert_eq!(tailed["truncated"], true);
+    let content = tailed["content"].as_str().unwrap();
+    assert!(content.contains("line-0299"));
+    assert!(!content.contains("line-0001"));
+
+    // 非日志文件与敏感凭证路径必须被拒绝
+    assert!(mgr
+        .tail_task_log("env-local-mac", "/Users/momo/.codex/auth.json", 1024)
+        .await
+        .is_err());
+    assert!(mgr
+        .tail_task_log("env-local-mac", "/Users/momo/secret.rs", 1024)
+        .await
+        .is_err());
+
     std::fs::remove_dir_all(dir).unwrap();
 }

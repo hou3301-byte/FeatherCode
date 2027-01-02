@@ -52,6 +52,12 @@
   --fc-agy: #b55339;
   --fc-codex: #2b6b7c;
   --fc-codex-subtle: rgba(43, 107, 124, 0.11);
+  --fc-file-link: #145b78;
+  --fc-file-link-hover: #0d465e;
+  --fc-file-link-bg: rgba(20, 91, 120, 0.068);
+  --fc-file-link-bg-hover: rgba(20, 91, 120, 0.135);
+  --fc-file-link-ring: rgba(20, 91, 120, 0.14);
+  --fc-file-link-ring-hover: rgba(20, 91, 120, 0.28);
   --fc-success: #22794a;
   --fc-warning: #b4690e;
   --fc-danger: #c6362c;
@@ -88,6 +94,12 @@
   --fc-agy: #ee967d;
   --fc-codex: #64b0c4;
   --fc-codex-subtle: rgba(100, 176, 196, 0.16);
+  --fc-file-link: #7cc9e0;
+  --fc-file-link-hover: #a7e0f2;
+  --fc-file-link-bg: rgba(124, 201, 224, 0.105);
+  --fc-file-link-bg-hover: rgba(124, 201, 224, 0.185);
+  --fc-file-link-ring: rgba(124, 201, 224, 0.18);
+  --fc-file-link-ring-hover: rgba(124, 201, 224, 0.34);
   --fc-success: #5cc181;
   --fc-warning: #e5a94c;
   --fc-danger: #e97567;
@@ -476,15 +488,32 @@ button:focus-visible {
 .fc-folder { display: grid; grid-template-rows: var(--fold-rows); opacity: var(--fold); }
 .fc-folder-arrow { rotate: calc(var(--fold) * 90deg); }
 .fc-source-link {
+  display: inline;
   cursor: pointer;
+  font-size: 0.935em;
   font-weight: 500;
-  color: var(--fc-fg);
-  text-decoration: underline;
-  text-decoration-color: var(--fc-border-strong);
-  text-underline-offset: 3px;
+  letter-spacing: -0.005em;
+  color: var(--fc-file-link);
+  background: var(--fc-file-link-bg);
+  box-shadow: inset 0 0 0 1px var(--fc-file-link-ring);
+  border-radius: 6px;
+  padding: 1px 6px 1.5px 5px;
+  margin: 0 2px;
+  text-decoration: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
   overflow-wrap: anywhere;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
-.fc-source-link:hover { color: var(--fc-accent); }
+.fc-source-link:hover {
+  color: var(--fc-file-link-hover);
+  background: var(--fc-file-link-bg-hover);
+  box-shadow: inset 0 0 0 1px var(--fc-file-link-ring-hover);
+}
+.fc-source-link:active {
+  background: var(--fc-file-link-bg-hover);
+  box-shadow: inset 0 0 0 1px var(--fc-file-link-ring-hover);
+}
 .fc-file-gallery { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; margin-block: 14px; }
 .fc-reply-file {
   display: inline-flex;

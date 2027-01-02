@@ -127,12 +127,38 @@ function upsertItemInTurn(
     turn.items.push(item);
   } else {
     const prev = turn.items[idx];
-    turn.items[idx] = {
-      ...prev,
-      ...item,
-      startedAtMs: prev.startedAtMs ?? item.startedAtMs,
-      completedAtMs: item.completedAtMs ?? prev.completedAtMs,
-    };
+    const merged: ThreadItem = { ...prev };
+    for (const [key, val] of Object.entries(item)) {
+      if (val === undefined || val === null) continue;
+      if (
+        typeof val === "string" &&
+        val.length === 0 &&
+        (key === "command" || key === "toolSummary" || key === "aggregatedOutput")
+      ) {
+        continue;
+      }
+      if (key === "backgroundTask" && typeof val === "object" && prev.backgroundTask) {
+        const nextBg = val as NonNullable<ThreadItem["backgroundTask"]>;
+        merged.backgroundTask = {
+          taskId: nextBg.taskId ?? prev.backgroundTask.taskId,
+          logPath: nextBg.logPath ?? prev.backgroundTask.logPath,
+          running: nextBg.running ?? prev.backgroundTask.running,
+        };
+        continue;
+      }
+      merged[key] = val;
+    }
+    merged.startedAtMs = prev.startedAtMs ?? item.startedAtMs;
+    merged.completedAtMs = item.completedAtMs ?? prev.completedAtMs;
+    turn.items[idx] = merged;
+  }
+  if (item.backgroundTask?.taskId && item.backgroundTask.running === false) {
+    const doneTaskId = item.backgroundTask.taskId;
+    turn.items = turn.items.map((it) =>
+      it.backgroundTask?.taskId === doneTaskId && it.backgroundTask.running
+        ? { ...it, backgroundTask: { ...it.backgroundTask, running: false } }
+        : it
+    );
   }
   turns[turnIndex] = turn;
   return { ...map, [threadId]: turns };

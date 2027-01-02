@@ -377,7 +377,7 @@ const MarkdownFileLink: React.FC<{
     >
       <FileTypeIcon
         path={filePath}
-        className="mr-1 inline-block h-[13.5px] w-[13.5px] shrink-0 align-[-2.5px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
+        className="mr-[4px] inline-block h-[13.5px] w-[13.5px] shrink-0 align-[-2.2px] opacity-95"
       />
       <span className="break-words">{children}</span>
     </button>
@@ -817,7 +817,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               >
                 <FileTypeIcon
                   path={rawText}
-                  className="mr-1 inline-block h-[13px] w-[13px] shrink-0 align-[-2px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
+                  className="mr-[4px] inline-block h-[13px] w-[13px] shrink-0 align-[-2px] opacity-95"
                 />
                 <span className="break-all">{rawText}</span>
               </button>

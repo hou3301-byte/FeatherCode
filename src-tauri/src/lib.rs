@@ -168,6 +168,7 @@ pub fn run() {
             commands::respond_approval,
             commands::workspace_read_dir,
             commands::workspace_read_file,
+            commands::tail_task_log,
             commands::register_html_preview,
             commands::read_local_image_attachment,
             commands::open_file_in_system,

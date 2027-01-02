@@ -206,6 +206,16 @@ export const codexService = {
   openFileInSystem: (envId: string, workspaceRoot: string, targetPath: string) =>
     invoke<string>("open_file_in_system", { envId, workspaceRoot, targetPath }),
 
+  tailTaskLog: (envId: string, logPath: string, maxBytes = 16_384) =>
+    invoke<{
+      path: string;
+      content: string;
+      totalBytes: number;
+      truncated: boolean;
+      modifiedAtMs: number | null;
+      exists: boolean;
+    }>("tail_task_log", { envId, logPath, maxBytes }),
+
   revealInFinder: (envId: string, workspaceRoot: string, targetPath: string) =>
     invoke<string>("reveal_in_finder", { envId, workspaceRoot, targetPath }),
 

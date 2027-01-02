@@ -1036,6 +1036,19 @@ pub async fn workspace_read_file(
     read_workspace_preview_inner(&state.manager, &env_id, &workspace_root, &target_path, true).await
 }
 
+#[tauri::command]
+pub async fn tail_task_log(
+    state: State<'_, AppState>,
+    env_id: String,
+    log_path: String,
+    max_bytes: Option<usize>,
+) -> Result<Value, String> {
+    state
+        .manager
+        .tail_task_log(&env_id, &log_path, max_bytes.unwrap_or(16_384))
+        .await
+}
+
 /// 使用 macOS 原生默认应用（Preview / Excel / Word / WPS / Numbers 等）打开本机或远程交付文件
 #[tauri::command]
 pub async fn open_file_in_system(

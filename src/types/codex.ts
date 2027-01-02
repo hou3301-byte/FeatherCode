@@ -214,10 +214,16 @@ export interface ThreadItem {
   summary?: string[];
   // commandExecution
   command?: string;
+  toolSummary?: string | null;
   cwd?: string;
   status?: string;
   commandActions?: CommandAction[];
   aggregatedOutput?: string | null;
+  backgroundTask?: {
+    taskId?: string | null;
+    logPath?: string | null;
+    running?: boolean;
+  } | null;
   exitCode?: number | null;
   durationMs?: number | null;
   // fileChange

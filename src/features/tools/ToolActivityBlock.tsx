@@ -1,14 +1,20 @@
-import React, { useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
+  ExternalLink,
   FileCode2,
   FileText,
   Loader2,
+  Pause,
+  Play,
   Plug,
+  Radio,
+  RefreshCw,
   Search,
   Sparkles,
   Terminal,
@@ -18,6 +24,94 @@ import {
 import { FileTypeIcon } from "@/components/FileTypeIcon";
 import type { ThreadItem } from "@/types/codex";
 import type { ClassifiedToolItem, ToolActivityGroup, ToolCategory } from "./toolAggregator";
+
+export interface TaskLogTailResult {
+  path: string;
+  content: string;
+  totalBytes: number;
+  truncated: boolean;
+  modifiedAtMs: number | null;
+  exists: boolean;
+}
+
+export type TaskLogTailFn = (logPath: string) => Promise<TaskLogTailResult | null>;
+
+const TaskLogTailContext = createContext<TaskLogTailFn | null>(null);
+
+export const TaskLogTailProvider: React.FC<{
+  tailTaskLog?: TaskLogTailFn | null;
+  children: React.ReactNode;
+}> = ({ tailTaskLog = null, children }) => (
+  <TaskLogTailContext.Provider value={tailTaskLog}>{children}</TaskLogTailContext.Provider>
+);
+
+export interface BackgroundTaskInfo {
+  taskId: string | null;
+  logPath: string | null;
+  running: boolean;
+}
+
+export function extractBackgroundTaskInfo(item: ThreadItem): BackgroundTaskInfo | null {
+  if (item.backgroundTask && (item.backgroundTask.taskId || item.backgroundTask.logPath)) {
+    return {
+      taskId: item.backgroundTask.taskId ?? null,
+      logPath: item.backgroundTask.logPath ?? null,
+      running: Boolean(item.backgroundTask.running),
+    };
+  }
+  const text = item.aggregatedOutput;
+  if (!text) return null;
+
+  let taskId: string | null = null;
+  let logPath: string | null = null;
+  let running: boolean | null = null;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (!taskId) {
+      const mId = /(?:task id:|Task:)\s*"?([^\s"]+)"?/i.exec(line);
+      if (mId?.[1]) {
+        taskId = mId[1];
+        if (running === null) running = true;
+      }
+    }
+    if (!logPath) {
+      const mLog = /file:\/\/(\/[^\s"'(),;]+)/.exec(line);
+      if (mLog?.[1]) {
+        logPath = mLog[1];
+      }
+    }
+    const lower = line.toLowerCase();
+    if (lower.includes("status: running") || lower.includes("running as a background task")) {
+      running = true;
+    } else if (
+      lower.includes("status: completed") ||
+      lower.includes("status: failed") ||
+      lower.includes("status: canceled") ||
+      lower.includes("status: cancelled") ||
+      lower.includes("was canceled") ||
+      lower.includes("finished with result")
+    ) {
+      running = false;
+    }
+  }
+
+  if (!taskId && !logPath) return null;
+  return { taskId, logPath, running: running ?? false };
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function shortTaskId(id: string | null): string {
+  if (!id) return "后台任务";
+  const seg = id.split("/").pop() ?? id;
+  return seg.length > 20 ? `${seg.slice(0, 19)}…` : seg;
+}
 
 /**
  * 思考过程展示组件：
@@ -155,11 +249,214 @@ function formatStructuredPayload(val: unknown): string {
   }
 }
 
+/**
+ * 实时脚本输出与后台任务 Live Tail 终端视图：
+ * - 运行中的前台命令输出自动跟底滚动，上滑自动释放并显示「最新输出」按钮；
+ * - 后台任务自动通过安全 `tailTaskLog` 按 1.5s 周期拉取磁盘最新日志，支持暂停/恢复/手动刷新与一键打开完整日志。
+ */
+const LiveCommandOutputBox: React.FC<{
+  item: ThreadItem;
+  isRunning: boolean;
+  bg: BackgroundTaskInfo | null;
+  onOpenFile?: (path: string) => void;
+}> = ({ item, isRunning, bg, onOpenFile }) => {
+  const tailTaskLog = useContext(TaskLogTailContext);
+  const logPath = bg?.logPath ?? null;
+  const canTail = Boolean(logPath && tailTaskLog);
+
+  const [following, setFollowing] = useState<boolean>(Boolean(bg?.running && canTail));
+  const [tailData, setTailData] = useState<TaskLogTailResult | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [autoPinBottom, setAutoPinBottom] = useState(true);
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const autoPinRef = useRef(true);
+
+  const fetchTail = useCallback(async () => {
+    if (!logPath || !tailTaskLog) return;
+    setRefreshing(true);
+    try {
+      const res = await tailTaskLog(logPath);
+      if (res) setTailData(res);
+    } catch {
+      // ignore transient read errors
+    } finally {
+      setRefreshing(false);
+    }
+  }, [logPath, tailTaskLog]);
+
+  // 后台任务状态切换时自动同步默认跟踪态
+  useEffect(() => {
+    if (!canTail) {
+      setFollowing(false);
+      return;
+    }
+    if (bg?.running) {
+      setFollowing(true);
+    } else if (bg && !bg.running) {
+      // 刚结束时抓最后一次完整末尾日志并停止自动轮询
+      void fetchTail();
+      setFollowing(false);
+    }
+  }, [bg?.running, bg, canTail, fetchTail]);
+
+  // 初始展开有 logPath 时抓取一次最新日志；following 开启时每 1.5s 轮询
+  useEffect(() => {
+    if (!canTail) return;
+    void fetchTail();
+    if (!following) return;
+    const timer = window.setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void fetchTail();
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [canTail, following, fetchTail]);
+
+  const displayOutput = useMemo(() => {
+    if (tailData?.exists && tailData.content.trim().length > 0) {
+      return tailData.content;
+    }
+    return item.aggregatedOutput ?? "";
+  }, [tailData, item.aggregatedOutput]);
+
+  useEffect(() => {
+    const el = preRef.current;
+    if (!el || !autoPinRef.current) return;
+    if (isRunning || following || Boolean(bg?.running)) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [displayOutput, isRunning, following, bg?.running]);
+
+  const handleScroll = () => {
+    const el = preRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+    autoPinRef.current = atBottom;
+    setAutoPinBottom(atBottom);
+  };
+
+  const jumpToBottom = () => {
+    const el = preRef.current;
+    if (!el) return;
+    autoPinRef.current = true;
+    setAutoPinBottom(true);
+    el.scrollTop = el.scrollHeight;
+  };
+
+  if (!displayOutput && !isRunning && !bg) return null;
+
+  const isLiveActive = isRunning || following || Boolean(bg?.running);
+  const updatedTimeLabel = tailData?.modifiedAtMs
+    ? new Date(tailData.modifiedAtMs).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      })
+    : null;
+
+  return (
+    <div className="relative overflow-hidden rounded-lg bg-surface/90 ring-1 ring-border/75">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-surface-elevated/45 px-2.5 py-1 text-[10.5px] text-subtle">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {isLiveActive ? (
+            <span className="fc-pulse-dot h-1.5 w-1.5 shrink-0 rounded-full bg-codex" />
+          ) : (
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-border-strong" />
+          )}
+          <span className="font-mono font-medium text-foreground/85">
+            {bg ? `后台日志 · ${shortTaskId(bg.taskId)}` : isRunning ? "实时输出" : "输出"}
+          </span>
+          {tailData?.exists && tailData.totalBytes > 0 && (
+            <span className="font-mono tabular-nums text-subtle">
+              {formatByteSize(tailData.totalBytes)}
+              {tailData.truncated ? "（末尾）" : ""}
+            </span>
+          )}
+          {updatedTimeLabel && (
+            <span className="font-mono tabular-nums text-subtle">· {updatedTimeLabel}</span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {canTail && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFollowing((v) => !v);
+                }}
+                title={following ? "暂停实时日志跟踪" : "开启后台日志实时跟踪"}
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                  following
+                    ? "bg-codex-subtle font-medium text-codex"
+                    : "text-subtle hover:bg-surface-hover hover:text-foreground"
+                }`}
+              >
+                {following ? <Pause className="h-2.5 w-2.5" /> : <Play className="h-2.5 w-2.5" />}
+                <span>{following ? "实时跟踪" : "继续跟踪"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void fetchTail();
+                }}
+                title="立即刷新最新日志"
+                className="inline-flex items-center rounded-md p-1 text-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin text-codex" : ""}`} />
+              </button>
+            </>
+          )}
+          {logPath && onOpenFile && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenFile(logPath);
+              }}
+              title={`在右侧预览完整日志：${logPath}`}
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10.5px] text-codex transition-colors hover:bg-codex-subtle"
+            >
+              <ExternalLink className="h-2.5 w-2.5" />
+              <span>完整日志</span>
+            </button>
+          )}
+          {displayOutput && <MiniCopyButton text={displayOutput} />}
+        </div>
+      </div>
+
+      <pre
+        ref={preRef}
+        onScroll={handleScroll}
+        className="max-h-56 max-w-full overflow-auto px-2.5 py-2 font-mono text-[11.5px] leading-snug text-muted [overflow-anchor:none]"
+      >
+        {displayOutput || (isLiveActive ? "等待脚本输出…" : "暂无输出内容")}
+      </pre>
+
+      {isLiveActive && !autoPinBottom && (
+        <button
+          type="button"
+          onClick={jumpToBottom}
+          className="absolute right-2.5 bottom-2 inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/95 px-2 py-0.5 text-[10.5px] font-medium text-foreground shadow-sm backdrop-blur-xs hover:bg-surface-hover"
+        >
+          <ArrowDown className="h-2.5 w-2.5" />
+          <span>最新输出</span>
+        </button>
+      )}
+    </div>
+  );
+};
+
 const ToolDetailBody: React.FC<{
   item: ThreadItem;
+  isRunning: boolean;
+  bg: BackgroundTaskInfo | null;
   onOpenDiff?: () => void;
   onOpenFile?: (path: string) => void;
-}> = ({ item, onOpenDiff, onOpenFile }) => (
+}> = ({ item, isRunning, bg, onOpenDiff, onOpenFile }) => (
   <div className="mt-1 ml-3 min-w-0 max-w-full space-y-2 overflow-hidden border-l border-border-strong/70 py-1 pl-3 text-xs">
     {item.type === "commandExecution" && (
       <>
@@ -174,17 +471,12 @@ const ToolDetailBody: React.FC<{
             </div>
           </div>
         )}
-        {item.aggregatedOutput && (
-          <div className="overflow-hidden rounded-lg bg-surface/85 ring-1 ring-border/70">
-            <div className="flex items-center justify-between border-b border-border/60 px-2.5 py-1 text-[10.5px] text-subtle">
-              <span className="font-mono">输出</span>
-              <MiniCopyButton text={item.aggregatedOutput} />
-            </div>
-            <pre className="max-h-52 max-w-full overflow-auto px-2.5 py-2 font-mono text-[11.5px] leading-snug text-muted">
-              {item.aggregatedOutput}
-            </pre>
-          </div>
-        )}
+        <LiveCommandOutputBox
+          item={item}
+          isRunning={isRunning}
+          bg={bg}
+          onOpenFile={onOpenFile}
+        />
       </>
     )}
 
@@ -248,12 +540,30 @@ const SingleToolRow: React.FC<{
   onOpenDiff?: () => void;
   onOpenFile?: (path: string) => void;
 }> = ({ entry, standalone = false, onOpenDiff, onOpenFile }) => {
-  const [open, setOpen] = useState(entry.status === "failed");
   const { item } = entry;
+  const bg = useMemo(
+    () => (item.type === "commandExecution" ? extractBackgroundTaskInfo(item) : null),
+    [item]
+  );
+  const isCommandRunning = entry.status === "running" && item.type === "commandExecution";
+  const shouldAutoOpen =
+    entry.status === "failed" ||
+    Boolean(bg?.running) ||
+    (isCommandRunning && Boolean(item.aggregatedOutput || item.command));
+
+  const [open, setOpen] = useState(shouldAutoOpen);
+  const [userToggled, setUserToggled] = useState(false);
+
+  useEffect(() => {
+    if (!userToggled && shouldAutoOpen) {
+      setOpen(true);
+    }
+  }, [shouldAutoOpen, userToggled]);
 
   const hasDetail = Boolean(
     item.command ||
       item.aggregatedOutput ||
+      bg ||
       (item.changes && item.changes.length > 0) ||
       item.arguments !== undefined ||
       (item.result !== undefined && item.result !== null) ||
@@ -271,12 +581,16 @@ const SingleToolRow: React.FC<{
       <div className="flex min-w-0 max-w-full items-center gap-1">
         <button
           type="button"
-          onClick={() => hasDetail && setOpen((v) => !v)}
+          onClick={() => {
+            if (!hasDetail) return;
+            setUserToggled(true);
+            setOpen((v) => !v);
+          }}
           className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left text-[12px] transition-colors ${
             standalone ? "px-1.5 py-1" : "px-2 py-1"
           } ${hasDetail ? "hover:bg-surface-hover/70" : "cursor-default"}`}
         >
-          {entry.status === "running" ? (
+          {entry.status === "running" || bg?.running ? (
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
           ) : entry.status === "failed" || entry.status === "declined" ? (
             <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
@@ -286,6 +600,18 @@ const SingleToolRow: React.FC<{
 
           <CategoryIcon category={entry.category} className="h-3.5 w-3.5 shrink-0 text-subtle" />
           <span className="truncate font-medium text-foreground/90">{entry.title}</span>
+          {bg && (
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                bg.running
+                  ? "bg-codex-subtle text-codex"
+                  : "bg-surface-elevated text-subtle"
+              }`}
+            >
+              <Radio className="h-2.5 w-2.5" />
+              <span>{bg.running ? "后台运行中" : "后台任务"}</span>
+            </span>
+          )}
           {entry.subtitle && (
             <span className="min-w-0 truncate font-mono text-[11px] text-subtle">
               {entry.subtitle}
@@ -317,7 +643,13 @@ const SingleToolRow: React.FC<{
 
       {open && hasDetail && (
         <div className={standalone ? "pb-1" : "px-1 pb-1.5"}>
-          <ToolDetailBody item={item} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />
+          <ToolDetailBody
+            item={item}
+            isRunning={entry.status === "running"}
+            bg={bg}
+            onOpenDiff={onOpenDiff}
+            onOpenFile={onOpenFile}
+          />
         </div>
       )}
     </div>
@@ -333,7 +665,14 @@ export const ToolActivityBlock: React.FC<ToolActivityBlockProps> = ({
   onOpenDiff,
   onOpenFile,
 }) => {
-  const [expanded, setExpanded] = useState(defaultExpanded || hasRunning);
+  const hasRunningBackground = groups.some((g) =>
+    g.items.some((e) => e.item.type === "commandExecution" && extractBackgroundTaskInfo(e.item)?.running)
+  );
+  const [expanded, setExpanded] = useState(defaultExpanded || hasRunning || hasRunningBackground);
+
+  useEffect(() => {
+    if (hasRunning || hasRunningBackground) setExpanded(true);
+  }, [hasRunning, hasRunningBackground]);
 
   // 单步工具彻底去套娃：直接渲染扁平单行
   if (totalCount === 1 && groups.length === 1 && groups[0].items.length === 1) {
@@ -358,7 +697,7 @@ export const ToolActivityBlock: React.FC<ToolActivityBlockProps> = ({
           onClick={() => setExpanded((v) => !v)}
           className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[12px] text-muted transition-colors hover:bg-surface-hover/70"
         >
-          {hasRunning ? (
+          {hasRunning || hasRunningBackground ? (
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
           ) : hasFailed ? (
             <XCircle className="h-3.5 w-3.5 shrink-0 text-warning" />
@@ -369,7 +708,7 @@ export const ToolActivityBlock: React.FC<ToolActivityBlockProps> = ({
             {summaryParts.join(" · ")}
           </span>
           <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-subtle">
-            <span>{hasRunning ? "执行中" : `${totalCount} 步`}</span>
+            <span>{hasRunning || hasRunningBackground ? "执行中" : `${totalCount} 步`}</span>
             {expanded ? (
               <ChevronDown className="h-3 w-3 text-subtle" />
             ) : (
@@ -411,7 +750,7 @@ export const ToolActivityBlock: React.FC<ToolActivityBlockProps> = ({
         onClick={() => setExpanded((v) => !v)}
         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-muted transition-colors hover:bg-surface-hover/65"
       >
-        {hasRunning ? (
+        {hasRunning || hasRunningBackground ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
         ) : hasFailed ? (
           <XCircle className="h-3.5 w-3.5 shrink-0 text-warning" />
@@ -422,7 +761,7 @@ export const ToolActivityBlock: React.FC<ToolActivityBlockProps> = ({
           {summaryParts.join(" · ")}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-subtle">
-          <span>{hasRunning ? "执行中" : `共 ${totalCount} 步`}</span>
+          <span>{hasRunning || hasRunningBackground ? "执行中" : `共 ${totalCount} 步`}</span>
           {expanded ? (
             <ChevronDown className="h-3 w-3 text-subtle" />
           ) : (

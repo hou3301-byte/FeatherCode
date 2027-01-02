@@ -127,8 +127,8 @@ export function classifyToolItem(item: ThreadItem): ClassifiedToolItem {
     return {
       item,
       category: "command",
-      title: shortenCommand(item.command || "执行命令"),
-      subtitle: item.cwd,
+      title: item.toolSummary?.trim() || shortenCommand(item.command || "执行命令"),
+      subtitle: item.cwd || (item.toolSummary && item.command && item.toolSummary !== item.command ? shortenCommand(item.command) : undefined),
       status,
     };
   }

@@ -712,6 +712,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/envs/{env_id}/git", get(api_git_inspect))
         .route("/api/envs/{env_id}/file", get(api_read_file))
         .route("/api/envs/{env_id}/file/raw", get(api_read_file_raw))
+        .route("/api/envs/{env_id}/task-log", get(api_tail_task_log))
         .route("/api/envs/{env_id}/files/search", get(api_fuzzy_search_files))
         .route("/api/envs/{env_id}/rate-limits", get(api_rate_limits))
         .route("/api/ws", get(api_ws_upgrade))
@@ -2274,6 +2275,21 @@ async fn api_read_file_raw(
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     with_security_headers(resp)
+}
+
+async fn api_tail_task_log(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Query(q): Query<FilePreviewQuery>,
+) -> Response {
+    if !state.verify_auth(&headers, q.token.as_deref()).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    match state.manager.tail_task_log(&env_id, &q.path, 16_384).await {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 async fn api_rate_limits(

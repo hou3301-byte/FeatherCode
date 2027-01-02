@@ -820,6 +820,23 @@ export class CompanionApiClient {
     );
   }
 
+  async tailTaskLog(
+    envId: string,
+    logPath: string
+  ): Promise<{
+    path: string;
+    content: string;
+    totalBytes: number;
+    truncated: boolean;
+    modifiedAtMs: number | null;
+    exists: boolean;
+  }> {
+    const q = new URLSearchParams({ path: logPath });
+    return this.request(
+      `/api/envs/${encodeURIComponent(envId)}/task-log?${q.toString()}`
+    );
+  }
+
   /** 获取可打开的原始文件 URL：直连模式走 HTTP URL，E2EE 中继模式在本地解密后生成 Blob URL */
   async resolveRawFileUrl(envId: string, workspaceRoot: string, path: string): Promise<string> {
     const q = new URLSearchParams({ workspaceRoot, path });

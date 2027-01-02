@@ -429,9 +429,20 @@ impl AcpReplayCollector {
                 {
                     if let (Some(dst), Some(src)) = (existing.as_object_mut(), item.as_object()) {
                         for (k, v) in src {
-                            if !v.is_null() {
-                                dst.insert(k.clone(), v.clone());
+                            if v.is_null() {
+                                continue;
                             }
+                            if let Some(s) = v.as_str() {
+                                if s.is_empty()
+                                    && matches!(
+                                        k.as_str(),
+                                        "command" | "toolSummary" | "aggregatedOutput"
+                                    )
+                                {
+                                    continue;
+                                }
+                            }
+                            dst.insert(k.clone(), v.clone());
                         }
                     }
                 } else {
@@ -1017,16 +1028,93 @@ pub fn extract_acp_text(update: &Value) -> String {
     String::new()
 }
 
+pub fn extract_background_task_meta(text: &str) -> Option<Value> {
+    let mut task_id: Option<String> = None;
+    let mut log_path: Option<String> = None;
+    let mut running: Option<bool> = None;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if task_id.is_none() {
+            if let Some(idx) = line.find("task id:") {
+                let id = line[idx + "task id:".len()..].trim().trim_matches('"');
+                if !id.is_empty() {
+                    task_id = Some(id.to_string());
+                    running.get_or_insert(true);
+                }
+            } else if let Some(rest) = line.strip_prefix("Task:") {
+                let id = rest.trim().trim_matches('"');
+                if !id.is_empty() {
+                    task_id = Some(id.to_string());
+                }
+            }
+        }
+        if log_path.is_none() {
+            if let Some(idx) = line.find("file://") {
+                let raw_uri = line[idx + "file://".len()..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c| matches!(c, '"' | '\'' | ')' | ',' | ';'));
+                if raw_uri.starts_with('/') {
+                    log_path = Some(raw_uri.to_string());
+                }
+            }
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("status: running") || lower.contains("running as a background task") {
+            running = Some(true);
+        } else if lower.contains("status: completed")
+            || lower.contains("status: failed")
+            || lower.contains("status: canceled")
+            || lower.contains("status: cancelled")
+            || lower.contains("was canceled")
+            || lower.contains("finished with result")
+        {
+            running = Some(false);
+        }
+    }
+
+    if task_id.is_none() && log_path.is_none() {
+        return None;
+    }
+    Some(json!({
+        "taskId": task_id,
+        "logPath": log_path,
+        "running": running.unwrap_or(false)
+    }))
+}
+
 pub fn map_acp_tool_call(update: &Value) -> Value {
     let tool_id = update
         .get("toolCallId")
         .and_then(|v| v.as_str())
         .unwrap_or("agy-tool")
         .to_string();
-    let title = update
+    let raw_title = update
         .get("title")
         .and_then(|v| v.as_str())
-        .unwrap_or("工具调用");
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_cmd_line = update
+        .pointer("/args/CommandLine")
+        .or_else(|| update.pointer("/rawInput/CommandLine"))
+        .or_else(|| update.pointer("/args/command"))
+        .or_else(|| update.pointer("/rawInput/command"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_summary = update
+        .pointer("/args/toolSummary")
+        .or_else(|| update.pointer("/rawInput/toolSummary"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(raw_title);
+    let title = raw_title.or(raw_cmd_line).unwrap_or("工具调用");
     let kind = update
         .get("kind")
         .and_then(|v| v.as_str())
@@ -1156,25 +1244,83 @@ pub fn map_acp_tool_call(update: &Value) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or(title);
 
+    let command_val = match raw_cmd_line.or(raw_title) {
+        Some(c) => json!(c),
+        None => Value::Null,
+    };
+    let bg_meta = output_text
+        .as_deref()
+        .and_then(extract_background_task_meta);
+
     let command_actions = match kind {
         "read" => json!([{ "type": "read", "command": title, "name": location_path, "path": location_path }]),
         "search" => json!([{ "type": "search", "command": title, "query": title, "path": location_path }]),
-        _ => json!([{ "type": "unknown", "command": title }]),
+        _ => {
+            if raw_cmd_line.is_some() || raw_title.is_some() {
+                json!([{ "type": "unknown", "command": raw_cmd_line.or(raw_title).unwrap_or(title) }])
+            } else {
+                Value::Null
+            }
+        }
     };
 
     json!({
         "id": tool_id,
         "type": "commandExecution",
-        "command": title,
+        "command": command_val,
+        "toolSummary": raw_summary.map(|s| json!(s)).unwrap_or(Value::Null),
         "status": mapped_status,
         "commandActions": command_actions,
-        "aggregatedOutput": output_text
+        "aggregatedOutput": output_text.filter(|s| !s.is_empty()),
+        "backgroundTask": bg_meta.unwrap_or(Value::Null)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_extract_background_task_meta_and_preserve_command() {
+        let mut collector = AcpReplayCollector::new();
+        collector.push_update(&json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "text": "跑一下打包" }
+        }));
+        collector.push_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cmd-1",
+            "name": "run_command",
+            "title": "打包校验",
+            "args": {
+                "CommandLine": "bash scripts/package-macos.sh",
+                "toolSummary": "打包校验"
+            },
+            "status": "inProgress"
+        }));
+        collector.push_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "cmd-1",
+            "status": "completed",
+            "rawOutput": "Tool is running as a background task with task id: conv-1/task-24\nTask logs are available at: file:///Users/momo/.gemini/antigravity/brain/conv-1/.system_generated/tasks/task-24.log\nLog output:\ncompiling...\n"
+        }));
+        let turns = collector.finish();
+        assert_eq!(turns.len(), 1);
+        let cmd = turns[0]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["id"] == "cmd-1")
+            .unwrap();
+        assert_eq!(cmd["command"], "bash scripts/package-macos.sh");
+        assert_eq!(cmd["toolSummary"], "打包校验");
+        assert_eq!(cmd["backgroundTask"]["taskId"], "conv-1/task-24");
+        assert_eq!(
+            cmd["backgroundTask"]["logPath"],
+            "/Users/momo/.gemini/antigravity/brain/conv-1/.system_generated/tasks/task-24.log"
+        );
+        assert_eq!(cmd["backgroundTask"]["running"], true);
+    }
 
     #[test]
     fn test_parse_agy_models_and_usage() {
