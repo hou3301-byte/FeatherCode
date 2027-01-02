@@ -441,7 +441,7 @@ impl EnvironmentManager {
     /// 启动全局单一权威排队分发器：无论桌面窗口隐藏还是手机锁屏，本轮一结束立刻由宿主自动发出下一条
     pub fn spawn_queue_dispatcher(self: &Arc<Self>) {
         let mgr = self.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut rx = mgr.subscribe_events();
             loop {
                 let ev = match rx.recv().await {
@@ -2930,5 +2930,19 @@ for line in sys.stdin:
         assert!(guard.agy_auto_approve_sessions.is_empty());
     }
     mgr.disconnect_all().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn test_spawn_queue_dispatcher_works_outside_tokio_context() {
+    let dir = std::env::temp_dir().join(format!("fc-qdisp-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(LocalStore::open(&dir.join("test.db")).unwrap());
+    let mgr = Arc::new(EnvironmentManager::new(
+        Arc::new(DiagnosticsStore::new()),
+        store,
+    ));
+    // 必须在普通同步线程（无 Tokio reactor 上下文，对应 Tauri setup 钩子）中不 panic
+    mgr.spawn_queue_dispatcher();
     std::fs::remove_dir_all(dir).unwrap();
 }

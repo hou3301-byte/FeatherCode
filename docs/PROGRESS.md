@@ -1,7 +1,7 @@
 # FeatherCode 开发进度跟踪 (PROGRESS.md)
 
 ## 当前阶段
-**v0.4.2 全线发布（macOS DMG / GitHub Release / 官网 / iOS TestFlight build 18）**
+**v0.4.3 全线发布（macOS DMG / 本机覆盖安装实测启动 / GitHub Release / 官网 / iOS TestFlight build 18）**
 
 ## 已完成事项
 - [x] **阶段一（调研与技术验证）**：
@@ -99,7 +99,7 @@
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.2_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.3_aarch64.dmg`
 - ChatGPT 网页交接扩展源码：`extensions/chatgpt/`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
