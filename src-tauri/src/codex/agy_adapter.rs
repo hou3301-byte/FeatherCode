@@ -468,6 +468,11 @@ impl AcpReplayCollector {
         self.current_turn_idx += 1;
     }
 
+    /// 在当前运行中轮次里直接追加一条用户插话消息（不切分 Turn），与前端实时归约保持完全一致
+    pub fn push_steered_user_message(&mut self, item: Value) {
+        self.current_items.push(item);
+    }
+
     pub fn finish(mut self) -> Vec<Value> {
         self.flush_turn();
         self.turns
@@ -517,6 +522,149 @@ impl AcpReplayCollector {
             turn["error"] = json!({ "message": msg });
         }
         Some(turn)
+    }
+}
+
+/// AGY 会话日志中单轮提问与最终回答的时间记录
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptTurnTiming {
+    pub user_prefix: String,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+}
+
+fn normalize_user_match_prefix(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(start) = s.find("<USER_REQUEST>") {
+        let rest = &s[start + "<USER_REQUEST>".len()..];
+        if let Some(end) = rest.find("</USER_REQUEST>") {
+            s = rest[..end].trim();
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(48).collect()
+}
+
+/// 从 AGY 会话 `transcript_full.jsonl` 解析每轮提问（USER_INPUT）与最后一次非空回复（PLANNER_RESPONSE）的时间戳
+pub fn parse_agy_transcript_turns(jsonl: &str) -> Vec<TranscriptTurnTiming> {
+    let mut out: Vec<TranscriptTurnTiming> = Vec::new();
+    let mut current: Option<TranscriptTurnTiming> = None;
+
+    for line in jsonl.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let source = obj.get("source").and_then(|v| v.as_str()).unwrap_or("");
+        let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let ts = obj
+            .get("created_at")
+            .and_then(|v| v.as_str())
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.timestamp());
+        let content = obj.get("content").and_then(|v| v.as_str()).unwrap_or("");
+
+        if source == "USER_EXPLICIT" && kind == "USER_INPUT" {
+            if let Some(prev) = current.take() {
+                out.push(prev);
+            }
+            current = Some(TranscriptTurnTiming {
+                user_prefix: normalize_user_match_prefix(content),
+                started_at: ts,
+                completed_at: None,
+            });
+        } else if source == "MODEL" && kind == "PLANNER_RESPONSE" && !content.trim().is_empty() {
+            if let Some(cur) = current.as_mut() {
+                if ts.is_some() {
+                    cur.completed_at = ts;
+                }
+            }
+        }
+    }
+    if let Some(last) = current {
+        out.push(last);
+    }
+    out
+}
+
+fn extract_turn_user_prefix(turn: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(items) = turn.get("items").and_then(|v| v.as_array()) {
+        for it in items {
+            if it.get("type").and_then(|v| v.as_str()) != Some("userMessage") {
+                continue;
+            }
+            if let Some(arr) = it.get("content").and_then(|v| v.as_array()) {
+                for c in arr {
+                    if c.get("type").and_then(|v| v.as_str()) == Some("text") {
+                        if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
+                            parts.push(t);
+                        }
+                    }
+                }
+            } else if let Some(t) = it.get("text").and_then(|v| v.as_str()) {
+                parts.push(t);
+            }
+        }
+    }
+    normalize_user_match_prefix(&parts.join(" "))
+}
+
+/// 将从 transcript_full.jsonl 提取的时间精确回填到回放后的 AGY turns 中（优先按提问文本顺序匹配，回退按索引对齐）
+pub fn apply_agy_transcript_timings(turns: &mut [Value], timings: &[TranscriptTurnTiming]) {
+    if turns.is_empty() || timings.is_empty() {
+        return;
+    }
+    let mut cursor = 0usize;
+    let same_len = turns.len() == timings.len();
+
+    for (idx, turn) in turns.iter_mut().enumerate() {
+        let need_start = turn.get("startedAt").and_then(|v| v.as_i64()).is_none();
+        let need_end = turn.get("completedAt").and_then(|v| v.as_i64()).is_none();
+        if !need_start && !need_end {
+            continue;
+        }
+        let prefix = extract_turn_user_prefix(turn);
+        let matched = if !prefix.is_empty() {
+            (cursor..timings.len()).find(|&j| {
+                let candidate = &timings[j].user_prefix;
+                !candidate.is_empty()
+                    && (candidate == &prefix
+                        || candidate.starts_with(&prefix)
+                        || prefix.starts_with(candidate))
+            })
+        } else {
+            None
+        };
+        let chosen = matched.or_else(|| if same_len { Some(idx) } else { None });
+        if let Some(j) = chosen {
+            cursor = j + 1;
+            let timing = &timings[j];
+            if let Some(obj) = turn.as_object_mut() {
+                if need_start {
+                    if let Some(st) = timing.started_at {
+                        obj.insert("startedAt".to_string(), json!(st));
+                    }
+                }
+                if need_end {
+                    if let Some(end) = timing.completed_at {
+                        obj.insert("completedAt".to_string(), json!(end));
+                    }
+                }
+                if obj.get("durationMs").is_none() {
+                    if let (Some(st), Some(end)) = (
+                        obj.get("startedAt").and_then(|v| v.as_i64()),
+                        obj.get("completedAt").and_then(|v| v.as_i64()),
+                    ) {
+                        if end >= st {
+                            obj.insert("durationMs".to_string(), json!((end - st) * 1000));
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1240,5 +1388,65 @@ mod tests {
         assert!(!diff.contains("交接.json"));
         assert!(diff.contains("home/momo/dev/fproject-api/app/models/im/message.php"));
         assert!(diff.contains("sid-fproject/design.md"));
+    }
+
+    #[test]
+    fn test_parse_and_apply_agy_transcript_timings() {
+        let jsonl = r#"
+{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2027-01-01T15:25:54Z","content":"<USER_REQUEST>\n帮我看下构建失败的原因\n</USER_REQUEST>"}
+{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2027-01-01T15:26:05Z","content":""}
+{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2027-01-01T15:27:10Z","content":"已经定位并修复。"}
+{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2027-01-01T15:30:00Z","content":"<USER_REQUEST>\n取消的任务\n</USER_REQUEST>"}
+{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2027-01-01T15:40:00Z","content":"<USER_REQUEST>\n再加一个测试\n</USER_REQUEST>"}
+{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2027-01-01T15:41:30Z","content":"已补充并通过。"}
+"#;
+        let timings = parse_agy_transcript_turns(jsonl);
+        assert_eq!(timings.len(), 3);
+        let mut turns = vec![
+            json!({"id":"agy-turn-0","status":"completed","items":[{"type":"userMessage","content":[{"type":"text","text":"帮我看下构建失败的原因"}]}]}),
+            json!({"id":"agy-turn-1","status":"completed","items":[{"type":"userMessage","content":[{"type":"text","text":"再加一个测试"}]}]}),
+        ];
+        apply_agy_transcript_timings(&mut turns, &timings);
+        assert_eq!(turns[0]["startedAt"], 1798817154);
+        assert_eq!(turns[0]["completedAt"], 1798817230);
+        assert_eq!(turns[0]["durationMs"], 76000);
+        assert_eq!(turns[1]["startedAt"], 1798818000);
+        assert_eq!(turns[1]["completedAt"], 1798818090);
+    }
+
+    #[test]
+    fn test_push_steered_user_message_preserves_live_turn_order() {
+        let mut live = AcpReplayCollector::new();
+        live.set_started_at(1000);
+        live.push_update(&json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": "先分析问题" }
+        }));
+        live.push_update(&json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": { "type": "text", "text": "正在读取代码" }
+        }));
+        live.push_steered_user_message(json!({
+            "id": "u-agy-turn-1-g2",
+            "type": "userMessage",
+            "startedAtMs": 1005000,
+            "content": [{ "type": "text", "text": "不要关闭本地 app" }]
+        }));
+        live.push_update(&json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "好的，不会关闭本地 app" }
+        }));
+
+        let snap = live
+            .snapshot_turn("agy-turn-1", "inProgress", None, None)
+            .expect("live turn snapshot");
+        let items = snap["items"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["type"], "userMessage");
+        assert_eq!(items[1]["type"], "reasoning");
+        assert_eq!(items[2]["type"], "userMessage");
+        assert_eq!(items[2]["content"][0]["text"], "不要关闭本地 app");
+        assert_eq!(items[3]["type"], "agentMessage");
+        assert_eq!(items[3]["text"], "好的，不会关闭本地 app");
     }
 }

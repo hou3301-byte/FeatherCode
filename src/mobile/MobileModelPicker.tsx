@@ -36,14 +36,15 @@ interface Props {
 
 export function MobileModelPicker({ selection, disabled, onChange }: Props) {
   const { models, model, efforts, effort } = selection;
-  if (!model) return <span className="text-[12px] text-subtle">暂无可用模型</span>;
-  const control = "relative inline-flex min-h-10 items-center gap-1 rounded-lg px-1.5 text-[13px] active:bg-surface-hover";
+  if (!model) return <span className="truncate whitespace-nowrap text-[12px] text-subtle">暂无模型</span>;
+  const pill =
+    "relative inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-full border border-border/75 bg-background/80 px-2.5 text-[12px] transition-colors active:bg-surface-hover";
   const select = "absolute inset-0 h-full w-full cursor-pointer text-[16px] opacity-0";
   return (
-    <div className={`flex min-w-0 items-center ${disabled ? "opacity-60" : ""}`}>
-      <label className={`${control} min-w-0`}>
+    <div className={`flex min-w-0 flex-1 items-center gap-1.5 ${disabled ? "opacity-60" : ""}`}>
+      <label className={`${pill} min-w-0 max-w-full font-medium text-foreground/90`}>
         <span className="truncate">{model.displayName || model.id}</span>
-        <ChevronDown className="size-3.5 shrink-0 text-subtle" />
+        <ChevronDown className="size-3 shrink-0 text-subtle" />
         <select
           aria-label="选择模型" className={select} value={model.id} disabled={disabled}
           onChange={(e) => {
@@ -60,9 +61,9 @@ export function MobileModelPicker({ selection, disabled, onChange }: Props) {
         </select>
       </label>
       {efforts.length > 0 && (
-        <label className={`${control} shrink-0 text-muted`}>
-          {effort ? effortLabel(effort) : "思考深度"}
-          <ChevronDown className="size-3.5 text-subtle" />
+        <label className={`${pill} shrink-0 text-muted`}>
+          <span>{effort ? effortLabel(effort) : "思考"}</span>
+          <ChevronDown className="size-3 shrink-0 text-subtle" />
           <select
             aria-label="选择思考深度" className={select} value={effort ?? ""} disabled={disabled}
             onChange={(e) => onChange({ model: model.id, effort: e.target.value })}

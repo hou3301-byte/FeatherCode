@@ -120,16 +120,20 @@ describe("RichFilePreview & ImageLightbox", () => {
     expect(document.querySelector(".hljs-name")).not.toBeNull();
   });
 
-  it("renders file links as file cards and web links with codex accent", () => {
+  it("renders inline file links compactly, standalone file links as cards, and web links with codex accent", () => {
     const { container } = render(
       <MarkdownRenderer
-        content="查看 [状态与事实账本.md](file:///tmp/状态与事实账本.md) 或访问 [官网](https://example.com)"
+        content={"查看 [状态与事实账本.md](file:///tmp/状态与事实账本.md) 或访问 [官网](https://example.com)\n\n[报告.pdf](file:///tmp/报告.pdf)"}
         onFileClick={() => {}}
       />
     );
-    const fileBtn = screen.getByRole("button", { name: /状态与事实账本\.md/ });
-    expect(fileBtn.closest(".fc-reply-file")).not.toBeNull();
-    expect(fileBtn.querySelector("svg")).not.toBeNull();
+    const inlineBtn = screen.getByRole("button", { name: /状态与事实账本\.md/ });
+    expect(inlineBtn.className).toContain("fc-source-link");
+    expect(inlineBtn.closest(".fc-reply-file")).toBeNull();
+    expect(inlineBtn.querySelector("svg")).not.toBeNull();
+
+    const standaloneBtn = screen.getByRole("button", { name: /报告\.pdf/ });
+    expect(standaloneBtn.closest(".fc-reply-file")).not.toBeNull();
 
     const webLink = container.querySelector("a");
     expect(webLink).not.toBeNull();

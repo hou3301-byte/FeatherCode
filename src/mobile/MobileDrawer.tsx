@@ -1,15 +1,20 @@
+import * as Popover from "@radix-ui/react-popover";
 import { activityTime } from "./threadList";
 import { MoveThreadButton } from "@/features/sessions/MoveThreadButton";
 import { ProjectFold } from "@/features/sessions/ProjectFold";
 import { AgentIcon } from "@/components/AgentIcon";
 import React, { useMemo, useState } from "react";
 import {
+  Archive,
   ChevronRight,
   Folder,
   FolderPlus,
   GitFork,
   LogOut,
   Moon,
+  MoreHorizontal,
+  Pencil,
+  PlugZap,
   Plus,
   RefreshCw,
   Search,
@@ -39,7 +44,10 @@ interface MobileDrawerProps {
   onToggleTheme: () => void;
   onSelectEnv: (envId: string) => void;
   onConnectEnv: (envId: string) => void;
+  onDisconnectEnv?: (envId: string) => void;
   onMoveThread?: (threadId: string, cwd: string) => Promise<void>;
+  onRenameThread?: (thread: ThreadSummary) => void;
+  onArchiveThread?: (thread: ThreadSummary) => void;
   onSelectThread: (threadId: string) => void;
   onChooseProject: () => void;
   onNewThread: (cwd?: string | null) => void;
@@ -69,7 +77,10 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   onToggleTheme,
   onSelectEnv,
   onConnectEnv,
+  onDisconnectEnv,
   onMoveThread,
+  onRenameThread,
+  onArchiveThread,
   onSelectThread,
   onChooseProject,
   onNewThread,
@@ -198,44 +209,72 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
           </div>
         </div>
 
-        {/* 环境切换胶囊行 */}
-        <div className="border-b border-border px-3 py-2.5">
-          <div className="mb-1.5 flex items-center justify-between px-1">
-            <span className="text-[11px] font-medium text-subtle">工作环境</span>
-            <button
-              type="button"
-              onClick={onRefresh}
-              className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-foreground"
-            >
-              <RefreshCw className={`h-3 w-3 ${loadingThreads ? "animate-spin" : ""}`} />
-              刷新
-            </button>
+        {/* 环境切换卡片网格（整齐两列，避免不规则胶囊折行） */}
+        <div className="border-b border-border/80 px-3 py-3">
+          <div className="mb-2 flex items-center justify-between px-0.5">
+            <span className="text-[11px] font-semibold tracking-wide text-subtle">工作环境</span>
+            <div className="flex items-center gap-1">
+              {activeEnvId && isConnected && onDisconnectEnv && (
+                <button
+                  type="button"
+                  onClick={() => onDisconnectEnv(activeEnvId)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted active:bg-surface-hover hover:text-danger"
+                >
+                  <PlugZap className="h-3 w-3" />
+                  断开
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted active:bg-surface-hover hover:text-foreground"
+              >
+                <RefreshCw className={`h-3 w-3 ${loadingThreads ? "animate-spin" : ""}`} />
+                刷新
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className={`grid gap-2 ${profiles.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
             {profiles.map((p) => {
               const selected = p.id === activeEnvId;
               const online = snapshots[p.id]?.state === "connected";
               const isAgy = p.agentKind === "agy";
+              const kindLabel = p.agentKind === "acp" ? "ACP" : isAgy ? "AGY" : "Codex";
+              const displayName =
+                p.name.replace(/\s*[（(]\s*(?:codex|agy|acp)\s*[)）]\s*$/i, "").trim() || p.name;
               return (
                 <button
                   key={p.id}
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => onSelectEnv(p.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                  className={`flex min-w-0 flex-col gap-1 rounded-xl border px-2.5 py-2 text-left transition-all active:scale-[0.98] ${
                     selected
                       ? isAgy
-                        ? "bg-accent-subtle text-foreground"
-                        : "bg-codex-subtle text-foreground"
-                      : "bg-surface text-muted"
+                        ? "border-accent/45 bg-surface text-foreground shadow-2xs ring-1 ring-accent/15"
+                        : "border-codex/45 bg-surface text-foreground shadow-2xs ring-1 ring-codex/15"
+                      : "border-border/70 bg-background/55 text-muted hover:bg-surface/80"
                   }`}
                 >
-                  <AgentIcon kind={p.agentKind} className={`size-4 shrink-0 ${isAgy ? "text-accent" : "text-codex"}`} />
-                  <span className="max-w-[110px] truncate">{p.name}</span>
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      online ? "bg-success" : "bg-subtle/40"
-                    }`}
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <AgentIcon
+                      kind={p.agentKind}
+                      className={`size-4 shrink-0 ${isAgy ? "text-accent" : "text-codex"}`}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
+                      {displayName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 pl-0.5 text-[10.5px] text-subtle">
+                    <span
+                      className={`size-1.5 shrink-0 rounded-full ${
+                        online ? "bg-success" : "bg-subtle/40"
+                      }`}
+                    />
+                    <span className="truncate">
+                      {kindLabel} · {online ? "已连接" : "未连接"}
+                    </span>
+                  </div>
                 </button>
               );
             })}
@@ -245,23 +284,23 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
             <button
               type="button"
               onClick={() => onConnectEnv(activeEnvId)}
-              className="mt-2 w-full rounded-xl bg-accent py-2 text-xs font-semibold text-accent-fg"
+              className="mt-2.5 w-full rounded-xl bg-accent py-2 text-xs font-semibold text-accent-fg active:opacity-85"
             >
               连接当前环境
             </button>
           )}
         </div>
 
-        {/* 搜索与全局新建 */}
-        <div className="flex items-center gap-2 px-3 py-2.5">
+        {/* 搜索与新建 */}
+        <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索项目或会话..."
-              className="w-full rounded-xl border border-border bg-surface py-1.5 pr-3 pl-8 text-xs text-foreground outline-none focus:border-accent"
+              placeholder="搜索项目或会话…"
+              className="h-9 w-full rounded-xl border border-border bg-surface pr-3 pl-8 text-xs text-foreground outline-none focus:border-accent"
             />
           </div>
           <button
@@ -271,22 +310,30 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
               onNewThread(null);
               onClose();
             }}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-foreground text-background disabled:opacity-40"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-foreground text-background active:opacity-85 disabled:opacity-40"
             title="新建会话"
+            aria-label="新建会话"
           >
             <Plus className="h-4 w-4" />
           </button>
         </div>
 
-        {isConnected && (
-          <button
-            type="button"
-            onClick={() => { onClose(); onChooseProject(); }}
-            className="mx-3 mb-1 inline-flex min-h-10 items-center gap-2 rounded-lg px-2 text-[13px] text-muted active:bg-surface-hover"
-          >
-            <FolderPlus className="size-4" />添加或新建项目
-          </button>
-        )}
+        <div className="flex items-center justify-between px-3.5 pt-1 pb-1.5">
+          <span className="text-[11px] font-semibold tracking-wide text-subtle">项目与会话</span>
+          {isConnected && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onChooseProject();
+              }}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted active:bg-surface-hover hover:text-foreground"
+            >
+              <FolderPlus className="size-3.5" />
+              添加项目
+            </button>
+          )}
+        </div>
 
         {/* 按项目分组的可折叠会话树 */}
         <div className="flex-1 overflow-y-auto px-2.5 pb-4">
@@ -364,6 +411,55 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                               </button>
                               {activeEnvId && !running && onMoveThread && (
                                 <MoveThreadButton mobile thread={t} projects={projectsByEnv[activeEnvId] ?? []} onMove={onMoveThread} />
+                              )}
+                              {isConnected && (onRenameThread || onArchiveThread) && (
+                                <Popover.Root>
+                                  <Popover.Trigger asChild>
+                                    <button
+                                      type="button"
+                                      aria-label="更多会话操作"
+                                      className="ml-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-subtle active:bg-surface-hover hover:text-foreground"
+                                    >
+                                      <MoreHorizontal className="size-3.5" />
+                                    </button>
+                                  </Popover.Trigger>
+                                  <Popover.Portal>
+                                    <Popover.Content
+                                      side="left"
+                                      align="center"
+                                      sideOffset={4}
+                                      collisionPadding={8}
+                                      className="fc-popover-card z-[60] w-36 rounded-xl border border-border bg-surface p-1 text-xs text-foreground shadow-xl outline-none"
+                                    >
+                                      {onRenameThread && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            onClose();
+                                            onRenameThread(t);
+                                          }}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left active:bg-surface-hover hover:bg-surface-hover"
+                                        >
+                                          <Pencil className="size-3.5 text-muted" />
+                                          <span>重命名</span>
+                                        </button>
+                                      )}
+                                      {onArchiveThread && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            onClose();
+                                            onArchiveThread(t);
+                                          }}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-danger active:bg-danger/10 hover:bg-danger/10"
+                                        >
+                                          <Archive className="size-3.5" />
+                                          <span>归档会话</span>
+                                        </button>
+                                      )}
+                                    </Popover.Content>
+                                  </Popover.Portal>
+                                </Popover.Root>
                               )}
                             </div>
                           );

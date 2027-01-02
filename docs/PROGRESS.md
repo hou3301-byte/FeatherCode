@@ -1,13 +1,12 @@
 # FeatherCode 开发进度跟踪 (PROGRESS.md)
 
 ## 当前阶段
-**v0.4.1 全线发布（macOS DMG / 本机应用 / GitHub Release / 官网 / iOS TestFlight）**
+**v0.4.2 全线发布（macOS DMG / GitHub Release / 官网 / iOS TestFlight build 18）**
 
 ## 已完成事项
 - [x] **阶段一（调研与技术验证）**：
   - 安装本机 `rust 1.101.0` / `pnpm 12.31.0`，升级 `node 26.15.1`。
   - 探测远程 Linux 环境官方 `codex-cli 0.180.0`（`~/.local/bin/codex`），导出 849 个 TS 协议文件与 335 个 JSON Schema，跑通 SSH stdio 全量只读协议链路。
-  - 拉取并静态只读审计 T3 Code `v0.1.18`（MIT），输出 `docs/t3-source-audit.md`、`docs/upstream-components.md`、`THIRD_PARTY_NOTICES.md`、`third-party-licenses/t3code-MIT-LICENSE.txt`。
 - [x] **阶段二（核心架构）**：
   - 搭建 Tauri 2 + Rust + React 19 + TypeScript + Vite + Tailwind CSS v4 + Zustand 独立工程。
   - 实现 10 个 Rust 核心模块：`security`、`diagnostics`、`ssh`、`transport`、`protocol`、`codex`、`git`、`workspace`、`storage`、`commands`。
@@ -100,7 +99,7 @@
 
 ## 关键文件与产物路径
 - macOS 应用包：`src-tauri/target/release/bundle/macos/FeatherCode.app`
-- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.1_aarch64.dmg`
+- macOS DMG 安装包：`src-tauri/target/release/bundle/dmg/FeatherCode_0.4.2_aarch64.dmg`
 - ChatGPT 网页交接扩展源码：`extensions/chatgpt/`
 - 开源零知识中继：`relay/cloudflare-worker/`
 - 统一移动前端与 iOS 壳：`src/mobile/`、`src-tauri-mobile/`、`docs/ios-testflight-guide.md`
@@ -120,12 +119,23 @@
 
 - **对话多图灯箱切换**：新增 `ReplyImageScope` 与 `PreviewImageGallery`，按当前会话回复顺序解析跨轮次图片（跳过用户输入、过程解说、行内代码与未许可外链，并去重）；放大查看支持左右箭头与 `←`/`→` 切换并自动重置缩放，从右侧文件预览放大本会话产物图也可无缝切换。
 - **即时悬停说明（`InstantHints`）**：全局捕获 `[title]` 控件，鼠标移入或键盘聚焦立即展示自定义提示框并临时抑制系统原生延迟气泡，移出或移除节点后恢复原 `title`；支持 `title` 动态变化更新与窄窗口防换行。
-- **Alma 风格右侧工具栏与全窗口模式**：新增可拖拽调宽、可折叠且不重建预览区的 `InspectorSplit`，将「文件」与「变更」升级为左右分栏结构；顶部重构为图标标签栏并新增固定当前工具（防止收到变更自动切走）、铺满窗口（`⌥⌘F` / `Esc` 还原，自动避让 macOS 红绿灯）以及文件树搜索/一键折叠/隐藏点文件控制。
+- **双栏右侧工具栏与全窗口模式**：新增可拖拽调宽、可折叠且不重建预览区的 `InspectorSplit`，将「文件」与「变更」升级为左右分栏结构；顶部重构为图标标签栏并新增固定当前工具（防止收到变更自动切走）、铺满窗口（`⌥⌘F` / `Esc` 还原，自动避让 macOS 红绿灯）以及文件树搜索/一键折叠/隐藏点文件控制。
 - **标题总结时机核对**：确认维持桌面新对话首条文字消息被引擎接受后立即后台总结（取前 1200 字符，不等首轮回复结束；纯图片首发、既有会话与手动命名跳过）。
-- **消息具体时间（Alma 逻辑）与回复链接修复**：
+- **消息具体时间分级展示与回复链接修复**：
   - 在桌面主对话、侧边追问与移动端对话流的每条提问和回答下方展示具体时间：当天显示 `HH:mm`，同年跨日显示 `MM-DD HH:mm`，跨年显示 `YYYY-MM-DD HH:mm`，悬停即刻显示精确到秒的完整日期时间 `YYYY-MM-DD HH:mm:ss`；补齐实时事件、AGY 轮次快照及 Codex UUIDv7 历史回退时间戳。
   - 修复 Tauri 能力配置 `src-tauri/capabilities/default.json` 中 `opener:allow-open-url` 仅放行 `https://chatgpt.com/` 导致回复内网页/邮件链接无法点击打开的问题，扩展为仅放行安全协议 `https://*`、`http://*`、`mailto:*`，并补齐回复内 `~/` 路径链接解析。
 - **文件树与变更列表右键菜单**：新增 `FileContextMenu` 与 Rust `reveal_in_finder` 命令（`open -R` 参数数组调用，严格校验路径），在右侧文件树（目录/文件/搜索结果）、变更列表与 Git 变更文件行右键支持「复制路径」「复制相对路径」「在访达中打开」（远程不可定位路径自动禁用提示）。
-- **iOS / 移动端全量功能与 Alma 设计对齐**：
+- **iOS / 移动端全量功能对齐**：
   - 伴侣网关补齐 `customLabel` 标题同步、三档权限参数（`approvalPolicy` / `sandboxMode`）、图片附件上传、新会话后台自动触发工具模型标题总结，以及受环境隔离保护的 `/api/workflows` 看板与小队同步接口。
-  - 移动端全面对齐：输入框集成三档 `PermissionPicker`、图片选图/粘贴上传与长文展开编辑；主对话与侧边追问补齐 `ReplyImageScope` 跨轮多图灯箱切换、文件预览画廊切换、流式回复自动折叠过程、提问/回答具体时间与外部链接原生打开；侧栏改用 `ProjectFold` 临界阻尼弹簧折叠与平滑滑入动效，所有底部抽屉升级 Alma 顶把手与弹起动画；顶栏新增项目文件浏览入口，文件/变更抽屉补齐复制路径与目录搜索/隐藏点文件；任务中心新增与桌面实时共享的「看板（`MobileBoardView`）」与「小队（`MobileSquadView`）」标签页。
+  - 移动端全面对齐：输入框集成三档 `PermissionPicker`、图片选图/粘贴上传与长文展开编辑；主对话与侧边追问补齐 `ReplyImageScope` 跨轮多图灯箱切换、文件预览画廊切换、流式回复自动折叠过程、提问/回答具体时间与外部链接原生打开；侧栏改用 `ProjectFold` 临界阻尼弹簧折叠与平滑滑入动效，所有底部抽屉升级顶把手与弹性弹起动画；顶栏新增项目文件浏览入口，文件/变更抽屉补齐复制路径与目录搜索/隐藏点文件；任务中心新增与桌面实时共享的「看板（`MobileBoardView`）」与「小队（`MobileSquadView`）」标签页。
+- **排版、AGY 历史时间与 iOS 375px 精细视觉打磨**：
+  - 修复 Markdown 正文行内 `.md` / 文档链接被渲染成大块卡片破坏排版的问题：行内链接保持与源码链接一致的紧凑图标样式，仅独立成段的附件行渲染为画廊卡片。
+  - 新增本地 SQLite `turn_timestamps` 持久化，并为 AGY 历史会话从 `transcript_full.jsonl` 自动回填每轮精确起止时间，确保桌面端与移动端在历史和实时会话中都能稳定显示提问与回答具体时间。
+  - 针对 iPhone `375×812` 实测重设计移动端顶栏（对称 2 左 / 居中标题 / 2 右 + 工作区工具弹出菜单）、单行防折行输入底栏（权限与模型胶囊统一高度且永不换行）与两列整齐环境切换网格。
+- **AGY 原生执行中实时追加（Steering）与 Mac/iOS 单一权威队列双向同步**：
+  - 接入官方 `agy acp` 原生运行中 `session/prompt` 实时追加机制（`steer_turn_unified` + `agy_prompt_gen` 代际防误结机制 + `AcpReplayCollector::push_steered_user_message`），桌面端与 iOS 端在 AGY 执行中均可直接点击「追加」实时改变执行方向（同时保留「排队」入口）；追加瞬间向双端广播 `item/completed`（`userMessage`）并按代际切分后续思考/回答 `itemId`，实现 Mac 与 iOS 实时可见且时序严格准确。
+  - 将待发送队列统一收口至 Rust `EnvironmentManager` 单一权威队列（`spawn_queue_dispatcher` + 桌面 Tauri 命令与伴侣网关共用），通过 `feathercode/threadQueueChanged` 实现 Mac 与 iOS 排队列表、移除与打断插队 100% 实时双向同步，且手机锁屏或桌面隐藏窗口后依然可靠自动续发。
+  - 伴侣网关与移动端全面补齐 Mac 级控制：允许无 `turnId` 直接中断运行中任务、支持会话重命名 / 归档 / Codex 上下文压缩（`/compact`）、环境断开连接、输入框 `@` 模糊搜索引用工作区文件与 `/` 快捷命令，侧边追问同步支持运行中实时追加/排队与中断。
+- **清理旧第三方/参考描述与 iOS 锁屏任务卡（Live Activity + 灵动岛）全面重构**：
+  - 彻底清理官网、README、工程文档、注释与测试中的旧参考说明与历史声明文件，统一使用根目录独立 `LICENSE`（MIT License）。
+  - 重构 iOS 锁屏实时活动与灵动岛四态（`useLiveActivity.ts` → `live_activity.rs` UTF-8 JSON 桥接 → `TaskAttributes.swift` / `TaskActivity.swift` / `TaskWidget.swift`）：锁屏卡片升级暖炭品牌底色 + 双引擎徽章（AGY 暖橙 / Codex 石板青）、项目/环境标签、任务标题、当前工具/步骤/审批详情行、分段步骤进度条（≤ 8 步分段胶囊 / > 8 步平滑条）、修改文件数、并发任务数、定格终态耗时（留存 3 分钟）与 `feathercode://task` 点击直达；默认配合 iOS `.privacySensitive()`（Face ID 解锁可见）并在移动端任务中心提供「锁屏详情」一键隐私开关，且完全向后兼容 `scripts/apns-provider.mjs` 最小字段远程推送。

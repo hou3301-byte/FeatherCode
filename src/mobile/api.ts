@@ -23,13 +23,40 @@ export interface SavedGateway {
   relayE2eeKey?: string;
 }
 
+export interface MobileQueuedMessage {
+  id: string;
+  text: string;
+  imageCount: number;
+  createdAt: number;
+  /** 仅本地降级排队时保存，宿主队列模式由 Mac 持有 */
+  localOnly?: boolean;
+  localImages?: string[];
+  localCwd?: string | null;
+  localModel?: string;
+  localEffort?: string;
+  localApprovalPolicy?: string;
+  localSandboxMode?: string;
+}
+
+export interface MobileSendTurnResult {
+  queued?: boolean;
+  steered?: boolean;
+  reason?: string;
+  queueItem?: MobileQueuedMessage;
+  queue?: MobileQueuedMessage[];
+  turn?: { id?: string; status?: string };
+}
+
 export interface MobileBootstrapResponse {
   profiles: EnvProfile[];
   snapshots: Record<string, EnvConnectionSnapshot>;
   projectsByEnv: Record<string, WorkspaceProject[]>;
   pendingApprovals: PendingServerRequest[];
+  queuedByThread?: Record<string, MobileQueuedMessage[]>;
   supportsProjectManagement?: boolean;
   supportsThreadMove?: boolean;
+  supportsThreadQueue?: boolean;
+  supportsThreadControl?: boolean;
 }
 
 export interface MobileFilePreviewData {
@@ -570,6 +597,12 @@ export class CompanionApiClient {
     });
   }
 
+  async disconnectEnv(envId: string): Promise<void> {
+    await this.request(`/api/envs/${encodeURIComponent(envId)}/disconnect`, {
+      method: "POST",
+    });
+  }
+
   async listThreads(envId: string): Promise<ThreadSummary[]> {
     const res = await this.request<{ data?: ThreadSummary[] }>(
       `/api/envs/${encodeURIComponent(envId)}/threads`
@@ -581,7 +614,11 @@ export class CompanionApiClient {
     envId: string,
     threadId: string,
     opts?: { tail?: number; compact?: boolean }
-  ): Promise<{ thread: ThreadSummary | null; pagination: MobileThreadPagination | null }> {
+  ): Promise<{
+    thread: ThreadSummary | null;
+    pagination: MobileThreadPagination | null;
+    queuedMessages: MobileQueuedMessage[];
+  }> {
     const qs = new URLSearchParams();
     if (opts?.tail && opts.tail > 0) qs.set("tail", String(opts.tail));
     if (opts?.compact) qs.set("compact", "true");
@@ -589,10 +626,12 @@ export class CompanionApiClient {
     const res = await this.request<{
       thread?: ThreadSummary;
       mobilePagination?: MobileThreadPagination;
+      queuedMessages?: MobileQueuedMessage[];
     }>(`/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}${suffix}`);
     return {
       thread: res.thread ?? null,
       pagination: res.mobilePagination ?? null,
+      queuedMessages: Array.isArray(res.queuedMessages) ? res.queuedMessages : [],
     };
   }
 
@@ -643,6 +682,7 @@ export class CompanionApiClient {
       text: string;
       cwd?: string | null;
       activeTurnId?: string | null;
+      mode?: "auto" | "steer" | "queue";
       model?: string;
       effort?: string;
       approvalPolicy?: string;
@@ -650,14 +690,89 @@ export class CompanionApiClient {
       images?: string[];
       isNewChat?: boolean;
     }
-  ): Promise<void> {
-    await this.request(
+  ): Promise<MobileSendTurnResult> {
+    return this.request<MobileSendTurnResult>(
       `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/turn`,
       {
         method: "POST",
         bodyObj: payload,
       }
     );
+  }
+
+  async removeQueuedTurn(
+    envId: string,
+    threadId: string,
+    id: string
+  ): Promise<{ ok: boolean; queue: MobileQueuedMessage[] }> {
+    return this.request<{ ok: boolean; queue: MobileQueuedMessage[] }>(
+      `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/queue/remove`,
+      {
+        method: "POST",
+        bodyObj: { id },
+      }
+    );
+  }
+
+  async sendQueuedTurnNow(
+    envId: string,
+    threadId: string,
+    id: string,
+    interrupt = false
+  ): Promise<{ ok: boolean; interrupting?: boolean; sent?: boolean; queue: MobileQueuedMessage[] }> {
+    return this.request<{
+      ok: boolean;
+      interrupting?: boolean;
+      sent?: boolean;
+      queue: MobileQueuedMessage[];
+    }>(
+      `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/queue/send-now`,
+      {
+        method: "POST",
+        bodyObj: { id, interrupt },
+      }
+    );
+  }
+
+  async renameThread(envId: string, threadId: string, name: string): Promise<{ ok: boolean; name: string }> {
+    return this.request<{ ok: boolean; name: string }>(
+      `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/rename`,
+      {
+        method: "POST",
+        bodyObj: { name },
+      }
+    );
+  }
+
+  async archiveThread(envId: string, threadId: string, archived = true): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(
+      `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/archive`,
+      {
+        method: "POST",
+        bodyObj: { archived },
+      }
+    );
+  }
+
+  async compactThread(envId: string, threadId: string): Promise<void> {
+    await this.request(
+      `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/compact`,
+      {
+        method: "POST",
+      }
+    );
+  }
+
+  async fuzzySearchFiles(
+    envId: string,
+    workspaceRoot: string,
+    query: string
+  ): Promise<Array<{ path: string; file_name: string; root?: string }>> {
+    const q = new URLSearchParams({ workspaceRoot, query });
+    const res = await this.request<{
+      files?: Array<{ path: string; file_name: string; root?: string }>;
+    }>(`/api/envs/${encodeURIComponent(envId)}/files/search?${q.toString()}`);
+    return Array.isArray(res.files) ? res.files : [];
   }
 
   async getWorkflows(): Promise<{ boards: unknown[]; list: unknown[] }> {
@@ -671,12 +786,12 @@ export class CompanionApiClient {
     });
   }
 
-  async interruptTurn(envId: string, threadId: string, turnId: string): Promise<void> {
+  async interruptTurn(envId: string, threadId: string, turnId?: string | null): Promise<void> {
     await this.request(
       `/api/envs/${encodeURIComponent(envId)}/threads/${encodeURIComponent(threadId)}/interrupt`,
       {
         method: "POST",
-        bodyObj: { turnId },
+        bodyObj: { turnId: turnId || undefined },
       }
     );
   }

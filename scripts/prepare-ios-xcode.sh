@@ -118,6 +118,16 @@ marker = "  # FeatherCode Live Activity"
 text = text.split(marker)[0].rstrip()
 if "NSSupportsLiveActivities:" not in text:
     text = text.replace("        LSRequiresIPhoneOS: true", "        LSRequiresIPhoneOS: true\n        NSSupportsLiveActivities: true")
+if "CFBundleURLTypes:" not in text:
+    text = text.replace(
+        "        NSSupportsLiveActivities: true",
+        """        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLName: xyz.335210.feathercode
+            CFBundleURLSchemes:
+              - feathercode""",
+        1,
+    )
 text = re.sub(r"(?m)^      - path: \.\./\.\./ios/Task(?:Attributes|Activity|Push)\.swift\n", "", text)
 text = text.replace("      - path: Assets.xcassets", """      - path: ../../ios/TaskAttributes.swift
       - path: ../../ios/TaskActivity.swift
@@ -160,14 +170,20 @@ text += f"""
 """
 main = yml_path.parent / "Sources" / "feathercode-mobile" / "main.mm"
 source = main.read_text()
+source = source.replace(
+    "extern \"C\" void fc_update_activity(int32_t, int32_t, int32_t, int64_t);",
+    "extern \"C\" void fc_update_activity(const char *);",
+)
 if "fc_register_activity_handler" not in source:
     if "ffi::start_app();" not in source:
         raise SystemExit("未找到 Tauri iOS 入口")
     source = """#include <stdint.h>
-extern "C" void fc_update_activity(int32_t, int32_t, int32_t, int64_t);
+extern "C" void fc_update_activity(const char *);
 extern "C" void fc_register_activity_handler(decltype(&fc_update_activity));
 
 """ + source.replace("ffi::start_app();", "fc_register_activity_handler(fc_update_activity);\n    ffi::start_app();")
+    main.write_text(source)
+else:
     main.write_text(source)
 
 if "fc_register_push_handler" not in source:

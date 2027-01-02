@@ -3,7 +3,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
+  CornerDownLeft,
   GitFork,
+  ListPlus,
   Loader2,
   MessageSquarePlus,
   Quote,
@@ -66,7 +68,8 @@ interface MobileSideChatSheetProps {
   onInheritContextChange: (next: boolean) => void;
   onRemoveQuote: (id: number) => void;
   onClearAllQuotes: () => void;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, mode?: "auto" | "steer" | "queue") => Promise<void>;
+  queuedCount?: number;
   onInterrupt: () => Promise<void>;
   onNewSideChat: () => void;
   onPromoteToMain: () => void;
@@ -89,6 +92,7 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
   onRemoveQuote,
   onClearAllQuotes,
   onSend,
+  queuedCount = 0,
   onInterrupt,
   onNewSideChat,
   onPromoteToMain,
@@ -100,6 +104,7 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const isCodex = agentKind === "codex";
+  const canSteer = agentKind !== "acp";
   const canToggleInherit = Boolean(mainThreadId) && !sideThreadId;
   const isRunning = turns.some((t) => t.status === "inProgress") || Boolean(streamingDelta);
 
@@ -128,7 +133,7 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
 
   if (!open) return null;
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (mode: "auto" | "steer" | "queue" = "auto") => {
     const trimmed = input.trim();
     if ((!trimmed && quotes.length === 0) || !connected || sending) return;
     setInput("");
@@ -136,7 +141,7 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
       inputRef.current.style.height = "auto";
     }
     try {
-      await onSend(trimmed);
+      await onSend(trimmed, mode);
     } catch {
       setInput(trimmed);
     }
@@ -406,7 +411,14 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
             </div>
           )}
 
-          <div className="flex items-end gap-2 rounded-2xl border border-border-strong bg-background px-3 py-1.5">
+          {queuedCount > 0 && (
+            <div className="mb-1.5 flex items-center gap-1.5 rounded-xl bg-surface-elevated/80 px-2.5 py-1 text-[11px] text-muted">
+              <ListPlus className="size-3.5 text-accent" />
+              <span>待发送队列 · {queuedCount} 条（当前轮次结束后自动发送）</span>
+            </div>
+          )}
+
+          <div className="flex items-end gap-1.5 rounded-2xl border border-border-strong bg-background px-3 py-1.5">
             <textarea
               ref={inputRef}
               rows={1}
@@ -427,38 +439,57 @@ export const MobileSideChatSheet: React.FC<MobileSideChatSheetProps> = ({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !isComposingRef.current && e.keyCode !== 229) {
                   e.preventDefault();
-                  void handleSubmit();
+                  void handleSubmit(isRunning && !canSteer ? "queue" : "auto");
                 }
               }}
               placeholder={
                 !connected
                   ? "请先连接当前环境…"
-                  : quotes.length > 0
-                    ? "针对上述引用追问…"
-                    : "在侧边追问，不污染主对话…"
+                  : isRunning
+                    ? canSteer
+                      ? "实时追加指令，改变当前执行…"
+                      : "输入下一条追问，完成后自动发送…"
+                    : quotes.length > 0
+                      ? "针对上述引用追问…"
+                      : "在侧边追问，不污染主对话…"
               }
               className="max-h-28 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-relaxed text-foreground outline-none placeholder:text-subtle disabled:opacity-50"
             />
-            {isRunning ? (
+            {isRunning && (
               <button
                 type="button"
                 onClick={() => void onInterrupt()}
-                className="mb-1 inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-danger/12 px-3 text-xs font-semibold text-danger active:opacity-80"
+                className="mb-1 inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full bg-danger/12 px-2.5 text-xs font-semibold text-danger active:opacity-80"
                 aria-label="中断回答"
               >
                 <Square className="h-3 w-3 fill-current" />
-                停止
+                {!(input.trim() || quotes.length > 0) && <span>停止</span>}
               </button>
-            ) : (
+            )}
+            {(!isRunning || Boolean(input.trim() || quotes.length > 0)) && (
               <button
                 type="button"
                 disabled={!connected || sending || (!input.trim() && quotes.length === 0)}
-                onClick={() => void handleSubmit()}
-                className="mb-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg transition-opacity active:opacity-85 disabled:opacity-35"
-                aria-label="发送"
+                onClick={() => void handleSubmit(isRunning && !canSteer ? "queue" : "auto")}
+                className={`mb-1 inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full bg-accent text-xs font-semibold text-accent-fg transition-opacity active:opacity-85 disabled:opacity-35 ${
+                  isRunning ? "px-2.5" : "w-8"
+                }`}
+                aria-label={isRunning ? (canSteer ? "追加" : "排队") : "发送"}
               >
                 {sending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
+                ) : isRunning ? (
+                  canSteer ? (
+                    <>
+                      <CornerDownLeft className="h-3.5 w-3.5" />
+                      <span>追加</span>
+                    </>
+                  ) : (
+                    <>
+                      <ListPlus className="h-3.5 w-3.5" />
+                      <span>排队</span>
+                    </>
+                  )
                 ) : (
                   <ArrowUp className="h-4 w-4 stroke-[2.5]" />
                 )}

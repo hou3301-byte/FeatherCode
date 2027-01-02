@@ -342,6 +342,47 @@ function ReplyFile({
 }
 
 const ReplyImages = createContext<(() => string[]) | null>(null);
+const StandaloneFileGallery = createContext(false);
+const RICH_REPLY_FILE_RE = /\.(pdf|docx?|pptx?|xlsx?|csv|md|txt|zip|tar|gz|7z|mp[34]|wav|mov|html?)$/i;
+
+const MarkdownFileLink: React.FC<{
+  href: string;
+  filePath: string;
+  label: string;
+  baseDir?: string | null;
+  onFileClick?: (path: string) => void;
+  children: React.ReactNode;
+}> = ({ href, filePath, label, baseDir, onFileClick, children }) => {
+  const inGallery = useContext(StandaloneFileGallery);
+  if (inGallery && imagePath.test(filePath)) {
+    return (
+      <MarkdownImage
+        key={filePath}
+        src={href}
+        alt={label}
+        baseDir={baseDir}
+        onFileClick={onFileClick}
+      />
+    );
+  }
+  if (inGallery && RICH_REPLY_FILE_RE.test(filePath)) {
+    return <ReplyFile path={filePath} label={label} open={onFileClick} />;
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onFileClick?.(filePath)}
+      title={`点击预览文件：${filePath}`}
+      className="fc-source-link"
+    >
+      <FileTypeIcon
+        path={filePath}
+        className="mr-1 inline-block h-[13.5px] w-[13.5px] shrink-0 align-[-2.5px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
+      />
+      <span className="break-words">{children}</span>
+    </button>
+  );
+};
 function answerTexts(turns: TurnRecord[]) {
   return turns.flatMap(turn => turn.items.flatMap(item =>
     item.type === "agentMessage" && item.phase !== "commentary" && item.text ? [item.text] : []
@@ -676,11 +717,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
             );
           if (!filesOnly) return <p>{children}</p>;
           return (
-            <div className="fc-file-gallery">
-              {React.Children.toArray(children).filter(
-                (el) => typeof el !== "string" && !(React.isValidElement(el) && el.type === "br"),
-              )}
-            </div>
+            <StandaloneFileGallery.Provider value={true}>
+              <div className="fc-file-gallery">
+                {React.Children.toArray(children).filter(
+                  (el) => typeof el !== "string" && !(React.isValidElement(el) && el.type === "br"),
+                )}
+              </div>
+            </StandaloneFileGallery.Provider>
           );
         },
         img({ src, alt }) {
@@ -691,33 +734,16 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           if (extracted) {
             const filePath = resolveRelativeToBase(extracted, baseDir);
             const label = extractPlainText(children).trim();
-            if (imagePath.test(filePath)) {
-              return (
-                <MarkdownImage
-                  key={filePath}
-                  src={href}
-                  alt={label}
-                  baseDir={baseDir}
-                  onFileClick={onFileClick}
-                />
-              );
-            }
-            if (/\.(pdf|docx?|pptx?|xlsx?|csv|md|txt|zip|tar|gz|7z|mp[34]|wav|mov|html?)$/i.test(filePath)) {
-              return <ReplyFile path={filePath} label={label} open={onFileClick} />;
-            }
             return (
-              <button
-                type="button"
-                onClick={() => onFileClick?.(filePath)}
-                title={`点击预览文件：${filePath}`}
-                className="fc-source-link"
+              <MarkdownFileLink
+                href={href ?? filePath}
+                filePath={filePath}
+                label={label}
+                baseDir={baseDir}
+                onFileClick={onFileClick}
               >
-                <FileTypeIcon
-                  path={filePath}
-                  className="mr-1 inline-block h-[13.5px] w-[13.5px] shrink-0 align-[-2.5px] opacity-95 transition-transform duration-150 group-hover:scale-[1.06]"
-                />
-                <span className="break-words">{children}</span>
-              </button>
+                {children}
+              </MarkdownFileLink>
             );
           }
           if (!isSafeHref(href)) {

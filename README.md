@@ -15,10 +15,10 @@
 
 <p>
   <a href="https://hou3301-byte.github.io/FeatherCode/"><img src="https://img.shields.io/badge/website-GitHub%20Pages-2B6B7C?style=flat-square" alt="FeatherCode Website" /></a>
-  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.4.1-2563EB?style=flat-square" alt="Release v0.4.1" /></a>
+  <a href="https://github.com/hou3301-byte/FeatherCode/releases"><img src="https://img.shields.io/badge/release-v0.4.2-2563EB?style=flat-square" alt="Release v0.4.2" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Mobile%20PWA%20%C2%B7%20iOS-1D1C1A?style=flat-square" alt="macOS 13+ / Mobile" />
   <img src="https://img.shields.io/badge/telemetry-Zero-2F7D4C?style=flat-square" alt="Zero Telemetry" />
-  <a href="./THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-5C5851?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
@@ -29,13 +29,12 @@
 
 ---
 
-## v0.4.1 体验重塑、项目看板、工具模型与 iOS 全量对齐
+## v0.4.2 iOS 锁屏任务卡重构、AGY 实时追加与跨端队列同步
 
-- **权限三档与对话质感升级**：输入框权限简化为「请求确认 / 自动模式 / 完全访问（需二次确认）」，新增展开长文编辑、正文直接引用与侧边追问、流式回答自动折叠执行过程，以及按 Alma 逻辑展示的提问与回答具体时间（当天 `HH:mm`、跨日含日期、悬停即刻显示完整年月日时分秒）。
-- **附件画廊、多图灯箱与即刻悬停提示**：回复内的图片与文档以大图画廊和文件卡片展示；放大灯箱支持跨轮次切换当前会话全部输出图片；全局 `title` 控件移入零延迟显示提示框；修复回复内外部链接与 `~/` 路径打开问题。
-- **右侧双栏工具、全窗口与右键菜单**：文件树与变更列表升级为可拖拽调宽、可折叠的左右分栏结构，顶栏支持固定当前工具与 `⌥⌘F` 铺满窗口；文件树与变更列表右键支持复制路径、复制相对路径与在访达中打开。
-- **项目看板、小队与标题工具模型**：任务中心重做为项目四列看板与小队编排（接力/并行/逐步确认/ChatGPT 网页交接），新会话首条文字发送后可选由 Codex `GPT-5.6-Luna` / AGY `Gemini Helium (Low)` 后台生成标题。
-- **iOS / 移动端全面对齐**：移动端同步三档权限菜单、图片附件、长文编辑、跨轮多图切图、项目弹簧折叠动效、项目文件浏览、项目看板与小队标签页，以及跨端标题同步。
+- **iOS 锁屏任务卡与灵动岛全面重构**：升级暖炭品牌视觉与双引擎徽章（AGY 暖橙 / Codex 石板青），实时展示项目与环境标签、任务标题、当前工具/步骤/审批摘要、分段步骤进度条、改动文件数、并发任务数与终态定格用时；默认配合系统 Face ID 锁屏隐私保护并支持在任务中心一键切换隐藏详情，轻点卡片直达 FeatherCode。
+- **AGY 原生运行中实时追加与双端权威队列同步**：桌面端与 iOS 端在 AGY 执行中均可直接实时追加方向（Steering），同时支持跨端 100% 实时同步待发送排队列表、插队与取消；移动端补齐无 `turnId` 直接中断、会话重命名/归档、`/compact` 压缩、环境断开与 `@` 文件引用 / `/` 快捷命令。
+- **排版、AGY 历史时间与 iOS 375px 精细打磨**：行内 `.md` / 文档链接保持紧凑样式、独立附件行展示画廊卡片；SQLite 持久化轮次时间戳并自动回填 AGY 历史时间；优化 iPhone 375px 顶栏、权限胶囊单行与两列环境网格。
+- **独立 MIT 开源协议与全量功能对齐**：清理全部历史参考说明，统一采用根目录 `LICENSE`（MIT License），持续保持三档权限、跨轮多图灯箱、左右双栏全屏工具、项目四列看板与小队编排的桌面/iOS 一致体验。
 
 ### 看板、小队与网页交接说明
 
@@ -79,7 +78,7 @@
 
 输入框内可切换模型。当前模型支持自定义思考深度时，旁边会列出该模型实际提供的选项。
 
-iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛（需机型支持）。卡片只显示任务状态、引擎、数量和计时。没有接入远程推送，iOS 暂停应用后可能延迟更新，超过两分钟未同步时会提示「等待同步」。下图为演示项目与对话。
+iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛（需机型支持）。卡片支持实时展示引擎与项目/环境徽标、任务标题、当前步骤/工具动作、分段步骤进度条、改动文件数、审批高亮与定格用时，并默认配合系统 Face ID 锁屏隐私保护（也可在任务中心一键切换为隐藏详情模式）；轻点卡片可直接回到 FeatherCode。未开启远程推送时，iOS 暂停后台后可能延迟更新，超过三分钟未同步时会保留上次任务状态并提示「等待同步」。下图为演示项目与对话。
 
 <p align="center">
   <img src="./docs/assets/screenshot-mobile-new.png" width="30%" alt="手机新会话、模型与思考深度选择" />
@@ -127,7 +126,7 @@ iOS 16.2 及以上版本的原生客户端支持锁屏实时活动和灵动岛�
 
 ### 方式一：直接下载安装包（推荐）
 
-[下载 FeatherCode 0.4.1 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.1/FeatherCode_0.4.1_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.4.1) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
+[下载 FeatherCode 0.4.2 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.2/FeatherCode_0.4.2_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.4.2) 或 [iOS 构建指南](./docs/ios-testflight-guide.md)。
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
 2. 此包使用本地临时签名，未经 Apple Developer ID 签名或公证。建议先对照发行说明核对 DMG 的 SHA-256。首次启动若遇系统提示，请在确认来源后前往「系统设置 → 隐私与安全性」处理。
@@ -178,18 +177,16 @@ bash scripts/package-macos.sh
 - 架构设计说明：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
 - 架构决策记录：[docs/DECISIONS.md](./docs/DECISIONS.md)
 - 开发进度日志：[docs/PROGRESS.md](./docs/PROGRESS.md)
-- T3 Code 源码审计与复用清单：[docs/t3-source-audit.md](./docs/t3-source-audit.md)
-- 上游组件参考记录：[docs/upstream-components.md](./docs/upstream-components.md)
 - 安全与隐私审计报告：[docs/security-audit.md](./docs/security-audit.md)
 - 性能实测报告：[docs/performance-report.md](./docs/performance-report.md)
 - 验收测试记录：[docs/ACCEPTANCE.md](./docs/ACCEPTANCE.md)
 - 官方 Codex 升级维护指南：[docs/codex-upgrade-guide.md](./docs/codex-upgrade-guide.md)
 - Tauri 2 iOS 构建与 TestFlight 发布指南：[docs/ios-testflight-guide.md](./docs/ios-testflight-guide.md)
 - 开源 E2EE 零知识中继源码：[relay/cloudflare-worker/](./relay/cloudflare-worker/)
-- 第三方开源许可证声明：[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
+- 开源许可协议：[LICENSE](./LICENSE)
 
 ---
 
 ## 许可协议
 
-本项目主体源码采用 **MIT License**。对上游参考项目及开源依赖的完整许可声明详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 与 `third-party-licenses/`。
+本项目采用 **MIT License** 开源，完整条款见 [LICENSE](./LICENSE)。

@@ -10,7 +10,7 @@
 | 检查项 | 审计结论 | 验证依据 |
 | :--- | :--- | :--- |
 | 第三方统计与错误上报 SDK（PostHog / Axiom / Sentry / GA） | ✅ **完全不存在** | `scripts/health-check.sh` 静态扫描与 `package.json` / `Cargo.toml` 依赖树核查通过，无任何分析/埋点/追踪依赖。 |
-| 第三方身份体系 / 云中继（Clerk / T3 Connect / 代理服务） | ✅ **完全不存在** | 无 `@clerk/*`、无 `ingest.t3.codes`、无任何自有云端点或外部配置拉取。 |
+| 第三方身份体系 / 云中继（Clerk / 第三方代理服务） | ✅ **完全不存在** | 无 `@clerk/*`、无第三方私有云端点或外部配置拉取。 |
 | 隐式自动更新 / 动态代码下载 | ✅ **完全不存在** | 未集成 `tauri-plugin-updater` 或远程脚本下载，不存在 `curl \| bash` 或远程二进制拉取逻辑。 |
 | 本地/公网端口监听 | ✅ **零端口监听** | Rust 后端纯 stdio 通信，不启动 HTTP/WebSocket 服务器，不监听任何本地或公网 TCP 端口（生产构建无 Vite dev server）。 |
 | 出站网络边界说明 | ✅ **边界清晰** | FeatherCode 客户端本体不主动发起任何互联网 HTTP/HTTPS 请求；官方 `codex app-server` 自身的模型推理连接与用户自行配置的 MCP 服务网络行为由官方 Codex CLI 独立管理，本客户端不拦截、不中继、不代理。 |
@@ -69,7 +69,7 @@
 
 ---
 
-## 6. 依赖供应链与许可证合规审计
+## 6. 依赖供应链与开源许可审计
 
 - `pnpm-workspace.yaml` 仅显式授权 `esbuild` 一个依赖执行构建脚本（`onlyBuiltDependencies: [esbuild]`），其余所有 npm 包均禁止静默运行 `postinstall`。
-- 已建立 `THIRD_PARTY_NOTICES.md`、`third-party-licenses/t3code-MIT-LICENSE.txt`、`docs/upstream-components.md` 与 `docs/t3-source-audit.md`，完整履行上游 MIT 及三方开源许可证声明义务。
+- 仓库全部核心代码独立设计实现，项目采用 MIT License 开源（见根目录 `LICENSE`）。

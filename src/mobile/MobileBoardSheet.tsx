@@ -313,7 +313,7 @@ export const MobileBoardView: React.FC<MobileBoardViewProps> = ({
         </div>
       )}
 
-      {/* Alma 风格四列分段胶囊 */}
+      {/* 四列分段胶囊 */}
       <div className="grid grid-cols-4 gap-1 rounded-xl bg-surface p-1">
         {LANES.map((item) => {
           const active = lane === item.id;
@@ -323,7 +323,7 @@ export const MobileBoardView: React.FC<MobileBoardViewProps> = ({
               type="button"
               aria-pressed={active}
               onClick={() => setLane(item.id)}
-              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition-all ${
+              className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-lg py-1.5 text-[11.5px] font-medium transition-all ${
                 active
                   ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
                   : "text-muted"

@@ -73,7 +73,7 @@ it("折叠文件列表不会重建预览内容",()=>{
   expect(screen.getByRole("textbox")).toBe(preview);
 });
 
-it("按 Alma 逻辑格式化消息时间：当天仅时分、同年跨日带月日、跨年带年份，悬停展示完整日期时间",()=>{
+it("分级格式化消息时间：当天仅时分、同年跨日带月日、跨年带年份，悬停展示完整日期时间",()=>{
   const now = new Date(2027, 0, 15, 23, 50, 0).getTime();
   const today = new Date(2027, 0, 15, 9, 5, 12).getTime();
   const sameYear = new Date(2027, 0, 2, 14, 30, 8).getTime();
@@ -174,11 +174,11 @@ it("回复中的外部链接可正常触发打开回调，且 Tauri 权限配置
   const openExternalUrl = vi.fn();
   render(
     <MarkdownMediaProvider value={{ openExternalUrl }}>
-      <MarkdownRenderer content="查看 [Alma 文档](https://alma.now/docs/zh/guide/chat) 或 [联系](mailto:test@example.com)" />
+      <MarkdownRenderer content="查看 [帮助文档](https://example.com/docs/chat) 或 [联系](mailto:test@example.com)" />
     </MarkdownMediaProvider>
   );
-  fireEvent.click(screen.getByRole("link", { name: "Alma 文档" }));
-  expect(openExternalUrl).toHaveBeenCalledWith("https://alma.now/docs/zh/guide/chat");
+  fireEvent.click(screen.getByRole("link", { name: "帮助文档" }));
+  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/docs/chat");
   fireEvent.click(screen.getByRole("link", { name: "联系" }));
   expect(openExternalUrl).toHaveBeenCalledWith("mailto:test@example.com");
 
@@ -263,4 +263,20 @@ it("移动端项目看板支持按列切换与快速新增卡片",async()=>{
   await waitFor(() => expect(onSaveFlows).toHaveBeenCalledTimes(1));
   const savedFlows = (onSaveFlows.mock.calls[0] as unknown as [unknown[], Array<{ title: string }>])[1];
   expect(savedFlows[0]?.title).toBe("对齐 iOS 看板");
+});
+
+it("正文行内文档链接保持紧凑行内样式，仅独立成段时渲染附件卡片",()=>{
+  const { container } = render(
+    <MarkdownRenderer
+      onFileClick={vi.fn()}
+      content={
+        "记录已同步至 [PROGRESS.md](file:///repo/docs/PROGRESS.md) 与 [DECISIONS.md](file:///repo/docs/DECISIONS.md)。\n\n[ACCEPTANCE.md](file:///repo/docs/ACCEPTANCE.md)"
+      }
+    />
+  );
+  const inlineLinks = container.querySelectorAll("p .fc-source-link");
+  expect(inlineLinks.length).toBe(2);
+  const standaloneCards = container.querySelectorAll(".fc-file-gallery .fc-reply-file");
+  expect(standaloneCards.length).toBe(1);
+  expect(container.querySelectorAll("p .fc-reply-file").length).toBe(0);
 });

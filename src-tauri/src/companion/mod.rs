@@ -3,8 +3,12 @@ mod projects;
 pub mod relay_client;
 pub mod tunnel;
 
-use crate::codex::{EnvConnectionSnapshot, EnvironmentManager};
-use crate::commands::{detect_file_preview_kind, read_workspace_preview_inner};
+use crate::codex::{
+    is_already_running_error, EnvConnectionSnapshot, EnvironmentManager, QueuedTurnEntry,
+};
+use crate::commands::{
+    detect_file_preview_kind, fuzzy_search_workspace_inner, read_workspace_preview_inner,
+};
 use crate::companion::e2ee::{generate_e2ee_key, generate_room_id};
 use crate::companion::relay_client::{RelayClientHandle, RelayRuntimeStatus};
 use crate::diagnostics::DiagnosticsStore;
@@ -688,7 +692,18 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/envs/{env_id}/threads/{thread_id}", get(api_read_thread))
         .route("/api/envs/{env_id}/threads/{thread_id}/project", post(api_move_thread_project))
         .route("/api/envs/{env_id}/threads/{thread_id}/fork", post(api_fork_thread))
+        .route("/api/envs/{env_id}/threads/{thread_id}/rename", post(api_rename_thread))
+        .route("/api/envs/{env_id}/threads/{thread_id}/archive", post(api_archive_thread))
+        .route("/api/envs/{env_id}/threads/{thread_id}/compact", post(api_compact_thread))
         .route("/api/envs/{env_id}/threads/{thread_id}/turn", post(api_send_turn))
+        .route(
+            "/api/envs/{env_id}/threads/{thread_id}/queue/remove",
+            post(api_remove_queued_turn),
+        )
+        .route(
+            "/api/envs/{env_id}/threads/{thread_id}/queue/send-now",
+            post(api_send_queued_turn_now),
+        )
         .route(
             "/api/envs/{env_id}/threads/{thread_id}/interrupt",
             post(api_interrupt_turn),
@@ -697,6 +712,7 @@ fn build_router(state: Arc<GatewaySharedState>) -> Router {
         .route("/api/envs/{env_id}/git", get(api_git_inspect))
         .route("/api/envs/{env_id}/file", get(api_read_file))
         .route("/api/envs/{env_id}/file/raw", get(api_read_file_raw))
+        .route("/api/envs/{env_id}/files/search", get(api_fuzzy_search_files))
         .route("/api/envs/{env_id}/rate-limits", get(api_rate_limits))
         .route("/api/ws", get(api_ws_upgrade))
         .layer(middleware::from_fn_with_state(state.clone(), mobile_filter))
@@ -988,12 +1004,21 @@ async fn api_bootstrap(
     }
     let mut pending_approvals = state.manager.list_pending_approvals().await;
     pending_approvals.retain(|a| profiles.iter().any(|p| p.id==a.env_id));
+    let visible_env_ids: std::collections::HashSet<String> =
+        profiles.iter().map(|p| p.id.clone()).collect();
+    let queued_by_thread = state
+        .manager
+        .list_all_queued_views(Some(&visible_env_ids))
+        .await;
     json_ok(json!({
         "profiles": profiles,
         "snapshots": snapshots,
         "projectsByEnv": projects_by_env,
+        "queuedByThread": queued_by_thread,
         "supportsProjectManagement": true,
         "supportsThreadMove": true,
+        "supportsThreadQueue": true,
+        "supportsThreadControl": true,
         "pendingApprovals": pending_approvals,
     }))
 }
@@ -1278,11 +1303,15 @@ async fn api_read_thread(
                 }
             }
             let compact = query.compact.unwrap_or(false);
-            let out = if compact || query.tail.is_some() {
+            let mut out = if compact || query.tail.is_some() {
                 compact_thread_response_for_mobile(val, query.tail, compact)
             } else {
                 val
             };
+            let queued = state.manager.list_queued_views(&env_id, &thread_id).await;
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("queuedMessages".to_string(), json!(queued));
+            }
             json_ok(out)
         }
         Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
@@ -1382,6 +1411,7 @@ struct SendTurnBody {
     model: Option<String>,
     effort: Option<String>,
     active_turn_id: Option<String>,
+    mode: Option<String>,
     approval_policy: Option<String>,
     sandbox_mode: Option<String>,
     images: Option<Vec<String>>,
@@ -1402,6 +1432,166 @@ fn build_companion_sandbox_policy(mode: Option<&str>, cwd: Option<&str>) -> Resu
     }
 }
 
+fn build_turn_input_items(text: &str, images: &[String]) -> Result<Vec<Value>, String> {
+    let trimmed = text.trim();
+    let mut input: Vec<Value> = Vec::new();
+    if !trimmed.is_empty() {
+        input.push(json!({ "type": "text", "text": trimmed }));
+    }
+    if images.len() > 8 {
+        return Err("单次最多附带 8 张图片".to_string());
+    }
+    for url in images {
+        let u = url.trim();
+        if !u.starts_with("data:image/") || u.len() > 14_000_000 {
+            return Err("仅支持 10MB 以内的图片附件".to_string());
+        }
+        input.push(json!({ "type": "image", "url": u }));
+    }
+    if input.is_empty() {
+        return Err("消息内容不能为空".to_string());
+    }
+    Ok(input)
+}
+
+async fn dispatch_turn_start(
+    state: &Arc<GatewaySharedState>,
+    env_id: &str,
+    thread_id: &str,
+    text: &str,
+    images: &[String],
+    cwd: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    approval_policy: Option<String>,
+    sandbox_mode: Option<String>,
+    is_new_chat: bool,
+) -> Result<Value, String> {
+    let input = build_turn_input_items(text, images)?;
+    let safe_cwd = match cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(p) => Some(validate_safe_path(p).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let sandbox_policy =
+        build_companion_sandbox_policy(sandbox_mode.as_deref(), safe_cwd.as_deref())?;
+
+    let mut codex_params = serde_json::Map::new();
+    codex_params.insert("threadId".to_string(), json!(thread_id));
+    codex_params.insert("input".to_string(), json!(input));
+    if let Some(c) = safe_cwd {
+        codex_params.insert("cwd".to_string(), json!(c));
+    }
+    if let Some(ref m) = model {
+        codex_params.insert("model".to_string(), json!(m));
+    }
+    if let Some(eff) = effort {
+        codex_params.insert("effort".to_string(), json!(eff));
+    }
+    if let Some(policy) = approval_policy
+        .as_deref()
+        .filter(|p| !p.is_empty() && *p != "default")
+    {
+        codex_params.insert("approvalPolicy".to_string(), json!(policy));
+    }
+    if let Some(sp) = sandbox_policy {
+        codex_params.insert("sandboxPolicy".to_string(), sp);
+    }
+
+    let val = state
+        .manager
+        .start_turn_unified(
+            env_id,
+            thread_id,
+            input,
+            model,
+            Value::Object(codex_params),
+        )
+        .await?;
+
+    if is_new_chat && !text.trim().is_empty() {
+        let state_bg = state.clone();
+        let env_bg = env_id.to_string();
+        let tid_bg = thread_id.to_string();
+        let first_text = text.trim().to_string();
+        tokio::spawn(async move {
+            let Ok(Some(profile)) = state_bg.store.get_env_profile(&env_bg) else {
+                return;
+            };
+            let kind_key = match profile.agent_kind {
+                crate::storage::AgentKind::Codex => "codex",
+                crate::storage::AgentKind::Agy => "agy",
+                _ => return,
+            };
+            if let Ok(Some(raw_prefs)) = state_bg.store.get_preference("ui_preferences") {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&raw_prefs) {
+                    if parsed.pointer(&format!("/titleModels/{}", kind_key)) == Some(&json!(false)) {
+                        return;
+                    }
+                }
+            }
+            if let Ok(metas) = state_bg.store.list_thread_meta(&env_bg) {
+                if metas
+                    .iter()
+                    .any(|m| m.thread_id == tid_bg && m.custom_label.as_deref().is_some_and(|l| !l.trim().is_empty()))
+                {
+                    return;
+                }
+            }
+            let Some(snap) = state_bg.manager.get_snapshot(&env_bg).await else {
+                return;
+            };
+            let Some((model, effort)) =
+                crate::commands::title::select_title_model(profile.agent_kind, &snap.models)
+            else {
+                return;
+            };
+            if let Ok(title) = crate::commands::title::summarize_title_inner(
+                &state_bg.manager,
+                &state_bg.diagnostics,
+                &env_bg,
+                &model,
+                &effort,
+                &first_text,
+            )
+            .await
+            {
+                let existing = state_bg
+                    .store
+                    .list_thread_meta(&env_bg)
+                    .ok()
+                    .and_then(|v| v.into_iter().find(|m| m.thread_id == tid_bg));
+                if existing
+                    .as_ref()
+                    .and_then(|m| m.custom_label.as_deref())
+                    .is_some_and(|l| !l.trim().is_empty())
+                {
+                    return;
+                }
+                let meta = crate::storage::ThreadLocalMeta {
+                    env_id: env_bg.clone(),
+                    thread_id: tid_bg.clone(),
+                    pinned: existing.as_ref().map(|m| m.pinned).unwrap_or(false),
+                    unread_completed: existing.as_ref().map(|m| m.unread_completed).unwrap_or(false),
+                    draft: existing.as_ref().map(|m| m.draft.clone()).unwrap_or_default(),
+                    custom_label: Some(title.clone()),
+                    updated_at: Utc::now().timestamp(),
+                };
+                let _ = state_bg.store.upsert_thread_meta(&meta);
+                state_bg
+                    .manager
+                    .emit_notification(
+                        &env_bg,
+                        "thread/name/updated",
+                        json!({ "threadId": tid_bg, "threadName": title }),
+                    )
+                    .await;
+            }
+        });
+    }
+
+    Ok(val)
+}
+
 async fn api_send_turn(
     State(state): State<Arc<GatewaySharedState>>,
     headers: HeaderMap,
@@ -1411,26 +1601,11 @@ async fn api_send_turn(
     if !state.verify_auth(&headers, None).await {
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
-    let text = body.text.trim();
-    let mut input: Vec<Value> = Vec::new();
-    if !text.is_empty() {
-        input.push(json!({ "type": "text", "text": text }));
-    }
-    if let Some(images) = body.images.as_ref() {
-        if images.len() > 8 {
-            return json_err(StatusCode::BAD_REQUEST, "单次最多附带 8 张图片");
-        }
-        for url in images {
-            let u = url.trim();
-            if !u.starts_with("data:image/") || u.len() > 14_000_000 {
-                return json_err(StatusCode::BAD_REQUEST, "仅支持 10MB 以内的图片附件");
-            }
-            input.push(json!({ "type": "image", "url": u }));
-        }
-    }
-    if input.is_empty() {
-        return json_err(StatusCode::BAD_REQUEST, "消息内容不能为空");
-    }
+    let images = body.images.unwrap_or_default();
+    let input = match build_turn_input_items(&body.text, &images) {
+        Ok(i) => i,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
+    };
 
     if let Some(policy) = body.approval_policy.as_deref() {
         if !matches!(policy, "" | "default" | "on-request" | "never") {
@@ -1438,152 +1613,380 @@ async fn api_send_turn(
         }
     }
 
-    // 若当前已有运行中的 Turn 且是 Codex，优先尝试 turn/steer 追加
-    if let Some(expected_turn_id) = body.active_turn_id.as_deref().filter(|s| !s.is_empty()) {
-        if state
-            .manager
-            .get_agent_kind(&env_id)
-            .await
-            .map(|k| k == crate::storage::AgentKind::Codex)
-            .unwrap_or(false)
-        {
-            if let Ok(val) = state
-                .manager
-                .rpc_call(
-                    &env_id,
-                    "turn/steer",
-                    Some(json!({
-                        "threadId": thread_id,
-                        "expectedTurnId": expected_turn_id,
-                        "input": input,
-                    })),
-                    20,
-                )
-                .await
-            {
-                return json_ok(val);
-            }
-        }
-    }
-
-    let cwd = match body.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+    let safe_cwd = match body.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(p) => match validate_safe_path(p) {
             Ok(s) => Some(s),
             Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
         },
         None => None,
     };
+    let sandbox_policy =
+        match build_companion_sandbox_policy(body.sandbox_mode.as_deref(), safe_cwd.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
+        };
+    let approval_policy_val = body
+        .approval_policy
+        .as_deref()
+        .filter(|p| !p.is_empty() && *p != "default")
+        .map(|p| json!(p));
 
-    let sandbox_policy = match build_companion_sandbox_policy(body.sandbox_mode.as_deref(), cwd.as_deref()) {
-        Ok(p) => p,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
+    let mode = body.mode.as_deref().unwrap_or("auto");
+    let agent_kind = state
+        .manager
+        .get_agent_kind(&env_id)
+        .await
+        .unwrap_or(crate::storage::AgentKind::Codex);
+    let is_codex = agent_kind == crate::storage::AgentKind::Codex;
+    let is_generic_acp = agent_kind == crate::storage::AgentKind::Acp;
+
+    let make_queue_entry = || QueuedTurnEntry {
+        id: format!("q-{}", Uuid::new_v4().simple()),
+        text: body.text.trim().to_string(),
+        input: input.clone(),
+        image_count: images.len(),
+        cwd: safe_cwd.clone(),
+        model: body.model.clone(),
+        effort: body.effort.clone(),
+        service_tier: None,
+        approval_policy: approval_policy_val.clone(),
+        sandbox_policy: sandbox_policy.clone(),
+        created_at: Utc::now().timestamp_millis(),
     };
 
-    let mut codex_params = serde_json::Map::new();
-    codex_params.insert("threadId".to_string(), json!(thread_id));
-    codex_params.insert("input".to_string(), json!(input));
-    if let Some(c) = cwd {
-        codex_params.insert("cwd".to_string(), json!(c));
-    }
-    if let Some(ref m) = body.model {
-        codex_params.insert("model".to_string(), json!(m));
-    }
-    if let Some(eff) = body.effort {
-        codex_params.insert("effort".to_string(), json!(eff));
-    }
-    if let Some(policy) = body.approval_policy.as_deref().filter(|p| !p.is_empty() && *p != "default") {
-        codex_params.insert("approvalPolicy".to_string(), json!(policy));
-    }
-    if let Some(sp) = sandbox_policy {
-        codex_params.insert("sandboxPolicy".to_string(), sp);
+    // 检查真实运行态（优先查宿主活跃轮次，避免手机端状态滞后导致误判）
+    let active_turn_id = if !is_codex {
+        state.manager.active_turn_id(&env_id, &thread_id).await
+    } else {
+        body.active_turn_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    // 显式要求排队（或运行中）
+    if mode == "queue" {
+        let is_running = active_turn_id.is_some()
+            || (is_codex && state.manager.active_turn_id(&env_id, &thread_id).await.is_some());
+        if is_running {
+            let (item, queue) = state
+                .manager
+                .enqueue_turn(&env_id, &thread_id, make_queue_entry())
+                .await;
+            return json_ok(json!({
+                "queued": true,
+                "reason": "queued",
+                "queueItem": item,
+                "queue": queue,
+            }));
+        }
     }
 
+    if let Some(expected_turn_id) = active_turn_id {
+        if is_generic_acp {
+            let (item, queue) = state
+                .manager
+                .enqueue_turn(&env_id, &thread_id, make_queue_entry())
+                .await;
+            return json_ok(json!({
+                "queued": true,
+                "reason": "acp_running",
+                "queueItem": item,
+                "queue": queue,
+            }));
+        }
+
+        // Codex 与 AGY 均支持运行中实时追加（Codex 走 turn/steer，AGY 走原生 steered session/prompt）
+        if let Ok(mut val) = state
+            .manager
+            .steer_turn_unified(&env_id, &thread_id, &expected_turn_id, input.clone())
+            .await
+        {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("steered".to_string(), json!(true));
+            }
+            return json_ok(val);
+        }
+
+        // steer 失败：核查最新活跃轮次，若 turnId 变化重试一次，若仍运行则自动降级排队
+        if let Some(latest_turn_id) = state.manager.active_turn_id(&env_id, &thread_id).await {
+            if latest_turn_id != expected_turn_id {
+                if let Ok(mut val) = state
+                    .manager
+                    .steer_turn_unified(&env_id, &thread_id, &latest_turn_id, input.clone())
+                    .await
+                {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("steered".to_string(), json!(true));
+                    }
+                    return json_ok(val);
+                }
+            }
+            let (item, queue) = state
+                .manager
+                .enqueue_turn(&env_id, &thread_id, make_queue_entry())
+                .await;
+            return json_ok(json!({
+                "queued": true,
+                "reason": "steer_fallback",
+                "queueItem": item,
+                "queue": queue,
+            }));
+        }
+        // 最新快照确认上一轮已结束：自然落入下方直接发送
+    }
+
+    match dispatch_turn_start(
+        &state,
+        &env_id,
+        &thread_id,
+        &body.text,
+        &images,
+        safe_cwd.clone(),
+        body.model.clone(),
+        body.effort.clone(),
+        body.approval_policy.clone(),
+        body.sandbox_mode.clone(),
+        body.is_new_chat == Some(true),
+    )
+    .await
+    {
+        Ok(val) => json_ok(val),
+        Err(e) if is_already_running_error(&e) => {
+            // 并发竞争兜底：绝不报错丢消息，自动进入宿主发送队列
+            let (item, queue) = state
+                .manager
+                .enqueue_turn(&env_id, &thread_id, make_queue_entry())
+                .await;
+            json_ok(json!({
+                "queued": true,
+                "reason": "race_fallback",
+                "queueItem": item,
+                "queue": queue,
+            }))
+        }
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueItemIdBody {
+    id: String,
+    #[serde(default)]
+    interrupt: bool,
+}
+
+async fn api_remove_queued_turn(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+    Json(body): Json<QueueItemIdBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let (_, queue) = state
+        .manager
+        .remove_queued_turn(&env_id, &thread_id, &body.id)
+        .await;
+    json_ok(json!({ "ok": true, "queue": queue }))
+}
+
+async fn api_send_queued_turn_now(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+    Json(body): Json<QueueItemIdBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
     match state
         .manager
-        .start_turn_unified(
+        .send_queued_turn_now(&env_id, &thread_id, &body.id, body.interrupt)
+        .await
+    {
+        Ok(val) => json_ok(val),
+        Err(e) if e.contains("未找到") => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) if e.contains("仍在运行") => json_err(StatusCode::CONFLICT, e),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameThreadBody {
+    name: String,
+}
+
+async fn api_rename_thread(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+    Json(body): Json<RenameThreadBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let name = body.name.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return json_err(StatusCode::BAD_REQUEST, "会话名称需为 1-120 个字符");
+    }
+    let is_codex = state
+        .manager
+        .get_agent_kind(&env_id)
+        .await
+        .map(|k| k == crate::storage::AgentKind::Codex)
+        .unwrap_or(false);
+    if is_codex {
+        let _ = state
+            .manager
+            .rpc_call(
+                &env_id,
+                "thread/name/set",
+                Some(json!({ "threadId": thread_id, "name": name })),
+                15,
+            )
+            .await;
+    }
+    let existing = state
+        .store
+        .list_thread_meta(&env_id)
+        .ok()
+        .and_then(|v| v.into_iter().find(|m| m.thread_id == thread_id));
+    let meta = crate::storage::ThreadLocalMeta {
+        env_id: env_id.clone(),
+        thread_id: thread_id.clone(),
+        pinned: existing.as_ref().map(|m| m.pinned).unwrap_or(false),
+        unread_completed: existing.as_ref().map(|m| m.unread_completed).unwrap_or(false),
+        draft: existing.as_ref().map(|m| m.draft.clone()).unwrap_or_default(),
+        custom_label: Some(name.to_string()),
+        updated_at: Utc::now().timestamp(),
+    };
+    if let Err(e) = state.store.upsert_thread_meta(&meta) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    state
+        .manager
+        .emit_notification(
             &env_id,
-            &thread_id,
-            input,
-            body.model,
-            Value::Object(codex_params),
+            "thread/name/updated",
+            json!({ "threadId": thread_id, "threadName": name }),
+        )
+        .await;
+    json_ok(json!({ "ok": true, "name": name }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveThreadBody {
+    #[serde(default = "default_true")]
+    archived: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn api_archive_thread(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+    Json(body): Json<ArchiveThreadBody>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let is_codex = state
+        .manager
+        .get_agent_kind(&env_id)
+        .await
+        .map(|k| k == crate::storage::AgentKind::Codex)
+        .unwrap_or(false);
+    if is_codex {
+        let method = if body.archived {
+            "thread/archive"
+        } else {
+            "thread/unarchive"
+        };
+        if let Err(err) = state
+            .manager
+            .rpc_call(&env_id, method, Some(json!({ "threadId": thread_id })), 15)
+            .await
+        {
+            let lower = err.to_ascii_lowercase();
+            if !(lower.contains("rollout")
+                || lower.contains("not found")
+                || lower.contains("no such file")
+                || lower.contains("does not exist")
+                || lower.contains("not persisted"))
+            {
+                return json_err(StatusCode::BAD_GATEWAY, err);
+            }
+        }
+    }
+    if body.archived {
+        state
+            .manager
+            .emit_notification(&env_id, "thread/archived", json!({ "threadId": thread_id }))
+            .await;
+    }
+    json_ok(json!({ "ok": true, "archived": body.archived }))
+}
+
+async fn api_compact_thread(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path((env_id, thread_id)): Path<(String, String)>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    let is_codex = state
+        .manager
+        .get_agent_kind(&env_id)
+        .await
+        .map(|k| k == crate::storage::AgentKind::Codex)
+        .unwrap_or(false);
+    if !is_codex {
+        return json_err(StatusCode::BAD_REQUEST, "当前环境暂不支持上下文压缩");
+    }
+    match state
+        .manager
+        .rpc_call(
+            &env_id,
+            "thread/compact/start",
+            Some(json!({ "threadId": thread_id })),
+            30,
         )
         .await
     {
-        Ok(val) => {
-            if body.is_new_chat == Some(true) && !text.is_empty() {
-                let state_bg = state.clone();
-                let env_bg = env_id.clone();
-                let tid_bg = thread_id.clone();
-                let first_text = text.to_string();
-                tokio::spawn(async move {
-                    let Ok(Some(profile)) = state_bg.store.get_env_profile(&env_bg) else {
-                        return;
-                    };
-                    let kind_key = match profile.agent_kind {
-                        crate::storage::AgentKind::Codex => "codex",
-                        crate::storage::AgentKind::Agy => "agy",
-                        _ => return,
-                    };
-                    if let Ok(Some(raw_prefs)) = state_bg.store.get_preference("ui_preferences") {
-                        if let Ok(parsed) = serde_json::from_str::<Value>(&raw_prefs) {
-                            if parsed.pointer(&format!("/titleModels/{}", kind_key)) == Some(&json!(false)) {
-                                return;
-                            }
-                        }
-                    }
-                    if let Ok(metas) = state_bg.store.list_thread_meta(&env_bg) {
-                        if metas.iter().any(|m| m.thread_id == tid_bg && m.custom_label.as_deref().is_some_and(|l| !l.trim().is_empty())) {
-                            return;
-                        }
-                    }
-                    let Some(snap) = state_bg.manager.get_snapshot(&env_bg).await else {
-                        return;
-                    };
-                    let Some((model, effort)) = crate::commands::title::select_title_model(profile.agent_kind, &snap.models) else {
-                        return;
-                    };
-                    if let Ok(title) = crate::commands::title::summarize_title_inner(
-                        &state_bg.manager,
-                        &state_bg.diagnostics,
-                        &env_bg,
-                        &model,
-                        &effort,
-                        &first_text,
-                    )
-                    .await
-                    {
-                        let existing = state_bg
-                            .store
-                            .list_thread_meta(&env_bg)
-                            .ok()
-                            .and_then(|v| v.into_iter().find(|m| m.thread_id == tid_bg));
-                        if existing.as_ref().and_then(|m| m.custom_label.as_deref()).is_some_and(|l| !l.trim().is_empty()) {
-                            return;
-                        }
-                        let meta = crate::storage::ThreadLocalMeta {
-                            env_id: env_bg.clone(),
-                            thread_id: tid_bg.clone(),
-                            pinned: existing.as_ref().map(|m| m.pinned).unwrap_or(false),
-                            unread_completed: existing.as_ref().map(|m| m.unread_completed).unwrap_or(false),
-                            draft: existing.as_ref().map(|m| m.draft.clone()).unwrap_or_default(),
-                            custom_label: Some(title.clone()),
-                            updated_at: Utc::now().timestamp(),
-                        };
-                        let _ = state_bg.store.upsert_thread_meta(&meta);
-                        state_bg
-                            .manager
-                            .emit_notification(
-                                &env_bg,
-                                "thread/name/updated",
-                                json!({ "threadId": tid_bg, "threadName": title }),
-                            )
-                            .await;
-                    }
-                });
-            }
-            json_ok(val)
-        }
+        Ok(val) => json_ok(val),
         Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FuzzySearchQuery {
+    workspace_root: String,
+    #[serde(default)]
+    query: String,
+}
+
+async fn api_fuzzy_search_files(
+    State(state): State<Arc<GatewaySharedState>>,
+    headers: HeaderMap,
+    Path(env_id): Path<String>,
+    Query(q): Query<FuzzySearchQuery>,
+) -> Response {
+    if !state.verify_auth(&headers, None).await {
+        return json_err(StatusCode::UNAUTHORIZED, "未登录");
+    }
+    match fuzzy_search_workspace_inner(&state.manager, &env_id, &q.workspace_root, &q.query).await {
+        Ok(val) => json_ok(val),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -1719,7 +2122,8 @@ async fn api_save_workflows(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InterruptBody {
-    turn_id: String,
+    #[serde(default)]
+    turn_id: Option<String>,
 }
 
 async fn api_interrupt_turn(
@@ -1731,9 +2135,17 @@ async fn api_interrupt_turn(
     if !state.verify_auth(&headers, None).await {
         return json_err(StatusCode::UNAUTHORIZED, "未登录");
     }
+    let resolved_turn_id = match body.turn_id.filter(|s| !s.trim().is_empty()) {
+        Some(tid) => tid,
+        None => state
+            .manager
+            .active_turn_id(&env_id, &thread_id)
+            .await
+            .unwrap_or_default(),
+    };
     match state
         .manager
-        .interrupt_turn_unified(&env_id, &thread_id, &body.turn_id)
+        .interrupt_turn_unified(&env_id, &thread_id, &resolved_turn_id)
         .await
     {
         Ok(val) => json_ok(val),
@@ -1992,6 +2404,61 @@ mod tests {
         gw.shared.clear_login_failure("203.0.113.10").await;
         assert!(gw.shared.check_rate_limit("203.0.113.10").await.is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_thread_queue_enqueue_promote_pop_and_remove() {
+        let store = Arc::new(LocalStore::open(std::path::Path::new(":memory:")).unwrap());
+        let diag = Arc::new(DiagnosticsStore::new());
+        let mgr = Arc::new(EnvironmentManager::new(diag.clone(), store.clone()));
+
+        let make_entry = |id: &str, text: &str| QueuedTurnEntry {
+            id: id.to_string(),
+            text: text.to_string(),
+            input: vec![json!({ "type": "text", "text": text })],
+            image_count: 0,
+            cwd: Some("/tmp/demo".to_string()),
+            model: None,
+            effort: None,
+            service_tier: None,
+            approval_policy: None,
+            sandbox_policy: None,
+            created_at: 1000,
+        };
+
+        let (v1, q1) = mgr
+            .enqueue_turn("env-1", "th-1", make_entry("q1", "第一条"))
+            .await;
+        assert_eq!(v1.id, "q1");
+        assert_eq!(q1.len(), 1);
+
+        let (_, q2) = mgr
+            .enqueue_turn("env-1", "th-1", make_entry("q2", "第二条"))
+            .await;
+        assert_eq!(q2.len(), 2);
+
+        // 提升 q2 到队首（模拟插队）
+        let promoted = mgr
+            .promote_queued_turn_to_front("env-1", "th-1", "q2")
+            .await
+            .expect("promoted");
+        assert_eq!(promoted[0].id, "q2");
+        assert_eq!(promoted[1].id, "q1");
+
+        // 弹出队首应为 q2
+        let (popped, remaining) = mgr
+            .pop_front_queued_turn("env-1", "th-1")
+            .await
+            .expect("popped");
+        assert_eq!(popped.id, "q2");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "q1");
+
+        // 移除 q1 后队列清空
+        let (removed, after) = mgr.remove_queued_turn("env-1", "th-1", "q1").await;
+        assert!(removed.is_some());
+        assert!(after.is_empty());
+        assert!(mgr.list_queued_views("env-1", "th-1").await.is_empty());
     }
 }
 

@@ -42,11 +42,11 @@ beforeEach(() => {
   } as unknown as MobileBootstrapResponse);
   vi.spyOn(companionApi, "listThreads").mockResolvedValue([previous]);
   vi.spyOn(companionApi, "startThread").mockResolvedValue(thread);
-  vi.spyOn(companionApi, "sendTurn").mockResolvedValue(undefined);
+  vi.spyOn(companionApi, "sendTurn").mockResolvedValue({});
   vi.spyOn(companionApi, "readThread").mockResolvedValue({
     thread: { ...thread, turns: [{id: "turn", status: "completed", items: [
       {id: "bot", type: "agentMessage", text: "已处理"},
-    ]}] }, pagination: null,
+    ]}] }, pagination: null, queuedMessages: [],
   });
 });
 afterEach(() => {
@@ -108,7 +108,7 @@ describe("手机新会话与项目管理", () => {
     const read = vi.mocked(companionApi.readThread).mockResolvedValue({
       thread: { ...previous, turns: [{ id: "done", status: "completed", items: [
         { id: "msg", type: "agentMessage", text: "历史内容" },
-      ] }] }, pagination: null,
+      ] }] }, pagination: null, queuedMessages: [],
     });
     await openApp();
     fireEvent.click(button("打开项目与会话菜单"));
@@ -197,5 +197,143 @@ describe("手机新会话与项目管理", () => {
       expect.objectContaining({updatedAt:now, preview:"手机标题", name:"服务端标题"}),
     ]);
     expect(reconcileThreads([local], [], now + 310000)).toEqual([]);
+  });
+
+  it("AGY 执行中在手机端同时支持实时追加（steer）与排队，且能即时同步跨端追加消息", async () => {
+    vi.mocked(companionApi.bootstrap).mockResolvedValue({
+      profiles: [{ id: "agy", agentKind: "agy", name: "本地 AGY" }],
+      snapshots: { agy: { state: "connected", models, capabilities: {} } },
+      projectsByEnv: { agy: projects },
+      pendingApprovals: [],
+      queuedByThread: {},
+      supportsProjectManagement: true,
+      supportsThreadMove: true,
+      supportsThreadQueue: true,
+      supportsThreadControl: true,
+    } as unknown as MobileBootstrapResponse);
+    const runningThread: ThreadSummary = {
+      ...previous,
+      id: "agy-run-1",
+      status: { type: "active" },
+      turns: [{ id: "t-live", status: "inProgress", items: [] }],
+    };
+    vi.mocked(companionApi.listThreads).mockResolvedValue([runningThread]);
+    vi.mocked(companionApi.readThread).mockResolvedValue({
+      thread: runningThread,
+      pagination: null,
+      queuedMessages: [],
+    });
+    const sendSpy = vi
+      .mocked(companionApi.sendTurn)
+      .mockResolvedValueOnce({ steered: true })
+      .mockResolvedValueOnce({
+        queued: true,
+        reason: "queued",
+        queue: [{ id: "q-1", text: "完成后打包", imageCount: 0, createdAt: 1000 }],
+      });
+    const removeSpy = vi
+      .spyOn(companionApi, "removeQueuedTurn")
+      .mockResolvedValue({ ok: true, queue: [] });
+
+    const input = await openApp();
+    fireEvent.click(button("打开项目与会话菜单"));
+    fireEvent.click(await screen.findByText("旧会话"));
+    await screen.findByRole("button", { name: "停止当前任务" });
+
+    // 1. AGY 运行中默认点击「追加」实时改变执行行为
+    fireEvent.change(input, { target: { value: "不要重启本地 app" } });
+    fireEvent.click(button("追加"));
+
+    await waitFor(() =>
+      expect(sendSpy).toHaveBeenCalledWith(
+        "agy",
+        "agy-run-1",
+        expect.objectContaining({ text: "不要重启本地 app", mode: "auto" })
+      )
+    );
+
+    // 模拟 Mac/后端广播实时追加的用户消息气泡，iOS 应立刻可见
+    await act(async () =>
+      emit({
+        kind: "notification",
+        envId: "agy",
+        method: "item/completed",
+        params: {
+          threadId: "agy-run-1",
+          turnId: "t-live",
+          item: {
+            id: "u-t-live-g2",
+            type: "userMessage",
+            content: [{ type: "text", text: "不要重启本地 app" }],
+          },
+        },
+      })
+    );
+    await screen.findByText("不要重启本地 app");
+
+    // 2. 点击「排队」进入宿主队列并支持移除
+    fireEvent.change(input, { target: { value: "完成后打包" } });
+    fireEvent.click(button("排队等待本轮完成"));
+    await waitFor(() =>
+      expect(sendSpy).toHaveBeenLastCalledWith(
+        "agy",
+        "agy-run-1",
+        expect.objectContaining({ text: "完成后打包", mode: "queue" })
+      )
+    );
+    await screen.findByText("待发送 · 1 条");
+
+    fireEvent.click(button("移除排队消息"));
+    await waitFor(() => expect(removeSpy).toHaveBeenCalledWith("agy", "agy-run-1", "q-1"));
+    await waitFor(() => expect(screen.queryByText("待发送 · 1 条")).toBeNull());
+  });
+
+  it("Codex 执行中同时提供追加与排队按钮，并响应服务端队列实时同步事件", async () => {
+    const runningCodex: ThreadSummary = {
+      ...previous,
+      id: "codex-run-1",
+      status: { type: "active" },
+      turns: [{ id: "turn-9", status: "inProgress", items: [] }],
+    };
+    vi.mocked(companionApi.listThreads).mockResolvedValue([runningCodex]);
+    vi.mocked(companionApi.readThread).mockResolvedValue({
+      thread: runningCodex,
+      pagination: null,
+      queuedMessages: [],
+    });
+    const sendSpy = vi.mocked(companionApi.sendTurn).mockResolvedValue({
+      queued: true,
+      reason: "queued",
+      queue: [{ id: "q-c1", text: "完成后补测试", imageCount: 0, createdAt: 2000 }],
+    });
+
+    const input = await openApp();
+    fireEvent.click(button("打开项目与会话菜单"));
+    fireEvent.click(await screen.findByText("旧会话"));
+    await screen.findByRole("button", { name: "停止当前任务" });
+
+    fireEvent.change(input, { target: { value: "完成后补测试" } });
+    expect(button("追加")).toBeInTheDocument();
+    fireEvent.click(button("排队等待本轮完成"));
+
+    await waitFor(() =>
+      expect(sendSpy).toHaveBeenCalledWith(
+        "local",
+        "codex-run-1",
+        expect.objectContaining({ text: "完成后补测试", mode: "queue" })
+      )
+    );
+    await screen.findByText("待发送 · 1 条");
+
+    // 模拟 Mac 宿主自动出队广播空队列
+    await act(async () =>
+      emit({
+        kind: "notification",
+        envId: "local",
+        method: "feathercode/threadQueueChanged",
+        params: { threadId: "codex-run-1", queue: [] },
+      })
+    );
+    await waitFor(() => expect(screen.queryByText("待发送 · 1 条")).toBeNull());
   });
 });

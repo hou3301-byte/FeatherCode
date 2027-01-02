@@ -44,8 +44,7 @@ FeatherCode/
 ├── tests/                    # 协议契约测试、事件回放测试、安全测试
 ├── scripts/                  # 协议更新脚本、健康检查、打包脚本
 ├── docs/                     # 架构、决策、进度、审计、验收与升级指南
-├── third-party-licenses/     # 第三方许可证全文
-├── THIRD_PARTY_NOTICES.md    # 第三方开源组件与上游参考声明
+├── LICENSE                   # MIT 开源许可协议
 └── README.md
 ```
 

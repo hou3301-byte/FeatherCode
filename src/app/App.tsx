@@ -963,6 +963,9 @@ export const App: React.FC = () => {
           onRemoveQueued={(msgId) =>
             activeThreadId && store.removeQueuedMessage(activeThreadId, msgId)
           }
+          onSendQueuedNow={(msgId) =>
+            activeThreadId && void store.sendQueuedMessageNow(activeThreadId, msgId, isRunning)
+          }
           onNotify={(type, msg) => store.showToast(type, msg)}
           onSlashAction={(action) => {
             if (action === "compact") void store.compactActiveThread();

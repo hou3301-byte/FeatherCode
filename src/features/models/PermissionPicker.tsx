@@ -11,10 +11,11 @@ interface PermissionPickerProps {
   running: boolean;
   settings: Policy;
   config?: Record<string, unknown> | null;
+  compact?: boolean;
   onChange: (policy: Policy) => void;
 }
 
-export function PermissionPicker({ agy, running, settings, config, onChange }: PermissionPickerProps) {
+export function PermissionPicker({ agy, running, settings, config, compact = false, onChange }: PermissionPickerProps) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const fullAccess: Policy = { approvalPolicy: "never", sandboxMode: "danger-full-access" };
@@ -54,13 +55,17 @@ export function PermissionPicker({ agy, running, settings, config, onChange }: P
       <Popover.Trigger asChild>
         <button type="button" aria-label={`权限模式，${label}`}
           title={running ? "更改将在下一轮生效" : "会话权限"}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] transition-colors hover:bg-surface-hover data-[state=open]:bg-surface-elevated ${elevated ? "text-warning" : "text-muted"}`}>
-          <Icon className="size-3.5" />{label}<ChevronDown className="size-3 text-subtle" />
+          className={`inline-flex shrink-0 items-center whitespace-nowrap transition-colors ${
+            compact
+              ? `h-8 gap-1 rounded-full border border-border/75 bg-background/80 px-2.5 text-[12px] font-medium active:bg-surface-hover data-[state=open]:bg-surface-elevated ${elevated ? "border-warning/40 text-warning" : "text-foreground/85"}`
+              : `gap-1.5 rounded-lg px-2 py-1 text-[12px] hover:bg-surface-hover data-[state=open]:bg-surface-elevated ${elevated ? "text-warning" : "text-muted"}`
+          }`}>
+          <Icon className="size-3.5 shrink-0" /><span>{label}</span><ChevronDown className="size-3 shrink-0 text-subtle" />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={10} aria-label="会话权限"
-          className="fc-popover-card z-50 w-[292px] overflow-y-auto rounded-2xl border border-border bg-surface p-1.5 text-[13px] outline-none">
+        <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={12} aria-label="会话权限"
+          className="fc-popover-card z-50 w-[min(292px,calc(100vw-24px))] overflow-y-auto rounded-2xl border border-border bg-surface p-1.5 text-[13px] outline-none">
           {confirming ? (
             <div className="p-2.5">
               <h3 className="flex items-center gap-2 font-semibold"><ShieldAlert className="size-4 text-warning" />开启完全访问？</h3>

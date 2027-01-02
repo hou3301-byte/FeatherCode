@@ -1,6 +1,6 @@
 # 官方 Codex 升级与协议维护指南 (docs/codex-upgrade-guide.md)
 
-FeatherCode 不依赖任何第三方客户端（如 T3 Code）的后端或私有协议，仅直接对接官方 `codex app-server` JSON-RPC 2.0 协议。当本机或远程 Linux 虚拟机升级官方 Codex CLI 后，维护者只需按以下最少步骤即可完成兼容性核验与适配更新。
+FeatherCode 不依赖任何第三方客户端的后端或私有协议，仅直接对接官方 `codex app-server` JSON-RPC 2.0 协议。当本机或远程 Linux 虚拟机升级官方 Codex CLI 后，维护者只需按以下最少步骤即可完成兼容性核验与适配更新。
 
 ---
 

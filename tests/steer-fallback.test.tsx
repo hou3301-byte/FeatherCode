@@ -71,9 +71,9 @@ describe("运行中追加指令 (steer) 与排队容错", () => {
     });
   });
 
-  it("AGY 引擎运行中不应调用 turn/steer，而是自动入队并在输入框显示排队按钮", async () => {
+  it("AGY 引擎运行中原生支持实时追加（steer）并同时提供排队入口", async () => {
     const { envId, threadId } = setupRunningEnv("agy");
-    const steerSpy = vi.spyOn(codexService, "steerTurn").mockResolvedValue({});
+    const steerSpy = vi.spyOn(codexService, "steerTurn").mockResolvedValue({ steered: true });
     const startSpy = vi.spyOn(codexService, "startTurn").mockResolvedValue({});
 
     render(
@@ -102,16 +102,21 @@ describe("运行中追加指令 (steer) 与排队容错", () => {
         onSlashAction={vi.fn()}
       />
     );
+    expect(screen.getByRole("button", { name: "追加" })).toBeVisible();
     expect(screen.getByRole("button", { name: "排队" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "追加" })).toBeNull();
 
     await useAppStore.getState().sendUserMessage({ text: "顺便加个测试", mode: "auto" });
 
-    expect(steerSpy).not.toHaveBeenCalled();
+    expect(steerSpy).toHaveBeenCalledWith(envId, threadId, "turn-1", [
+      { type: "text", text: "顺便加个测试", text_elements: [] },
+    ]);
     expect(startSpy).not.toHaveBeenCalled();
-    const queued = useAppStore.getState().queuedMessagesByThread[JSON.stringify([envId,threadId])] ?? [];
+
+    // 显式选择排队则进入队列
+    await useAppStore.getState().sendUserMessage({ text: "完成后再做这个", mode: "queue" });
+    const queued = useAppStore.getState().queuedMessagesByThread[JSON.stringify([envId, threadId])] ?? [];
     expect(queued).toHaveLength(1);
-    expect(queued[0].text).toBe("顺便加个测试");
+    expect(queued[0].text).toBe("完成后再做这个");
   });
 
   it("Codex 追加失败且同步后确认旧轮次已结束时，应自动降级为正常 startTurn 发送", async () => {

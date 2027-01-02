@@ -42,6 +42,7 @@ export interface QueuedMessage {
   id: string;
   text: string;
   attachments: ComposerAttachment[];
+  imageCount?: number;
   createdAt: number;
 }
 
@@ -273,6 +274,7 @@ interface AppStoreState {
     targetThreadId?: string;
   }) => Promise<void>;
   removeQueuedMessage: (threadId: string, msgId: string) => void;
+  sendQueuedMessageNow: (threadId: string, msgId: string, interrupt?: boolean) => Promise<void>;
   interruptActiveTurn: () => Promise<void>;
   respondApprovalRequest: (req: PendingServerRequest, response: unknown) => Promise<void>;
 
@@ -404,8 +406,37 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const completedThreadsToDequeue: Array<{ envId: string; threadId: string }> = [];
     const unreadToMark: Array<{ envId: string; threadId: string }> = [];
     let approvalToast: string | null = null;
+    let nextQueuedByThread = prevState.queuedMessagesByThread;
+    let queueUpdated = false;
 
     for (const ev of batch) {
+      if (ev.kind === "notification" && ev.method === "feathercode/threadQueueChanged") {
+        const tid = typeof ev.params.threadId === "string" ? ev.params.threadId : "";
+        if (tid) {
+          const list = Array.isArray(ev.params.queue)
+            ? (
+                ev.params.queue as Array<{
+                  id: string;
+                  text: string;
+                  imageCount?: number;
+                  createdAt: number;
+                }>
+              ).map((item) => ({
+                id: item.id,
+                text: item.text,
+                attachments: [],
+                imageCount: item.imageCount ?? 0,
+                createdAt: item.createdAt,
+              }))
+            : [];
+          nextQueuedByThread = {
+            ...nextQueuedByThread,
+            [JSON.stringify([ev.envId, tid])]: list,
+          };
+          queueUpdated = true;
+        }
+        continue;
+      }
       const current = nextEnvStates[ev.envId] ?? createEmptyEnvRuntimeState(ev.envId);
       const updated = reduceAppEvent(current, ev);
       const shouldNotify = (threadId:string) => {
@@ -448,6 +479,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     set((s) => ({
       envStates: nextEnvStates,
+      ...(queueUpdated ? { queuedMessagesByThread: nextQueuedByThread } : {}),
       preferences:
         shouldOpenDiff && !s.preferences.rightSidebarOpen
           ? { ...s.preferences, rightSidebarOpen: true }
@@ -480,23 +512,25 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
     }
 
-    // 轮次结束后自动刷新额度，并出队发送排队消息（严格绑定原 envId/threadId，防止切换会话串发）
+    // 轮次结束后自动刷新额度；非 Tauri 单测环境由前端兜底出队，Tauri 运行时由 Rust 宿主单一权威队列自动分发（桌面/iOS 同步且防重复）
     for (const done of completedThreadsToDequeue) {
       void get().refreshRateLimits(done.envId);
-      const queueKey=JSON.stringify([done.envId,done.threadId]);
-      const q = get().queuedMessagesByThread[queueKey];
-      if (q && q.length > 0) {
-        const [first, ...rest] = q;
-        set((s) => ({
-          queuedMessagesByThread: { ...s.queuedMessagesByThread, [queueKey]: rest },
-        }));
-        void get().sendUserMessage({
-          text: first.text,
-          attachments: first.attachments,
-          mode: "auto",
-          targetEnvId: done.envId,
-          targetThreadId: done.threadId,
-        });
+      if (!isTauriRuntime()) {
+        const queueKey = JSON.stringify([done.envId, done.threadId]);
+        const q = get().queuedMessagesByThread[queueKey];
+        if (q && q.length > 0) {
+          const [first, ...rest] = q;
+          set((s) => ({
+            queuedMessagesByThread: { ...s.queuedMessagesByThread, [queueKey]: rest },
+          }));
+          void get().sendUserMessage({
+            text: first.text,
+            attachments: first.attachments,
+            mode: "auto",
+            targetEnvId: done.envId,
+            targetThreadId: done.threadId,
+          });
+        }
       }
     }
   };
@@ -582,10 +616,24 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         // 使用默认偏好
       }
 
-      const [sshHosts, profiles] = await Promise.all([
+      const [sshHosts, profiles, initialQueues] = await Promise.all([
         codexService.listSshHosts().catch(() => []),
         codexService.listEnvProfiles().catch(() => []),
+        codexService.listQueuedMessages().catch(() => ({})),
       ]);
+
+      const queuedMessagesByThread: Record<string, QueuedMessage[]> = {};
+      for (const [k, list] of Object.entries(initialQueues)) {
+        if (Array.isArray(list)) {
+          queuedMessagesByThread[k] = list.map((item) => ({
+            id: item.id,
+            text: item.text,
+            attachments: [],
+            imageCount: item.imageCount ?? 0,
+            createdAt: item.createdAt,
+          }));
+        }
+      }
 
       const targetEnvId =
         profiles.find((p) => p.id === prefs.lastEnvId)?.id ??
@@ -605,6 +653,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         envProfiles: profiles,
         activeEnvId: targetEnvId,
         envStates,
+        queuedMessagesByThread,
         selectedProjectPathByEnv: prefs.lastProjectPathByEnv ?? {},
       });
 
@@ -1472,7 +1521,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
       const freshEnv = get().envStates[envId];
       const profile = get().envProfiles.find((p) => p.id === envId);
-      const isAgy = profile?.agentKind !== "codex";
+      const isGenericAcp = profile?.agentKind === "acp";
       const turns = freshEnv?.turnsByThread[threadId] ?? [];
       const activeTurn = [...turns].reverse().find((t) => t.status === "inProgress");
 
@@ -1498,35 +1547,79 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
       if (inputItems.length === 0) return;
 
-      const enqueueForThread = (toastText: string) => {
-        const qItem: QueuedMessage = {
-          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          text,
-          attachments,
-          createdAt: Date.now(),
-        };
-        set((s) => ({
-          queuedMessagesByThread: {
-            ...s.queuedMessagesByThread,
-            [JSON.stringify([envId,threadId])]: [...(s.queuedMessagesByThread[JSON.stringify([envId,threadId])] ?? []), qItem],
-          },
-        }));
+      const summaryForQueue = freshEnv?.threads.find((t) => t.id === threadId);
+      const settingsForQueue = get().getThreadSettings(envId, threadId);
+      const cwdForQueue =
+        summaryForQueue?.cwd ??
+        get().selectedProjectPathByEnv[envId] ??
+        get().envProfiles.find((p) => p.id === envId)?.defaultCwd ??
+        null;
+      const imageCountForQueue = attachments.filter(
+        (a) => a.type === "image" || a.type === "localImage"
+      ).length;
+
+      const enqueueForThread = async (toastText: string) => {
+        const qKey = JSON.stringify([envId, threadId]);
+        if (isTauriRuntime()) {
+          const serverQueue = await codexService.enqueueTurnMessage({
+            envId,
+            threadId,
+            text,
+            input: inputItems,
+            imageCount: imageCountForQueue,
+            cwd: cwdForQueue,
+            model: settingsForQueue.model,
+            effort: settingsForQueue.effort,
+            serviceTier: settingsForQueue.serviceTier,
+            approvalPolicy:
+              settingsForQueue.approvalPolicy === "default"
+                ? undefined
+                : settingsForQueue.approvalPolicy,
+            sandboxPolicy: buildSandboxPolicy(settingsForQueue.sandboxMode, cwdForQueue),
+          });
+          set((s) => ({
+            queuedMessagesByThread: {
+              ...s.queuedMessagesByThread,
+              [qKey]: serverQueue.map((item) => ({
+                id: item.id,
+                text: item.text,
+                attachments: [],
+                imageCount: item.imageCount ?? 0,
+                createdAt: item.createdAt,
+              })),
+            },
+          }));
+        } else {
+          const qItem: QueuedMessage = {
+            id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            text,
+            attachments,
+            imageCount: imageCountForQueue,
+            createdAt: Date.now(),
+          };
+          set((s) => ({
+            queuedMessagesByThread: {
+              ...s.queuedMessagesByThread,
+              [qKey]: [...(s.queuedMessagesByThread[qKey] ?? []), qItem],
+            },
+          }));
+        }
         get().showToast("info", toastText);
       };
 
-      // 正在执行中：Codex 优先走官方 turn/steer 实时追加，AGY 或显式 queue 直接排队，绝不报错丢消息
+      // 正在执行中：Codex（turn/steer）与 AGY（原生 steered session/prompt）均支持实时追加改变执行行为；显式 queue 或通用 ACP 走统一宿主排队（桌面与 iOS 双向实时同步）
       if (activeTurn) {
-        if (mode === "queue" || isAgy) {
-          enqueueForThread(
-            isAgy && mode !== "queue"
-              ? "AGY 执行中不支持实时打断追加，已自动加入队列，当前任务结束后立即发送"
-              : "已加入发送队列，当前任务结束后自动发送"
+        if (mode === "queue" || isGenericAcp) {
+          await enqueueForThread(
+            isGenericAcp && mode !== "queue"
+              ? "当前自定义 ACP 暂不支持实时追加，已加入待发送队列，结束后自动发送"
+              : "已加入待发送队列（桌面与手机实时同步），当前任务结束后自动发送"
           );
           return;
         }
         try {
           await codexService.steerTurn(envId, threadId, activeTurn.id, inputItems);
-          get().showToast("info", "已向当前执行中的任务追加指令");
+          get().showToast("info", "已向当前执行中的任务实时追加指令");
           return;
         } catch {
           // 可能是前端轮次状态滞后（旧轮次已结束或 turnId 变更），先向服务端同步一次最新状态再决策
@@ -1540,13 +1633,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             if (latestActiveTurn.id !== activeTurn.id) {
               try {
                 await codexService.steerTurn(envId, threadId, latestActiveTurn.id, inputItems);
-                get().showToast("info", "已向当前执行中的任务追加指令");
+                get().showToast("info", "已向当前执行中的任务实时追加指令");
                 return;
               } catch {
                 // 仍无法直接 steer，回退到发送队列确保消息不丢失
               }
             }
-            enqueueForThread("当前任务阶段暂不支持实时追加，已自动加入队列，结束后将自动发送");
+            await enqueueForThread("当前任务阶段暂不支持实时追加，已自动加入队列，结束后将自动发送");
             return;
           }
           // 同步后确认上一轮已结束：自然落入下方 startTurn 直接发出，无需用户重发
@@ -1690,12 +1783,36 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     removeQueuedMessage: (threadId, msgId) => {
+      const envId = get().activeEnvId;
+      if (!envId) return;
+      const qKey = JSON.stringify([envId, threadId]);
       set((s) => ({
         queuedMessagesByThread: {
           ...s.queuedMessagesByThread,
-          [JSON.stringify([s.activeEnvId,threadId])]: (s.queuedMessagesByThread[JSON.stringify([s.activeEnvId,threadId])] ?? []).filter((m) => m.id !== msgId),
+          [qKey]: (s.queuedMessagesByThread[qKey] ?? []).filter((m) => m.id !== msgId),
         },
       }));
+      if (isTauriRuntime()) {
+        void codexService.removeQueuedMessage(envId, threadId, msgId).catch(() => {});
+      }
+    },
+
+    sendQueuedMessageNow: async (threadId, msgId, interrupt = true) => {
+      const envId = get().activeEnvId;
+      if (!envId) return;
+      if (!isTauriRuntime()) return;
+      try {
+        const res = await codexService.sendQueuedMessageNow(envId, threadId, msgId, interrupt);
+        get().showToast(
+          "info",
+          res?.interrupting ? "已打断当前任务，正在立即发送该排队消息" : "已立即发送该排队消息"
+        );
+      } catch (e) {
+        get().showToast(
+          "error",
+          `立即发送失败：${e instanceof Error ? e.message : String(e)}`
+        );
+      }
     },
 
     interruptActiveTurn: async () => {

@@ -1,4 +1,4 @@
-use crate::codex::{EnvConnectionSnapshot, EnvironmentManager};
+use crate::codex::{EnvConnectionSnapshot, EnvironmentManager, QueuedTurnEntry, QueuedTurnView};
 use crate::companion::{CompanionConfigPatch, CompanionGateway, CompanionStatus};
 use crate::diagnostics::{DiagnosticEntry, DiagnosticsStore};
 use crate::git::{get_file_git_diff, inspect_git_workspace, GitWorkspaceSnapshot};
@@ -612,6 +612,82 @@ pub async fn steer_turn(
         .await
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueTurnInput {
+    pub env_id: String,
+    pub thread_id: String,
+    pub text: String,
+    pub input: Vec<Value>,
+    pub image_count: usize,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub service_tier: Option<String>,
+    pub approval_policy: Option<Value>,
+    pub sandbox_policy: Option<Value>,
+}
+
+#[tauri::command]
+pub async fn list_queued_messages(
+    state: State<'_, AppState>,
+) -> Result<std::collections::HashMap<String, Vec<QueuedTurnView>>, String> {
+    Ok(state.manager.list_all_queued_views(None).await)
+}
+
+#[tauri::command]
+pub async fn enqueue_turn_message(
+    state: State<'_, AppState>,
+    payload: EnqueueTurnInput,
+) -> Result<Vec<QueuedTurnView>, String> {
+    let entry = QueuedTurnEntry {
+        id: format!("q-{}", Uuid::new_v4().simple()),
+        text: payload.text,
+        input: payload.input,
+        image_count: payload.image_count,
+        cwd: payload.cwd,
+        model: payload.model,
+        effort: payload.effort,
+        service_tier: payload.service_tier,
+        approval_policy: payload.approval_policy,
+        sandbox_policy: payload.sandbox_policy,
+        created_at: Utc::now().timestamp_millis(),
+    };
+    let (_, queue) = state
+        .manager
+        .enqueue_turn(&payload.env_id, &payload.thread_id, entry)
+        .await;
+    Ok(queue)
+}
+
+#[tauri::command]
+pub async fn remove_queued_message(
+    state: State<'_, AppState>,
+    env_id: String,
+    thread_id: String,
+    item_id: String,
+) -> Result<Vec<QueuedTurnView>, String> {
+    let (_, queue) = state
+        .manager
+        .remove_queued_turn(&env_id, &thread_id, &item_id)
+        .await;
+    Ok(queue)
+}
+
+#[tauri::command]
+pub async fn send_queued_message_now(
+    state: State<'_, AppState>,
+    env_id: String,
+    thread_id: String,
+    item_id: String,
+    interrupt: bool,
+) -> Result<Value, String> {
+    state
+        .manager
+        .send_queued_turn_now(&env_id, &thread_id, &item_id, interrupt)
+        .await
+}
+
 #[tauri::command]
 pub async fn interrupt_turn(
     state: State<'_, AppState>,
@@ -1093,19 +1169,17 @@ pub async fn reveal_in_finder(
     Ok(path.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
-pub async fn workspace_fuzzy_search(
-    state: State<'_, AppState>,
-    env_id: String,
-    workspace_root: String,
-    query: String,
+pub async fn fuzzy_search_workspace_inner(
+    manager: &EnvironmentManager,
+    env_id: &str,
+    workspace_root: &str,
+    query: &str,
 ) -> Result<Value, String> {
-    let safe_root = validate_safe_path(&workspace_root).map_err(|e| e.to_string())?;
-    if state.manager.get_agent_kind(&env_id).await? != AgentKind::Codex {
-        let res = state
-            .manager
+    let safe_root = validate_safe_path(workspace_root).map_err(|e| e.to_string())?;
+    if manager.get_agent_kind(env_id).await? != AgentKind::Codex {
+        let res = manager
             .exec_command_unified(
-                &env_id,
+                env_id,
                 &safe_root,
                 vec![
                     "find".to_string(),
@@ -1147,10 +1221,9 @@ pub async fn workspace_fuzzy_search(
             .collect();
         return Ok(json!({ "files": files }));
     }
-    state
-        .manager
+    manager
         .rpc_call(
-            &env_id,
+            env_id,
             "fuzzyFileSearch",
             Some(json!({
                 "query": query,
@@ -1159,6 +1232,16 @@ pub async fn workspace_fuzzy_search(
             10,
         )
         .await
+}
+
+#[tauri::command]
+pub async fn workspace_fuzzy_search(
+    state: State<'_, AppState>,
+    env_id: String,
+    workspace_root: String,
+    query: String,
+) -> Result<Value, String> {
+    fuzzy_search_workspace_inner(&state.manager, &env_id, &workspace_root, &query).await
 }
 
 #[tauri::command]

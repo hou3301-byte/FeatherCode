@@ -2,8 +2,9 @@ pub mod agy_adapter;
 mod artifacts;
 
 use crate::codex::agy_adapter::{
-    extract_acp_plan_steps, extract_acp_text, filter_file_change_for_session, is_acp_meta_tool,
-    map_acp_sessions_to_threads, map_acp_tool_call, parse_agy_mcp_list, parse_agy_models_output,
+    apply_agy_transcript_timings, extract_acp_plan_steps, extract_acp_text,
+    filter_file_change_for_session, is_acp_meta_tool, map_acp_sessions_to_threads,
+    map_acp_tool_call, parse_agy_mcp_list, parse_agy_models_output, parse_agy_transcript_turns,
     parse_agy_usage_output, AcpReplayCollector,
 };
 use crate::diagnostics::DiagnosticsStore;
@@ -50,6 +51,119 @@ pub struct EnvConnectionSnapshot {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct QueuedTurnEntry {
+    pub id: String,
+    pub text: String,
+    pub input: Vec<Value>,
+    pub image_count: usize,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub service_tier: Option<String>,
+    pub approval_policy: Option<Value>,
+    pub sandbox_policy: Option<Value>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedTurnView {
+    pub id: String,
+    pub text: String,
+    pub image_count: usize,
+    pub created_at: i64,
+}
+
+impl QueuedTurnEntry {
+    pub fn to_view(&self) -> QueuedTurnView {
+        QueuedTurnView {
+            id: self.id.clone(),
+            text: self.text.clone(),
+            image_count: self.image_count,
+            created_at: self.created_at,
+        }
+    }
+}
+
+pub fn is_already_running_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    err.contains("仍在运行")
+        || err.contains("正在执行")
+        || lower.contains("already running")
+        || lower.contains("in progress")
+        || lower.contains("active turn")
+        || lower.contains("busy")
+}
+
+fn build_agy_prompt_blocks(input: &[Value]) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut prompt_blocks = Vec::new();
+    let mut display_content = Vec::new();
+    for item in input {
+        match item.get("type").and_then(|v| v.as_str()) {
+            Some("text") => {
+                if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                    prompt_blocks.push(json!({ "type": "text", "text": t }));
+                    display_content.push(json!({ "type": "text", "text": t }));
+                }
+            }
+            Some("image") => {
+                if let Some(url) = item.get("url").and_then(|v| v.as_str()) {
+                    if let Some((mime_type, b64_data)) = parse_image_data_url(url) {
+                        prompt_blocks.push(json!({
+                            "type": "image",
+                            "data": b64_data,
+                            "mimeType": mime_type
+                        }));
+                        display_content.push(json!({
+                            "type": "image",
+                            "url": url
+                        }));
+                    }
+                }
+            }
+            Some("localImage") => {
+                if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                    let loaded = crate::commands::read_local_image_attachment_sync(p)?;
+                    if let (Some(mime_type), Some(url)) = (
+                        loaded.get("mimeType").and_then(|v| v.as_str()),
+                        loaded.get("dataUrl").and_then(|v| v.as_str()),
+                    ) {
+                        if let Some((_, b64_data)) = parse_image_data_url(url) {
+                            prompt_blocks.push(json!({
+                                "type": "image",
+                                "data": b64_data,
+                                "mimeType": mime_type
+                            }));
+                            display_content.push(json!({
+                                "type": "image",
+                                "url": url
+                            }));
+                        }
+                    }
+                }
+            }
+            Some("mention") => {
+                if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(p);
+                    prompt_blocks.push(json!({
+                        "type": "resource_link",
+                        "uri": format!("file://{}", p),
+                        "name": name
+                    }));
+                    display_content.push(json!({
+                        "type": "mention",
+                        "path": p,
+                        "name": name
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((prompt_blocks, display_content))
+}
+
 struct EnvRuntime {
     home: Option<String>,
     profile: EnvProfile,
@@ -62,9 +176,10 @@ struct EnvRuntime {
     config: Option<Value>,
     state: String,
     last_error: Option<String>,
-    // AGY ACP 状态追踪（支持多会话并发运行与历史回放收集）
+    // AGY ACP 状态追踪（支持多会话并发运行、执行中实时追加 steering 与历史回放收集）
     notice_paths: HashMap<String,String>,
     agy_active_turns: HashMap<String, String>,
+    agy_prompt_gen: HashMap<String, u64>,
     agy_replay_collectors: HashMap<String, Arc<Mutex<AcpReplayCollector>>>,
     // AGY 内存历史缓存与运行中实时快照收集器：任务执行期间供多端只读查询，严禁发送 session/load 打断运行中任务
     agy_cached_turns: HashMap<String, Vec<Value>>,
@@ -81,6 +196,7 @@ pub struct EnvironmentManager {
     event_channels: RwLock<HashMap<String, Channel<AppEvent>>>,
     event_tx: broadcast::Sender<AppEvent>,
     pending_requests: RwLock<HashMap<String, Vec<PendingApprovalSnapshot>>>,
+    thread_queues: Mutex<HashMap<(String, String), Vec<QueuedTurnEntry>>>,
     diagnostics: Arc<DiagnosticsStore>,
 }
 
@@ -93,8 +209,288 @@ impl EnvironmentManager {
             event_channels: RwLock::new(HashMap::new()),
             event_tx,
             pending_requests: RwLock::new(HashMap::new()),
+            thread_queues: Mutex::new(HashMap::new()),
             diagnostics,
         }
+    }
+
+    async fn emit_queue_changed(&self, env_id: &str, thread_id: &str, views: &[QueuedTurnView]) {
+        self.emit_notification(
+            env_id,
+            "feathercode/threadQueueChanged",
+            json!({
+                "threadId": thread_id,
+                "queue": views,
+            }),
+        )
+        .await;
+    }
+
+    pub async fn enqueue_turn(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+        entry: QueuedTurnEntry,
+    ) -> (QueuedTurnView, Vec<QueuedTurnView>) {
+        let view = entry.to_view();
+        let views = {
+            let mut queues = self.thread_queues.lock().await;
+            let list = queues
+                .entry((env_id.to_string(), thread_id.to_string()))
+                .or_default();
+            if list.len() >= 20 {
+                list.remove(0);
+            }
+            list.push(entry);
+            list.iter().map(QueuedTurnEntry::to_view).collect::<Vec<_>>()
+        };
+        self.emit_queue_changed(env_id, thread_id, &views).await;
+        (view, views)
+    }
+
+    pub async fn list_queued_views(&self, env_id: &str, thread_id: &str) -> Vec<QueuedTurnView> {
+        let queues = self.thread_queues.lock().await;
+        queues
+            .get(&(env_id.to_string(), thread_id.to_string()))
+            .map(|list| list.iter().map(QueuedTurnEntry::to_view).collect())
+            .unwrap_or_default()
+    }
+
+    pub async fn list_all_queued_views(
+        &self,
+        allowed_envs: Option<&std::collections::HashSet<String>>,
+    ) -> HashMap<String, Vec<QueuedTurnView>> {
+        let queues = self.thread_queues.lock().await;
+        let mut out = HashMap::new();
+        for ((env_id, thread_id), list) in queues.iter() {
+            if list.is_empty() {
+                continue;
+            }
+            if let Some(allowed) = allowed_envs {
+                if !allowed.contains(env_id) {
+                    continue;
+                }
+            }
+            let key = serde_json::to_string(&[env_id, thread_id]).unwrap_or_default();
+            out.insert(key, list.iter().map(QueuedTurnEntry::to_view).collect());
+        }
+        out
+    }
+
+    pub async fn remove_queued_turn(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+        item_id: &str,
+    ) -> (Option<QueuedTurnEntry>, Vec<QueuedTurnView>) {
+        let (removed, views) = {
+            let mut queues = self.thread_queues.lock().await;
+            let key = (env_id.to_string(), thread_id.to_string());
+            let mut removed = None;
+            let views = if let Some(list) = queues.get_mut(&key) {
+                if let Some(pos) = list.iter().position(|it| it.id == item_id) {
+                    removed = Some(list.remove(pos));
+                }
+                let views: Vec<QueuedTurnView> = list.iter().map(QueuedTurnEntry::to_view).collect();
+                if list.is_empty() {
+                    queues.remove(&key);
+                }
+                views
+            } else {
+                Vec::new()
+            };
+            (removed, views)
+        };
+        if removed.is_some() {
+            self.emit_queue_changed(env_id, thread_id, &views).await;
+        }
+        (removed, views)
+    }
+
+    pub async fn promote_queued_turn_to_front(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+        item_id: &str,
+    ) -> Option<Vec<QueuedTurnView>> {
+        let views = {
+            let mut queues = self.thread_queues.lock().await;
+            let list = queues.get_mut(&(env_id.to_string(), thread_id.to_string()))?;
+            let pos = list.iter().position(|it| it.id == item_id)?;
+            let item = list.remove(pos);
+            list.insert(0, item);
+            list.iter().map(QueuedTurnEntry::to_view).collect::<Vec<_>>()
+        };
+        self.emit_queue_changed(env_id, thread_id, &views).await;
+        Some(views)
+    }
+
+    pub async fn pop_front_queued_turn(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+    ) -> Option<(QueuedTurnEntry, Vec<QueuedTurnView>)> {
+        let popped = {
+            let mut queues = self.thread_queues.lock().await;
+            let key = (env_id.to_string(), thread_id.to_string());
+            let list = queues.get_mut(&key)?;
+            if list.is_empty() {
+                queues.remove(&key);
+                return None;
+            }
+            let first = list.remove(0);
+            let views: Vec<QueuedTurnView> = list.iter().map(QueuedTurnEntry::to_view).collect();
+            if list.is_empty() {
+                queues.remove(&key);
+            }
+            (first, views)
+        };
+        self.emit_queue_changed(env_id, thread_id, &popped.1).await;
+        Some(popped)
+    }
+
+    pub async fn requeue_front_turn(&self, env_id: &str, thread_id: &str, entry: QueuedTurnEntry) {
+        let views = {
+            let mut queues = self.thread_queues.lock().await;
+            let list = queues
+                .entry((env_id.to_string(), thread_id.to_string()))
+                .or_default();
+            list.insert(0, entry);
+            list.iter().map(QueuedTurnEntry::to_view).collect::<Vec<_>>()
+        };
+        self.emit_queue_changed(env_id, thread_id, &views).await;
+    }
+
+    pub async fn dispatch_queued_entry(
+        self: &Arc<Self>,
+        env_id: &str,
+        thread_id: &str,
+        entry: &QueuedTurnEntry,
+    ) -> Result<Value, String> {
+        let mut codex_params = serde_json::Map::new();
+        codex_params.insert("threadId".to_string(), json!(thread_id));
+        codex_params.insert("input".to_string(), Value::Array(entry.input.clone()));
+        if let Some(ref c) = entry.cwd {
+            let safe = validate_safe_path(c).map_err(|e| e.to_string())?;
+            codex_params.insert("cwd".to_string(), json!(safe));
+        }
+        if let Some(ref m) = entry.model {
+            codex_params.insert("model".to_string(), json!(m));
+        }
+        if let Some(ref eff) = entry.effort {
+            codex_params.insert("effort".to_string(), json!(eff));
+        }
+        if let Some(ref tier) = entry.service_tier {
+            codex_params.insert("serviceTier".to_string(), json!(tier));
+        }
+        if let Some(ref ap) = entry.approval_policy {
+            codex_params.insert("approvalPolicy".to_string(), ap.clone());
+        }
+        if let Some(ref sp) = entry.sandbox_policy {
+            codex_params.insert("sandboxPolicy".to_string(), sp.clone());
+        }
+        self.start_turn_unified(
+            env_id,
+            thread_id,
+            entry.input.clone(),
+            entry.model.clone(),
+            Value::Object(codex_params),
+        )
+        .await
+    }
+
+    pub async fn send_queued_turn_now(
+        self: &Arc<Self>,
+        env_id: &str,
+        thread_id: &str,
+        item_id: &str,
+        interrupt: bool,
+    ) -> Result<Value, String> {
+        if let Some(running_turn_id) = self.active_turn_id(env_id, thread_id).await {
+            if !interrupt {
+                return Err("当前轮次仍在运行，可选择停止并插队发送".to_string());
+            }
+            let Some(queue) = self
+                .promote_queued_turn_to_front(env_id, thread_id, item_id)
+                .await
+            else {
+                return Err("未找到该排队消息".to_string());
+            };
+            self.interrupt_turn_unified(env_id, thread_id, &running_turn_id)
+                .await?;
+            return Ok(json!({ "ok": true, "interrupting": true, "queue": queue }));
+        }
+        let (removed, queue) = self.remove_queued_turn(env_id, thread_id, item_id).await;
+        let Some(entry) = removed else {
+            return Err("未找到该排队消息".to_string());
+        };
+        match self.dispatch_queued_entry(env_id, thread_id, &entry).await {
+            Ok(val) => Ok(json!({ "ok": true, "sent": true, "turn": val.get("turn"), "queue": queue })),
+            Err(e) if is_already_running_error(&e) => {
+                self.requeue_front_turn(env_id, thread_id, entry).await;
+                let latest = self.list_queued_views(env_id, thread_id).await;
+                Ok(json!({ "ok": true, "queued": true, "queue": latest }))
+            }
+            Err(e) => {
+                self.requeue_front_turn(env_id, thread_id, entry).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// 启动全局单一权威排队分发器：无论桌面窗口隐藏还是手机锁屏，本轮一结束立刻由宿主自动发出下一条
+    pub fn spawn_queue_dispatcher(self: &Arc<Self>) {
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            let mut rx = mgr.subscribe_events();
+            loop {
+                let ev = match rx.recv().await {
+                    Ok(ev) => ev,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return,
+                };
+                let AppEvent::Notification {
+                    env_id,
+                    method,
+                    params,
+                } = ev
+                else {
+                    continue;
+                };
+                if method != "turn/completed" {
+                    continue;
+                }
+                let Some(thread_id) = params
+                    .get("threadId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let Some((entry, _)) = mgr.pop_front_queued_turn(&env_id, &thread_id).await else {
+                    continue;
+                };
+                let mgr_bg = mgr.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    if let Err(err) = mgr_bg
+                        .dispatch_queued_entry(&env_id, &thread_id, &entry)
+                        .await
+                    {
+                        if is_already_running_error(&err) {
+                            mgr_bg.requeue_front_turn(&env_id, &thread_id, entry).await;
+                        } else {
+                            mgr_bg.diagnostics.warn(
+                                "queue",
+                                Some(&env_id),
+                                format!("排队消息自动发送失败：{}", err),
+                            );
+                        }
+                    }
+                });
+            }
+        });
     }
 
     pub async fn notice_path(&self,env:&str,thread:&str)->Option<String>{
@@ -499,6 +895,7 @@ impl EnvironmentManager {
             last_error: None,
             notice_paths:HashMap::new(),
             agy_active_turns: HashMap::new(),
+            agy_prompt_gen: HashMap::new(),
             agy_replay_collectors: HashMap::new(),
             agy_cached_turns: HashMap::new(),
             agy_live_collectors: HashMap::new(),
@@ -989,6 +1386,96 @@ impl EnvironmentManager {
         Ok(())
     }
 
+    async fn enrich_turns_with_timestamps(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+        agent_kind: AgentKind,
+        turns: &mut [Value],
+    ) {
+        if turns.is_empty() {
+            return;
+        }
+        // 1. 先合入 FeatherCode 本地 SQLite 记录的轮次时间（覆盖实时发送过的 Codex / AGY / ACP 轮次）
+        if let Ok(saved) = self.store.list_turn_timestamps(env_id, thread_id) {
+            if !saved.is_empty() {
+                for (idx, turn) in turns.iter_mut().enumerate() {
+                    let tid = turn.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let idx_key = format!("idx:{}", idx);
+                    let hit = saved.get(tid).or_else(|| saved.get(&idx_key));
+                    if let (Some((st, end, dur)), Some(obj)) = (hit, turn.as_object_mut()) {
+                        if obj.get("startedAt").and_then(|v| v.as_i64()).is_none() {
+                            if let Some(v) = st {
+                                obj.insert("startedAt".to_string(), json!(v));
+                            }
+                        }
+                        if obj.get("completedAt").and_then(|v| v.as_i64()).is_none() {
+                            if let Some(v) = end {
+                                obj.insert("completedAt".to_string(), json!(v));
+                            }
+                        }
+                        if obj.get("durationMs").and_then(|v| v.as_i64()).is_none() {
+                            if let Some(v) = dur {
+                                obj.insert("durationMs".to_string(), json!(v));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 对 AGY 历史会话，若仍有缺失时间戳的轮次，从该会话自身的 transcript_full.jsonl 读取精确起止时间
+        let still_missing = turns.iter().any(|t| {
+            t.get("startedAt").and_then(|v| v.as_i64()).is_none()
+                || (t.get("status").and_then(|v| v.as_str()) != Some("inProgress")
+                    && t.get("completedAt").and_then(|v| v.as_i64()).is_none())
+        });
+        let safe_session_id = !thread_id.is_empty()
+            && thread_id.len() <= 128
+            && thread_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if agent_kind == AgentKind::Agy && still_missing && safe_session_id {
+            if let Ok(Some(profile)) = self.store.get_env_profile(env_id) {
+                let raw_jsonl: Option<String> = if profile.kind == EnvKind::Local {
+                    dirs::home_dir().and_then(|home| {
+                        let p = home
+                            .join(".gemini/antigravity-cli/brain")
+                            .join(thread_id)
+                            .join(".system_generated/logs/transcript_full.jsonl");
+                        std::fs::read_to_string(p).ok()
+                    })
+                } else {
+                    let script = r#"f="$HOME/.gemini/antigravity-cli/brain/$1/.system_generated/logs/transcript_full.jsonl"; [ -f "$f" ] && cat "$f""#;
+                    run_profile_command(
+                        &profile,
+                        "sh",
+                        &[
+                            "-c".to_string(),
+                            script.to_string(),
+                            "--".to_string(),
+                            thread_id.to_string(),
+                        ],
+                        None,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|(code, out, _)| {
+                        if code == 0 && !out.is_empty() {
+                            Some(out)
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let Some(jsonl) = raw_jsonl {
+                    let timings = parse_agy_transcript_turns(&jsonl);
+                    apply_agy_transcript_timings(turns, &timings);
+                }
+            }
+        }
+    }
+
     pub async fn read_thread_unified(
         &self,
         env_id: &str,
@@ -1006,7 +1493,8 @@ impl EnvironmentManager {
         include_turns: bool,
         target: Option<String>,
     ) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
+        let agent_kind = self.get_agent_kind(env_id).await?;
+        if agent_kind != AgentKind::Codex {
             let rt = self.get_runtime(env_id).await?;
             let (session, cwd, active_snapshot) = {
                 let mut guard = rt.lock().await;
@@ -1047,7 +1535,8 @@ impl EnvironmentManager {
                 }
             };
 
-            if let Some(turns) = active_snapshot {
+            if let Some(mut turns) = active_snapshot {
+                self.enrich_turns_with_timestamps(env_id, thread_id, agent_kind, &mut turns).await;
                 return Ok(json!({
                     "thread": {
                         "id": thread_id,
@@ -1077,12 +1566,13 @@ impl EnvironmentManager {
 
             let _ = load_res.map_err(|e| format!("加载 AGY 会话历史失败：{}", e.message))?;
 
-            let turns = if let Some(c) = collector {
+            let mut turns = if let Some(c) = collector {
                 let mut guard = c.lock().await;
                 std::mem::replace(&mut *guard, AcpReplayCollector::new()).finish()
             } else {
                 Vec::new()
             };
+            self.enrich_turns_with_timestamps(env_id, thread_id, agent_kind, &mut turns).await;
 
             // 更新空闲历史缓存，供后续任务运行期间多端实时只读快照拼接
             {
@@ -1115,6 +1605,9 @@ impl EnvironmentManager {
         )
         .await?;
         self.apply_project(env_id, &mut result["thread"])?;
+        if let Some(turns_arr) = result.pointer_mut("/thread/turns").and_then(|v| v.as_array_mut()) {
+            self.enrich_turns_with_timestamps(env_id, thread_id, AgentKind::Codex, turns_arr).await;
+        }
         Ok(result)
     }
 
@@ -1314,73 +1807,11 @@ impl EnvironmentManager {
                 approval_policy == "never" && sandbox_type == "dangerFullAccess";
 
             // 拼接 ACP prompt 数组并构造前端回显用 userMessage content（同时支持文本、文件引用与图片）
-            let mut prompt_blocks = Vec::new();
-            let mut display_content = Vec::new();
-            for item in &input {
-                match item.get("type").and_then(|v| v.as_str()) {
-                    Some("text") => {
-                        if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
-                            prompt_blocks.push(json!({ "type": "text", "text": t }));
-                            display_content.push(json!({ "type": "text", "text": t }));
-                        }
-                    }
-                    Some("image") => {
-                        if let Some(url) = item.get("url").and_then(|v| v.as_str()) {
-                            if let Some((mime_type, b64_data)) = parse_image_data_url(url) {
-                                prompt_blocks.push(json!({
-                                    "type": "image",
-                                    "data": b64_data,
-                                    "mimeType": mime_type
-                                }));
-                                display_content.push(json!({
-                                    "type": "image",
-                                    "url": url
-                                }));
-                            }
-                        }
-                    }
-                    Some("localImage") => {
-                        if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
-                            let loaded = crate::commands::read_local_image_attachment_sync(p)?;
-                            if let (Some(mime_type), Some(url)) = (
-                                loaded.get("mimeType").and_then(|v| v.as_str()),
-                                loaded.get("dataUrl").and_then(|v| v.as_str()),
-                            ) {
-                                if let Some((_, b64_data)) = parse_image_data_url(url) {
-                                    prompt_blocks.push(json!({
-                                        "type": "image",
-                                        "data": b64_data,
-                                        "mimeType": mime_type
-                                    }));
-                                    display_content.push(json!({
-                                        "type": "image",
-                                        "url": url
-                                    }));
-                                }
-                            }
-                        }
-                    }
-                    Some("mention") => {
-                        if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
-                            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(p);
-                            prompt_blocks.push(json!({
-                                "type": "resource_link",
-                                "uri": format!("file://{}", p),
-                                "name": name
-                            }));
-                            display_content.push(json!({
-                                "type": "mention",
-                                "path": p,
-                                "name": name
-                            }));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            let (prompt_blocks, display_content) = build_agy_prompt_blocks(&input)?;
 
             let started_at_secs = chrono::Utc::now().timestamp();
             let started_at_ms = chrono::Utc::now().timestamp_millis();
+            let prompt_gen: u64 = 1;
             let session = {
                 let mut guard = rt.lock().await;
                 let scoped_cwd = self
@@ -1396,6 +1827,9 @@ impl EnvironmentManager {
                 guard
                     .agy_active_turns
                     .insert(thread_id.to_string(), turn_id.clone());
+                guard
+                    .agy_prompt_gen
+                    .insert(thread_id.to_string(), prompt_gen);
                 let mut live = AcpReplayCollector::with_scope(
                     scoped_cwd,
                     Some(thread_id.to_string()),
@@ -1449,6 +1883,7 @@ impl EnvironmentManager {
                 if mode_result.is_err() {
                     let mut guard = rt.lock().await;
                     guard.agy_active_turns.remove(thread_id);
+                    guard.agy_prompt_gen.remove(thread_id);
                     guard.agy_live_collectors.remove(thread_id);
                     guard.agy_auto_approve_sessions.remove(thread_id);
                     return Err("无法确认权限模式，任务未发送".into());
@@ -1467,6 +1902,7 @@ impl EnvironmentManager {
                     let mut guard = rt.lock().await;
                     if guard.agy_active_turns.get(thread_id) == Some(&turn_id) {
                         guard.agy_active_turns.remove(thread_id);
+                        guard.agy_prompt_gen.remove(thread_id);
                         guard.agy_live_collectors.remove(thread_id);
                         guard.agy_auto_approve_sessions.remove(thread_id);
                     }
@@ -1505,37 +1941,65 @@ impl EnvironmentManager {
             })
             .await;
 
-            // 在独立后台协程执行 ACP session/prompt，支持多环境/多会话并发运行不互相阻塞！
-            let mgr = self.clone();
-            let env_bg = env_id.to_string();
-            let tid_bg = thread_id.to_string();
-            let turn_bg = turn_id.clone();
-            let rt_bg = rt.clone();
-            tokio::spawn(async move {
-                let start_instant = std::time::Instant::now();
-                let res = session
-                    .request(
-                        "session/prompt",
-                        Some(json!({
-                            "sessionId": tid_bg,
-                            "prompt": prompt_blocks
-                        })),
-                        43200,
-                    )
-                    .await;
+            // 在独立后台协程执行 ACP session/prompt，支持多环境/多会话并发运行与执行中实时追加 steering！
+            self.spawn_agy_prompt_task(
+                env_id.to_string(),
+                thread_id.to_string(),
+                turn_id.clone(),
+                prompt_gen,
+                started_at_secs,
+                rt.clone(),
+                session,
+                prompt_blocks,
+            );
 
-                let duration_ms = start_instant.elapsed().as_millis() as u64;
-                let completed_at_secs = chrono::Utc::now().timestamp();
-                let (has_agent_text, final_status, err_msg) = {
-                    let mut guard = rt_bg.lock().await;
-                    let is_active = guard.agy_active_turns.get(&tid_bg) == Some(&turn_bg);
-                    let mut live_opt = if is_active {
-                        guard.agy_active_turns.remove(&tid_bg);
-                        guard.agy_auto_approve_sessions.remove(&tid_bg);
-                        guard.agy_live_collectors.remove(&tid_bg)
-                    } else {
-                        None
-                    };
+            return Ok(json!({ "turn": { "id": turn_id, "status": "inProgress" } }));
+        }
+
+        self.rpc_call(env_id, "turn/start", Some(codex_params), 30)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_agy_prompt_task(
+        self: &Arc<Self>,
+        env_bg: String,
+        tid_bg: String,
+        turn_bg: String,
+        my_gen: u64,
+        started_at_secs: i64,
+        rt_bg: Arc<Mutex<EnvRuntime>>,
+        session: Arc<JsonRpcSession>,
+        prompt_blocks: Vec<Value>,
+    ) {
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            let start_instant = std::time::Instant::now();
+            let res = session
+                .request(
+                    "session/prompt",
+                    Some(json!({
+                        "sessionId": tid_bg,
+                        "prompt": prompt_blocks
+                    })),
+                    43200,
+                )
+                .await;
+
+            let duration_ms = start_instant.elapsed().as_millis() as u64;
+            let completed_at_secs = chrono::Utc::now().timestamp();
+            let outcome = {
+                let mut guard = rt_bg.lock().await;
+                // 若执行中被更新一代的 steered session/prompt 接管，旧请求返回时静默退出，绝不误发 turn/completed
+                let is_current_owner = guard.agy_active_turns.get(&tid_bg) == Some(&turn_bg)
+                    && guard.agy_prompt_gen.get(&tid_bg) == Some(&my_gen);
+                if !is_current_owner {
+                    None
+                } else {
+                    guard.agy_active_turns.remove(&tid_bg);
+                    guard.agy_prompt_gen.remove(&tid_bg);
+                    guard.agy_auto_approve_sessions.remove(&tid_bg);
+                    let mut live_opt = guard.agy_live_collectors.remove(&tid_bg);
                     if let Some(live) = live_opt.as_mut() {
                         live.set_completed_at(completed_at_secs);
                     }
@@ -1562,75 +2026,176 @@ impl EnvironmentManager {
                                 .push(done_turn);
                         }
                     }
-                    (has_text, status, msg)
-                };
-
-                if let Ok(val) = &res {
-                    let stop = val
-                        .get("stopReason")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("end_turn");
-                    if !has_agent_text || (stop != "end_turn" && stop != "cancelled") {
-                        mgr.diagnostics.warn(
-                            "agy",
-                            Some(&env_bg),
-                            format!(
-                                "AGY 轮次结束异常/无正文（stopReason={}, hasAgentText={}, durationMs={}）",
-                                stop, has_agent_text, duration_ms
-                            ),
-                        );
-                    }
+                    Some((has_text, status, msg))
                 }
+            };
 
-                let mut turn_payload = json!({
-                    "id": turn_bg,
-                    "status": final_status,
-                    "startedAt": started_at_secs,
-                    "completedAt": completed_at_secs,
-                    "durationMs": duration_ms
-                });
-                if let Some(msg) = err_msg {
-                    turn_payload["error"] = json!({ "message": msg });
+            let Some((has_agent_text, final_status, err_msg)) = outcome else {
+                return;
+            };
+
+            if let Ok(val) = &res {
+                let stop = val
+                    .get("stopReason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("end_turn");
+                if !has_agent_text || (stop != "end_turn" && stop != "cancelled") {
+                    mgr.diagnostics.warn(
+                        "agy",
+                        Some(&env_bg),
+                        format!(
+                            "AGY 轮次结束异常/无正文（stopReason={}, hasAgentText={}, durationMs={}）",
+                            stop, has_agent_text, duration_ms
+                        ),
+                    );
                 }
-                mgr.emit(AppEvent::Notification {
-                    env_id: env_bg,
-                    method: "turn/completed".to_string(),
-                    params: json!({
-                        "threadId": tid_bg,
-                        "turn": turn_payload
-                    }),
-                })
-                .await;
+            }
+
+            let mut turn_payload = json!({
+                "id": turn_bg,
+                "status": final_status,
+                "startedAt": started_at_secs,
+                "completedAt": completed_at_secs,
+                "durationMs": duration_ms
             });
+            let _ = mgr.store.upsert_turn_timestamp(
+                &env_bg,
+                &tid_bg,
+                &turn_bg,
+                Some(started_at_secs),
+                Some(completed_at_secs),
+                Some(duration_ms as i64),
+            );
+            if let Some(msg) = err_msg {
+                turn_payload["error"] = json!({ "message": msg });
+            }
+            mgr.emit(AppEvent::Notification {
+                env_id: env_bg,
+                method: "turn/completed".to_string(),
+                params: json!({
+                    "threadId": tid_bg,
+                    "turn": turn_payload
+                }),
+            })
+            .await;
+        });
+    }
 
-            return Ok(json!({ "turn": { "id": turn_id, "status": "inProgress" } }));
+    pub async fn active_turn_id(&self, env_id: &str, thread_id: &str) -> Option<String> {
+        let rt = {
+            let guard = self.runtimes.read().await;
+            guard.get(env_id).cloned()
+        }?;
+        let (kind, agy_active) = {
+            let guard = rt.lock().await;
+            (
+                guard.profile.agent_kind.clone(),
+                guard.agy_active_turns.get(thread_id).cloned(),
+            )
+        };
+        if kind != AgentKind::Codex {
+            return agy_active;
         }
-
-        self.rpc_call(env_id, "turn/start", Some(codex_params), 30)
-            .await
+        // Codex：尝试读取会话轮次状态查找 inProgress 轮次
+        let val = self.read_thread_unified(env_id, thread_id, true).await.ok()?;
+        val.pointer("/thread/turns")
+            .and_then(|v| v.as_array())
+            .and_then(|turns| {
+                turns.iter().rev().find_map(|t| {
+                    if t.get("status").and_then(|s| s.as_str()) == Some("inProgress") {
+                        t.get("id").and_then(|id| id.as_str()).map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+            })
     }
 
     pub async fn steer_turn_unified(
-        &self,
+        self: &Arc<Self>,
         env_id: &str,
         thread_id: &str,
         expected_turn_id: &str,
         input: Vec<Value>,
     ) -> Result<Value, String> {
-        if self.get_agent_kind(env_id).await? != AgentKind::Codex {
-            return Err("AGY 协议暂不支持在执行中实时追加，请使用排队发送".to_string());
+        match self.get_agent_kind(env_id).await? {
+            AgentKind::Codex => {
+                self.rpc_call(
+                    env_id,
+                    "turn/steer",
+                    Some(json!({
+                        "threadId": thread_id,
+                        "expectedTurnId": expected_turn_id,
+                        "input": input
+                    })),
+                    30,
+                )
+                .await
+            }
+            AgentKind::Agy => {
+                // 官方 `agy acp` 原生支持在运行中再次发送 `session/prompt` 实时追加指令（steering）
+                let rt = self.get_runtime(env_id).await?;
+                let (prompt_blocks, display_content) = build_agy_prompt_blocks(&input)?;
+                if prompt_blocks.is_empty() {
+                    return Err("追加指令内容不能为空".to_string());
+                }
+                let now_secs = chrono::Utc::now().timestamp();
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let (active_turn_id, next_gen, session, user_item) = {
+                    let mut guard = rt.lock().await;
+                    if guard.state != "connected" {
+                        return Err("Agent 已断开，请重新连接".to_string());
+                    }
+                    let Some(active_turn_id) = guard.agy_active_turns.get(thread_id).cloned() else {
+                        return Err("当前没有正在执行的轮次".to_string());
+                    };
+                    let next_gen = guard.agy_prompt_gen.get(thread_id).copied().unwrap_or(1) + 1;
+                    guard.agy_prompt_gen.insert(thread_id.to_string(), next_gen);
+                    let user_item = json!({
+                        "id": format!("u-{}-g{}", active_turn_id, next_gen),
+                        "type": "userMessage",
+                        "startedAtMs": now_ms,
+                        "content": display_content
+                    });
+                    if let Some(live) = guard.agy_live_collectors.get_mut(thread_id) {
+                        live.push_steered_user_message(user_item.clone());
+                    }
+                    (active_turn_id, next_gen, guard.session.clone(), user_item)
+                };
+
+                // 立即向桌面端与 iOS 端同步展示这条实时追加消息，实现双端零延迟可见
+                self.emit(AppEvent::Notification {
+                    env_id: env_id.to_string(),
+                    method: "item/completed".to_string(),
+                    params: json!({
+                        "threadId": thread_id,
+                        "turnId": active_turn_id,
+                        "item": user_item
+                    }),
+                })
+                .await;
+
+                self.spawn_agy_prompt_task(
+                    env_id.to_string(),
+                    thread_id.to_string(),
+                    active_turn_id.clone(),
+                    next_gen,
+                    now_secs,
+                    rt,
+                    session,
+                    prompt_blocks,
+                );
+
+                Ok(json!({
+                    "turnId": active_turn_id,
+                    "steered": true,
+                    "generation": next_gen
+                }))
+            }
+            AgentKind::Acp => {
+                Err("当前自定义 ACP 暂不支持执行中实时追加，请使用排队发送".to_string())
+            }
         }
-        self.rpc_call(
-            env_id,
-            "turn/steer",
-            Some(json!({
-                "threadId": thread_id,
-                "expectedTurnId": expected_turn_id,
-                "input": input
-            })),
-            30,
-        )
-        .await
     }
 
     pub async fn interrupt_turn_unified(
@@ -1828,9 +2393,14 @@ async fn handle_agy_notification(
         return;
     }
 
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
     // 若当前正在执行 session/load 回放，先收入回放收集器而不重复发流式 delta；
     // 否则同时写入运行中实时快照收集器，供多端只读同步且无需触发 session/load。
-    let (collector_opt, active_turn_id_opt, scoped_cwd) = {
+    let (collector_opt, active_turn_id_opt, prompt_gen, scoped_cwd) = {
         let mut guard = runtime.lock().await;
         let cwd = mgr
             .store
@@ -1840,12 +2410,20 @@ async fn handle_agy_notification(
             .or_else(|| guard.agy_session_cwds.get(&session_id).cloned())
             .or_else(|| guard.profile.default_cwd.clone());
         if let Some(collector) = guard.agy_replay_collectors.get(&session_id).cloned() {
-            (Some(collector), None, cwd)
+            (Some(collector), None, 1u64, cwd)
         } else {
-            if let Some(live) = guard.agy_live_collectors.get_mut(&session_id) {
-                live.push_update(update);
+            // 运行中实时收集器跳过服务端回显的 user_message_chunk（提问与实时追加均已精确写入，防止重复或误切分轮次）
+            if kind != "user_message_chunk" {
+                if let Some(live) = guard.agy_live_collectors.get_mut(&session_id) {
+                    live.push_update(update);
+                }
             }
-            (None, guard.agy_active_turns.get(&session_id).cloned(), cwd)
+            (
+                None,
+                guard.agy_active_turns.get(&session_id).cloned(),
+                guard.agy_prompt_gen.get(&session_id).copied().unwrap_or(1),
+                cwd,
+            )
         }
     };
 
@@ -1854,16 +2432,22 @@ async fn handle_agy_notification(
         return;
     }
 
-    let kind = update
-        .get("sessionUpdate")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
     // 若当前没有活跃轮次，仅允许 usage_update 透传；忽略孤立的迟到步骤/思考/消息碎片，避免生成无提问的幽灵轮次
     let active_turn_id = match active_turn_id_opt {
         Some(tid) => tid,
         None if kind == "usage_update" => String::new(),
         None => return,
+    };
+
+    let msg_item_id = if prompt_gen <= 1 {
+        format!("msg-{}", active_turn_id)
+    } else {
+        format!("msg-{}-g{}", active_turn_id, prompt_gen)
+    };
+    let reason_item_id = if prompt_gen <= 1 {
+        format!("reason-{}", active_turn_id)
+    } else {
+        format!("reason-{}-g{}", active_turn_id, prompt_gen)
     };
 
     match kind {
@@ -1876,7 +2460,7 @@ async fn handle_agy_notification(
                     params: json!({
                         "threadId": session_id,
                         "turnId": active_turn_id,
-                        "itemId": format!("msg-{}", active_turn_id),
+                        "itemId": msg_item_id,
                         "delta": delta
                     }),
                 })
@@ -1892,7 +2476,7 @@ async fn handle_agy_notification(
                     params: json!({
                         "threadId": session_id,
                         "turnId": active_turn_id,
-                        "itemId": format!("reason-{}", active_turn_id),
+                        "itemId": reason_item_id,
                         "summaryIndex": 0,
                         "delta": delta
                     }),

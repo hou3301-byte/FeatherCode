@@ -73,6 +73,7 @@ pub fn run() {
             let diagnostics = Arc::new(DiagnosticsStore::new());
             diagnostics.info("app", None, "FeatherCode 后端初始化完成（零遥测模式）");
             let manager = Arc::new(EnvironmentManager::new(diagnostics.clone(), store.clone()));
+            manager.spawn_queue_dispatcher();
             let terminals = Arc::new(TerminalManager::new());
             let companion = CompanionGateway::new(
                 store.clone(),
@@ -159,6 +160,10 @@ pub fn run() {
             commands::compact_thread,
             commands::start_turn,
             commands::steer_turn,
+            commands::list_queued_messages,
+            commands::enqueue_turn_message,
+            commands::remove_queued_message,
+            commands::send_queued_message_now,
             commands::interrupt_turn,
             commands::respond_approval,
             commands::workspace_read_dir,

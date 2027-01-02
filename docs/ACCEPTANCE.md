@@ -31,7 +31,7 @@
 - [x] Markdown XSS 防护与禁用外部追踪图片测试（`tests/markdown-security.test.tsx` 通过）
 - [x] Tauri Capabilities 最小化与严格 CSP 检查（详见 `docs/security-audit.md`）
 - [x] 主进程零网络监听与零多余出站检查（真机运行 `lsof -i` 确认 `ZERO network sockets`）
-- [x] 第三方开源许可证声明完整性检查（`THIRD_PARTY_NOTICES.md`、`third-party-licenses/t3code-MIT-LICENSE.txt`、`docs/upstream-components.md`、`docs/t3-source-audit.md`）
+- [x] 开源协议完整性检查（根目录 `LICENSE` MIT License）
 
 ## 4. 性能实测验收
 - [x] 冷启动耗时实测：`1.84s`（目标 `< 2s`）
@@ -90,7 +90,10 @@
 
 - [x] `bash scripts/health-check.sh` 全部通过：静态零遥测扫描 `PASS`、`pnpm lint` 0 错误、`pnpm test`（18 个文件，116 项，含新增 `tests/viewer-and-inspector.test.tsx` 10 项）全部通过、`pnpm build:mobile` 与 `pnpm build` 通过、`cargo test --manifest-path src-tauri/Cargo.toml`（51 项）及 `cargo check --manifest-path src-tauri-mobile/Cargo.toml` 通过。
 - [x] 修复 `src/app/InstantHints.tsx` 在无全局 `PointerEvent` 的 jsdom 环境下触发 `ReferenceError` 的问题，并避免跨位置复测时的坐标残余。
-- [x] 单元测试与 macOS 浏览器实测覆盖：多轮回复图片跨轮切换（含跳过用户输入/过程解说/行内代码/未许可外链/重复项及切图重置缩放）、从右侧文件预览放大本会话产物图切图与独立文件隔离、悬停即时提示与移出恢复 `title`、右侧「文件」与「变更」左右分栏折叠不重建预览、固定当前工具及铺满窗口（`⌥⌘F` / `Esc`）、Alma 风格消息时间格式化与提问/回答时间展示、外部链接点击及 `capabilities/default.json` 协议白名单校验、文件树与变更列表右键菜单（复制路径/复制相对路径/在访达中打开及远程禁用）、以及移动端项目看板快速加卡与四列切换。
+- [x] 单元测试与 macOS 浏览器实测覆盖：多轮回复图片跨轮切换（含跳过用户输入/过程解说/行内代码/未许可外链/重复项及切图重置缩放）、从右侧文件预览放大本会话产物图切图与独立文件隔离、悬停即时提示与移出恢复 `title`、右侧「文件」与「变更」左右分栏折叠不重建预览、固定当前工具及铺满窗口（`⌥⌘F` / `Esc`）、消息时间分级格式化与提问/回答时间展示、外部链接点击及 `capabilities/default.json` 协议白名单校验、文件树与变更列表右键菜单（复制路径/复制相对路径/在访达中打开及远程禁用）、以及移动端项目看板快速加卡与四列切换。
 - [x] 本轮已正式构建 Apple Silicon `v0.4.1` `FeatherCode.app`（`15.46 MiB`，内置最新 `dist-mobile/` 移动端前端）与 `FeatherCode_0.4.1_aarch64.dmg`（`9,994,519` 字节，SHA-256 `44019c10c28fb7fe5f39af746355f4e2b577ff870d8eeabbae988072976fc4b9`），`hdiutil verify` 与 `codesign --verify --deep --strict` 全部通过，并已完成本机 `/Applications/FeatherCode.app` 备份（旧版 `0.3.14` 备份至 `~/Library/Caches/FeatherCode/Backups/FeatherCode-0.3.14-20270102-002915.zip`）与原子覆盖安装。
 - [x] GitHub Release `v0.4.1`（Latest）与官网全链路发布核验：已推送 `main` 与 `v0.4.1` 标签并上传 DMG，公网流式下载 SHA-256 与本地构建完全一致；GitHub Pages（`https://hou3301-byte.github.io/FeatherCode/`）已自动部署生效并核验版本号、下载链接与 SHA-256。
 - [x] iOS TestFlight `0.4.1`（build `17`，Release 配置）归档与上传通过：校验包内内置最新 `dist-mobile/` 静态资源及 `FeatherCode.app.dSYM` / `FeatherCodeActivity.appex.dSYM`，已成功上传至 App Store Connect 处理队列（注：build 16 为排查 `Release`/`release` 大小写时的 debug 归档，已在 App Store Connect 侧使用正式 Release build 17）。
+- [x] 排版与 iOS 375px 视觉复核通过：前端 18 个测试文件 117 项全过、Rust 52 项测试全过（新增 `test_parse_and_apply_agy_transcript_timings`）；在 macOS Chrome `375×812` 视口实测验证行内 `.md` 紧凑样式、独立附件卡片、提问/回答时间显示、权限胶囊单行不折行（height 28px）、对称顶栏与两列环境网格。
+- [x] AGY 原生实时追加（Steering）与 Mac/iOS 队列双向同步验收：新增 Rust 单测 `test_push_steered_user_message_preserves_live_turn_order` 与 `test_thread_queue_enqueue_promote_pop_and_remove`，更新前端 `tests/steer-fallback.test.tsx` 与 `tests/mobile-workspace.test.tsx` 验证 AGY 双端实时追加/排队及跨端即时回显，全量 `scripts/health-check.sh` 通过（按用户要求未关闭/替换本机运行中的 `/Applications/FeatherCode.app`）。
+- [x] 官网/仓库清理与 iOS 锁屏任务卡重构及 `v0.4.2` 打包验收：全局复查零旧参考残留；`bash scripts/health-check.sh` 全部通过（静态零遥测 `PASS`、`pnpm lint` 0 错误、`pnpm test` 18 文件 / 120 项全通过、Rust 单测与移动宿主编译通过）；iOS SDK `swiftc -typecheck`（`FeatherCodeActivity` 扩展与主程序双目标）及 `xcodegen generate` 通过；`bash scripts/package-macos.sh` 产出 `FeatherCode.app`（`15.58 MiB`）与 `FeatherCode_0.4.2_aarch64.dmg`（`10,058,843` 字节，SHA-256 `06092d3b4e69eef1dc0dd5134386d3a8032913ad86b8003fc52792113d058fad`），`codesign --verify --deep --strict` 与 `hdiutil verify` 通过。

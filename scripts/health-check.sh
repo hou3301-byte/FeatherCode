@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 echo "=== 1. 静态隐私与零遥测检查 ==="
-if grep -rnE "posthog|sentry\.io|ingest\.t3\.codes|@clerk/|api\.axiom\.co|google-analytics|StrictHostKeyChecking=no" src src-tauri/src extensions/chatgpt package.json src-tauri/Cargo.toml | grep -v "assert!"; then
+if grep -rnE "posthog|sentry\.io|@clerk/|api\.axiom\.co|google-analytics|StrictHostKeyChecking=no" src src-tauri/src extensions/chatgpt package.json src-tauri/Cargo.toml | grep -v "assert!"; then
   echo "[FAIL] 发现违禁遥测或弱安全配置！"
   exit 1
 else

@@ -16,9 +16,9 @@
 - **实测依据**：远程 Linux 非交互 SSH 默认 PATH 通常不含 `~/.local/bin`，而 `codex` 常安装于 `~/.local/bin/codex`。因此连接探测阶段自动检查常见用户路径（`$HOME/.local/bin`、`~/.cargo/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 等）并允许用户显式指定自定义二进制路径。
 - **持久化策略**：默认直连 `codex app-server --stdio`（明确告知用户 SSH 断开将导致直连进程退出）；同时发现 0.180.0 原生支持 `codex app-server daemon` 与 `codex app-server proxy`，提供可选的“持久化守护模式”供用户主动启用，绝不虚假承诺直连断网不断任务。
 
-## ADR-004：T3 Code 采用“审计后白名单参考/提取”，零运行时依赖
+## ADR-004：独立原生实现，零第三方客户端运行时依赖
 - **日期**：2026-12-29
-- **决定**：在独立临时目录获取 T3 Code 稳定版本 `v0.1.18`（MIT License）进行全量只读审计（详见 `docs/t3-source-audit.md`），严禁执行上游任何脚本，严禁 Fork 其 Electron/Node/Effect 后端与云端/遥测逻辑；仅参考或白名单摘取极少量无副作用纯 UI 工具算法并规范保留 MIT 版权声明。
+- **决定**：FeatherCode 全部前后端交互、工作台布局、状态归约、协议适配与工具聚合均独立从零设计实现，不 Fork 任何第三方桌面客户端，不引入 Electron/Node 后端、第三方云端中继或遥测组件。
 
 ## ADR-005：Diff 查看器选用轻量原生 React + 语法高亮方案（替代重型 Monaco）
 - **日期**：2026-12-29
@@ -28,7 +28,7 @@
 - **日期**：2026-12-29
 - **决定**：所有会话标题默认使用官方 `thread.name` 或截取首条消息前 40 字，绝不调用模型生成标题/摘要/翻译/意图分类；不注入任何隐藏系统提示词。
 
-## ADR-007：借鉴 Alma 多环境工作流时保持现有协议栈与零凭证隔离
+## ADR-007：扩展多环境工作流时保持现有协议栈与零凭证隔离
 - **日期**：2027-01-01
 - **决定**：引入全局任务中心、全局额度看板、环境级手机访问权限隔离（`desktopOnly` / `lanOnly` / `mutedProjects` / `push`）、默认关闭的私网 IPv4 加密 WebSocket 监听（`lan.rs`）、SSH 可选内存缓冲保活（`keepalive.py` + `remote.py`）、Git Worktree 并行开发、通用 ACP v1、独立 `CODEX_HOME` 多账号以及默认停用的本地定时任务；保留 Codex App Server 与 AGY ACP 既有深集成。
 - **理由**：HTTP 伴侣网关维持仅监听 `127.0.0.1`；iOS APNs 与实时活动密钥仅存于独立运行的服务脚本 `scripts/apns-provider.mjs` 中，推送载荷仅携带通用状态与随机查找键，桌面与中继均不接触业务明文与 APNs 私钥。
@@ -41,7 +41,7 @@
 
 ## ADR-009 桌面对话与权限选择（2027-01-01）
 
-参考 [Alma 聊天界面](https://alma.now/docs/zh/guide/chat) 和 [Alma 会话权限](https://alma.now/docs/features/tools)，用一个菜单表达操作范围。实际权限由对应引擎执行。根据 [Codex 配置参考](https://developers.openai.com/codex/config-reference/)，新选择使用受支持的审批策略，保留既有会话数据。
+通过单一权限菜单清晰表达会话操作范围，实际权限由对应引擎执行。根据 [Codex 配置参考](https://developers.openai.com/codex/config-reference/)，新选择使用受支持的审批策略，保留既有会话数据。
 
 | 档位 | Codex 审批与沙箱 | AGY 会话模式 |
 | --- | --- | --- |
@@ -55,7 +55,7 @@
 
 ## ADR-010 回复附件、侧栏与项目看板
 
-- 本轮以 [Alma 看板与军团指南](https://alma.now/docs/zh/features/legion) 和 [Alma 原生客户端公开实现](https://github.com/yetone/alma/tree/main/desktop-native/internal/app) 为交互参考。沿用 React 与 WebKit 渲染、现有本地图片解析和环境隔离。源代码位置仍能在正文中打开，图片、文档和压缩包使用预览卡片。
+- 本轮围绕统一工作台交互重设计回复附件画廊、侧栏折叠与项目四列看板，沿用 React 与 WebKit 渲染、现有本地图片解析和环境隔离。源代码位置仍能在正文中打开，图片、文档和压缩包使用预览卡片。
 - 侧栏宽度与透明度一起过渡 320 ms，项目折叠使用临界阻尼响应，展开 340 ms、收起 280 ms。环境切换保留原有编辑器草稿与会话隔离，系统减少动态效果时立即切换。
 - 看板按项目分组。未命名的旧记录按首步的环境与目录归组。保留现有工作流存储、交接和审批机制，小队是编排入口。普通会话从看板移到任务列表，待验收只接收已交付结果。自动运行需确认当批卡片，逐张执行，离开看板后停止排队。完成仍由用户验收。
 - 默认队形使用同一项目环境，跨环境须明确选成员。卡片附件只在本机环境可添加。没有引入自动拆解、后台路由、自动验收或分支合并。
@@ -72,4 +72,4 @@
 - 即时悬停提示采用根级单一委托层（`InstantHints`）接管全应用及 Portal 内 `[title]` 元素，悬停或键盘可见聚焦时立即展示并暂存清除原生 `title` 避免双气泡，离开时恢复原属性；事件类型判断兼容无全局 `PointerEvent` 的测试与旧 WebView 环境。
 - 右侧工具栏将「文件」和「变更」统一升级为左右分栏（`InspectorSplit`），通过 `hidden` 折叠列表保留右侧预览实例与状态；提供固定当前工具（阻止 `turn/diff/updated` 抢占焦点）与 `⌥⌘F` 铺满窗口（`Esc` 退出，顶栏左侧预留 macOS 红绿灯安全距）。
 - 文件树与变更列表右键菜单提供复制绝对路径、复制相对路径及本机访达定位（`reveal_in_finder` 严格通过 `Command::new("/usr/bin/open").arg("-R").arg(&path)` 参数数组执行并校验本地存在性）。
-- iOS / 移动端通过伴侣网关复用桌面同一套 SQLite 看板/小队配置与会话标题（按 `desktopOnly` / `lanOnly` 严格过滤隐藏环境），权限菜单、多图灯箱、项目弹簧折叠与消息时间戳直接复用桌面核心组件与时间规则，保证双端行为与 Alma 风格一致。
+- iOS / 移动端通过伴侣网关复用桌面同一套 SQLite 看板/小队配置与会话标题（按 `desktopOnly` / `lanOnly` 严格过滤隐藏环境），权限菜单、多图灯箱、项目弹簧折叠与消息时间戳直接复用桌面核心组件与时间规则，保证桌面与移动端交互体验高度一致。

@@ -125,7 +125,49 @@ export const codexService = {
   }) => invoke<{ turn?: unknown }>("start_turn", { input }),
 
   steerTurn: (envId: string, threadId: string, expectedTurnId: string, input: unknown[]) =>
-    invoke<{ turnId?: string }>("steer_turn", { envId, threadId, expectedTurnId, input }),
+    invoke<{ turnId?: string; steered?: boolean }>("steer_turn", {
+      envId,
+      threadId,
+      expectedTurnId,
+      input,
+    }),
+
+  listQueuedMessages: () =>
+    invoke<
+      Record<string, Array<{ id: string; text: string; imageCount: number; createdAt: number }>>
+    >("list_queued_messages"),
+
+  enqueueTurnMessage: (payload: {
+    envId: string;
+    threadId: string;
+    text: string;
+    input: unknown[];
+    imageCount: number;
+    cwd?: string | null;
+    model?: string | null;
+    effort?: string | null;
+    serviceTier?: string | null;
+    approvalPolicy?: unknown;
+    sandboxPolicy?: unknown;
+  }) =>
+    invoke<Array<{ id: string; text: string; imageCount: number; createdAt: number }>>(
+      "enqueue_turn_message",
+      { payload }
+    ),
+
+  removeQueuedMessage: (envId: string, threadId: string, itemId: string) =>
+    invoke<Array<{ id: string; text: string; imageCount: number; createdAt: number }>>(
+      "remove_queued_message",
+      { envId, threadId, itemId }
+    ),
+
+  sendQueuedMessageNow: (envId: string, threadId: string, itemId: string, interrupt: boolean) =>
+    invoke<{ ok?: boolean; interrupting?: boolean; sent?: boolean }>("send_queued_message_now", {
+      envId,
+      threadId,
+      itemId,
+      interrupt,
+    }),
 
   interruptTurn: (envId: string, threadId: string, turnId: string) =>
     invoke<unknown>("interrupt_turn", { envId, threadId, turnId }),

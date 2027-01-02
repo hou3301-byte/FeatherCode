@@ -12,6 +12,7 @@ import {
   Paperclip,
   Square,
   X,
+  Zap,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/FileTypeIcon";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -75,6 +76,7 @@ interface ChatComposerProps {
   }) => Promise<void>;
   onInterrupt: () => Promise<void>;
   onRemoveQueued: (msgId: string) => void;
+  onSendQueuedNow?: (msgId: string) => void;
   onSlashAction: (action: "compact" | "newThread" | "openDiff" | "openMcp" | "openContext" | "exportThread") => void;
   onNotify?: (type: "info" | "error" | "success", text: string) => void;
 }
@@ -104,6 +106,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onSend,
   onInterrupt,
   onRemoveQueued,
+  onSendQueuedNow,
   onSlashAction,
   onNotify,
 }) => {
@@ -578,7 +581,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       : null;
 
   const hasContent = Boolean(text.trim() || attachments.length || quotedSnippets.length);
-  const queueOnly = isRunning && profile?.agentKind !== "codex";
+  const queueOnly = isRunning && profile?.agentKind === "acp";
   const shortcut = expanded ? "⌘ / Ctrl + Enter" : "Enter";
   const sendLabel = isRunning ? (queueOnly ? "排队" : "追加") : "发送";
   const widthClass =
@@ -605,25 +608,43 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           <div className="text-[11px] font-medium text-muted">
             待发送 · {queuedMessages.length} 条
           </div>
-          {queuedMessages.map((q) => (
-            <div
-              key={q.id}
-              className="flex items-center justify-between gap-2 rounded-xl bg-surface px-3 py-1.5 text-xs"
-            >
-              <span className="truncate text-foreground">
-                {q.text ||
-                  `[图片 ×${q.attachments.filter((a) => a.type === "image" || a.type === "localImage").length || q.attachments.length}]`}
-              </span>
-              <button
-                type="button"
-                onClick={() => onRemoveQueued(q.id)}
-                className="text-subtle hover:text-danger"
-                title="移除排队消息"
+          {queuedMessages.map((q) => {
+            const imgCnt =
+              q.imageCount ??
+              (q.attachments.filter((a) => a.type === "image" || a.type === "localImage").length ||
+                q.attachments.length);
+            return (
+              <div
+                key={q.id}
+                className="flex items-center justify-between gap-2 rounded-xl bg-surface px-3 py-1.5 text-xs"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
+                <span className="truncate text-foreground">
+                  {q.text || `[图片 ×${imgCnt || 1}]`}
+                  {q.text && imgCnt > 0 ? ` · [图×${imgCnt}]` : ""}
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  {onSendQueuedNow && (
+                    <button
+                      type="button"
+                      onClick={() => onSendQueuedNow(q.id)}
+                      className="text-accent hover:opacity-80"
+                      title={isRunning ? "打断当前并立即发送" : "立即发送"}
+                    >
+                      <Zap className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onRemoveQueued(q.id)}
+                    className="text-subtle hover:text-danger"
+                    title="移除排队消息"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 

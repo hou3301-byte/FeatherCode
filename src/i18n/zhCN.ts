@@ -155,7 +155,7 @@ function pad2(n: number): string {
 }
 
 /**
- * 参考 Alma 的消息时间展示逻辑：
+ * 消息时间分级展示逻辑：
  * - 当天仅显示 `HH:mm`
  * - 同年跨日显示 `MM-DD HH:mm`
  * - 跨年显示 `YYYY-MM-DD HH:mm`

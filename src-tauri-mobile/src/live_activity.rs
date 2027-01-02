@@ -1,6 +1,9 @@
-use std::sync::OnceLock;
+use std::{
+    ffi::{c_char, CString},
+    sync::OnceLock,
+};
 
-type ActivityHandler = extern "C" fn(i32, i32, i32, i64);
+type ActivityHandler = extern "C" fn(*const c_char);
 static HANDLER: OnceLock<ActivityHandler> = OnceLock::new();
 
 // Registered by the native host before Tauri starts. No Swift symbols are required
@@ -11,8 +14,10 @@ pub extern "C" fn fc_register_activity_handler(handler: ActivityHandler) {
 }
 
 #[tauri::command]
-pub fn update_live_activity(phase: i32, agent: i32, count: i32, started: i64) {
+pub fn update_live_activity(payload: String) {
     if let Some(handler) = HANDLER.get() {
-        handler(phase, agent, count, started);
+        if let Ok(c_payload) = CString::new(payload) {
+            handler(c_payload.as_ptr());
+        }
     }
 }

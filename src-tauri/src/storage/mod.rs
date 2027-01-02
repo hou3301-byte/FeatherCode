@@ -145,6 +145,16 @@ impl LocalStore {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS turn_timestamps (
+                env_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                turn_key TEXT NOT NULL,
+                started_at INTEGER,
+                completed_at INTEGER,
+                duration_ms INTEGER,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (env_id, thread_id, turn_key)
+            );
             "#,
         )
         .map_err(|e| format!("初始化 SQLite 表结构失败：{}", e))?;
@@ -492,5 +502,66 @@ impl LocalStore {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn upsert_turn_timestamp(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+        turn_key: &str,
+        started_at: Option<i64>,
+        completed_at: Option<i64>,
+        duration_ms: Option<i64>,
+    ) -> Result<(), String> {
+        if env_id.trim().is_empty() || thread_id.trim().is_empty() || turn_key.trim().is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().timestamp();
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        conn.execute(
+            r#"
+            INSERT INTO turn_timestamps (env_id, thread_id, turn_key, started_at, completed_at, duration_ms, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(env_id, thread_id, turn_key) DO UPDATE SET
+                started_at = COALESCE(excluded.started_at, turn_timestamps.started_at),
+                completed_at = COALESCE(excluded.completed_at, turn_timestamps.completed_at),
+                duration_ms = COALESCE(excluded.duration_ms, turn_timestamps.duration_ms),
+                updated_at = excluded.updated_at
+            "#,
+            params![env_id, thread_id, turn_key, started_at, completed_at, duration_ms, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_turn_timestamps(
+        &self,
+        env_id: &str,
+        thread_id: &str,
+    ) -> Result<std::collections::HashMap<String, (Option<i64>, Option<i64>, Option<i64>)>, String> {
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT turn_key, started_at, completed_at, duration_ms FROM turn_timestamps WHERE env_id = ?1 AND thread_id = ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![env_id, thread_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = std::collections::HashMap::new();
+        for r in rows {
+            let (k, v) = r.map_err(|e| e.to_string())?;
+            out.insert(k, v);
+        }
+        Ok(out)
     }
 }
