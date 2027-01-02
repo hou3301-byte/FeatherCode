@@ -59,7 +59,7 @@
 
   <!-- Brand Typography -->
   <text x="252" y="112" fill="#FDFDFC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif" font-size="48" font-weight="700" letter-spacing="-1">FeatherCode</text>
-  <text x="254" y="150" fill="#C4C4C2" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'SF Pro Text', sans-serif" font-size="18" font-weight="400">面向 macOS 的轻量级 Codex &amp; AGY 桌面工作台 · 本地与多 SSH 远程并行隔离</text>
+  <text x="254" y="150" fill="#C4C4C2" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'SF Pro Text', sans-serif" font-size="18" font-weight="400">轻如羽翼的 macOS &amp; iOS 多引擎 Coding Agent 工作台 · 本地与 SSH 并行隔离</text>
 
   <!-- Feature Pills -->
   <g transform="translate(254, 176)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="13" font-weight="500">
@@ -75,8 +75,8 @@
     <circle cx="301" cy="15" r="3.8" fill="#5CC181"/>
     <text x="314" y="19.5" fill="#F1F1F0">Zero Telemetry</text>
 
-    <rect x="432" y="0" width="150" height="30" rx="15" fill="#383838" stroke="#565656" stroke-width="1"/>
+    <rect x="432" y="0" width="168" height="30" rx="15" fill="#383838" stroke="#565656" stroke-width="1"/>
     <circle cx="449" cy="15" r="3.8" fill="#E5A94C"/>
-    <text x="473" y="19.5" fill="#F1F1F0">iOS · v0.4.5</text>
+    <text x="462" y="19.5" fill="#F1F1F0">macOS · iOS E2EE</text>
   </g>
 </svg>

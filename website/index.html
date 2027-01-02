@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>FeatherCode — 轻如羽翼的 macOS &amp; iOS Codex &amp; AGY 工作台</title>
+    <title>FeatherCode — 轻如羽翼的 macOS &amp; iOS 多引擎 Coding Agent 工作台</title>
     <meta
       name="description"
-      content="FeatherCode 是一款基于 Tauri 2 + Rust + React 构建的 macOS 与 iOS 轻量级 Codex & AGY 工作台，支持本机与多 SSH 并行隔离、后台任务实时日志、项目看板小队、iOS 锁屏任务卡与端到端加密远控，零遥测、零凭证接触。"
+      content="FeatherCode 是一款基于 Tauri 2 + Rust 原生构建的轻量级 macOS 与 iOS Coding Agent 工作台。直连官方 Codex 与 AGY 协议，统一驾驭本机与多台 SSH 远程环境，集成代码审查、真 PTY 终端、任务看板与端到端加密移动伴侣，零遥测、零凭证接触。"
     />
-    <meta property="og:title" content="FeatherCode — 轻量级 macOS &amp; iOS Codex &amp; AGY 工作台" />
+    <meta property="og:title" content="FeatherCode — 轻量级 macOS &amp; iOS 多引擎 Coding Agent 工作台" />
     <meta
       property="og:description"
-      content="在 Mac 与多台 SSH 主机间编排 Codex 和 AGY，实时查看后台任务日志，离开电脑后用 iPhone 锁屏任务卡与灵动岛随时跟进。"
+      content="原生轻量、零遥测、直连官方协议。在 Mac 与多台 SSH 主机间并行隔离驾驭 Codex 与 AGY，离开工位后通过端到端加密在 iPhone 随时接管。"
     />
     <meta property="og:image" content="https://hou3301-byte.github.io/FeatherCode/assets/screenshot-v044-desktop-light.png" />
     <meta property="og:type" content="website" />
@@ -22,7 +22,7 @@
         --bg: #faf9f5;
         --bg-subtle: #f2f0ea;
         --surface: #ffffff;
-        --surface-elevated: #f4f2ec;
+        --surface-elevated: #f5f3ed;
         --surface-hover: #ebe8e0;
         --border: #e5e2d9;
         --border-strong: #d3cec2;
@@ -32,15 +32,15 @@
         --accent: #d97757;
         --accent-hover: #c56444;
         --accent-fg: #ffffff;
-        --accent-subtle: rgba(217, 119, 87, 0.12);
+        --accent-subtle: rgba(217, 119, 87, 0.11);
         --codex: #145b78;
-        --codex-subtle: rgba(20, 91, 120, 0.10);
+        --codex-subtle: rgba(20, 91, 120, 0.09);
         --success: #24784a;
-        --success-subtle: rgba(36, 120, 74, 0.10);
+        --success-subtle: rgba(36, 120, 74, 0.09);
         --danger: #c63c30;
         --shadow-window: 0 28px 72px rgba(27, 26, 23, 0.11), 0 6px 20px rgba(27, 26, 23, 0.05);
-        --shadow-card: 0 2px 12px rgba(27, 26, 23, 0.035);
-        --nav-bg: rgba(250, 249, 245, 0.82);
+        --shadow-card: 0 1px 3px rgba(27, 26, 23, 0.04);
+        --nav-bg: rgba(250, 249, 245, 0.84);
         --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
         --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", sans-serif;
         --font-mono: "SF Mono", Menlo, Monaco, ui-monospace, monospace;
@@ -50,8 +50,8 @@
         --bg: #17171a;
         --bg-subtle: #121215;
         --surface: #1f1f24;
-        --surface-elevated: #27272d;
-        --surface-hover: #303038;
+        --surface-elevated: #26262c;
+        --surface-hover: #2f2f37;
         --border: #2e2e36;
         --border-strong: #41414c;
         --fg: #f2f1ed;
@@ -60,15 +60,15 @@
         --accent: #e38566;
         --accent-hover: #ed9678;
         --accent-fg: #1b1411;
-        --accent-subtle: rgba(227, 133, 102, 0.16);
+        --accent-subtle: rgba(227, 133, 102, 0.15);
         --codex: #7cc9e0;
-        --codex-subtle: rgba(124, 201, 224, 0.15);
+        --codex-subtle: rgba(124, 201, 224, 0.14);
         --success: #5cc181;
-        --success-subtle: rgba(92, 193, 129, 0.14);
+        --success-subtle: rgba(92, 193, 129, 0.13);
         --danger: #eb7668;
         --shadow-window: 0 32px 84px rgba(0, 0, 0, 0.56), 0 8px 24px rgba(0, 0, 0, 0.36);
-        --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.24);
-        --nav-bg: rgba(23, 23, 26, 0.82);
+        --shadow-card: 0 1px 4px rgba(0, 0, 0, 0.25);
+        --nav-bg: rgba(23, 23, 26, 0.84);
       }
 
       * { box-sizing: border-box; }
@@ -79,7 +79,8 @@
         color: var(--fg);
         font-family: var(--font-sans);
         font-size: 15px;
-        line-height: 1.68;
+        line-height: 1.7;
+        overflow-x: clip;
         -webkit-font-smoothing: antialiased;
         transition: background-color 0.2s ease, color 0.2s ease;
       }
@@ -126,7 +127,7 @@
         align-items: center;
         gap: 6px;
         cursor: pointer;
-        transition: all 0.15s ease;
+        transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
       }
       .icon-btn:hover { background: var(--surface-hover); color: var(--fg); border-color: var(--border-strong); }
 
@@ -144,7 +145,7 @@
         justify-content: center;
         gap: 8px;
         cursor: pointer;
-        transition: background-color 0.15s ease, transform 0.15s ease;
+        transition: background-color 0.15s ease;
       }
       .btn-primary:hover { background: var(--accent-hover); }
       .btn-secondary {
@@ -168,16 +169,19 @@
 
       /* Hero */
       .hero {
-        padding: 68px 0 40px;
+        padding: 72px 0 36px;
         background:
-          radial-gradient(640px 260px at 18% 0%, rgba(217, 119, 87, 0.09), transparent 70%),
-          radial-gradient(640px 260px at 82% 0%, rgba(20, 91, 120, 0.08), transparent 70%);
+          radial-gradient(680px 260px at 18% 0%, rgba(217, 119, 87, 0.08), transparent 72%),
+          radial-gradient(680px 260px at 82% 0%, rgba(20, 91, 120, 0.07), transparent 72%);
       }
       .hero-head { max-width: 820px; margin: 0 auto; text-align: center; }
       .eyebrow {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 9px;
+        max-width: 100%;
         padding: 5px 14px;
         border-radius: 999px;
         border: 1px solid var(--border);
@@ -189,11 +193,13 @@
         box-shadow: var(--shadow-card);
       }
       .eyebrow-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+      .eyebrow a { color: var(--fg); font-weight: 600; }
+      .eyebrow a:hover { color: var(--accent); }
       .hero h1 {
         margin: 0;
         font-family: var(--font-display);
         font-size: clamp(34px, 5.2vw, 56px);
-        line-height: 1.13;
+        line-height: 1.14;
         font-weight: 750;
         letter-spacing: -0.035em;
       }
@@ -201,10 +207,10 @@
       .hero h1 .codex-word { color: var(--codex); }
       .hero-sub {
         margin: 20px auto 0;
-        max-width: 680px;
+        max-width: 670px;
         color: var(--muted);
         font-size: 16.5px;
-        line-height: 1.75;
+        line-height: 1.78;
       }
       .hero-sub code {
         font-size: 0.88em;
@@ -217,7 +223,7 @@
       .hero-meta { margin-top: 16px; font-size: 12.5px; color: var(--subtle); }
 
       /* Interactive Stage */
-      .stage-wrap { margin-top: 48px; }
+      .stage-wrap { margin-top: 50px; }
       .stage-controls {
         display: flex;
         align-items: center;
@@ -225,9 +231,12 @@
         flex-wrap: wrap;
         gap: 12px;
         margin-bottom: 14px;
+        min-width: 0;
       }
       .segmented {
         display: inline-flex;
+        max-width: 100%;
+        min-width: 0;
         padding: 4px;
         border-radius: 11px;
         background: var(--bg-subtle);
@@ -244,7 +253,7 @@
         padding: 7px 14px;
         border-radius: 8px;
         cursor: pointer;
-        transition: all 0.15s ease;
+        transition: background-color 0.15s ease, color 0.15s ease;
       }
       .seg-btn.active {
         background: var(--surface);
@@ -265,15 +274,24 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 12px;
         background: var(--bg-subtle);
         border-bottom: 1px solid var(--border);
       }
-      .traffic-lights { display: flex; align-items: center; gap: 7px; }
+      .traffic-lights { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
       .tl { width: 11px; height: 11px; border-radius: 50%; }
       .tl.red { background: #ec6a5e; }
       .tl.yellow { background: #f4bf4f; }
       .tl.green { background: #61c554; }
-      .mac-title-label { font-size: 12.5px; color: var(--subtle); font-weight: 500; }
+      .mac-title-label {
+        font-size: 12.5px;
+        color: var(--subtle);
+        font-weight: 500;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       .stage-img-btn { display: block; width: 100%; padding: 0; border: none; background: transparent; cursor: zoom-in; }
       .stage-img { display: block; width: 100%; height: auto; }
       .stage-caption { margin-top: 14px; text-align: center; font-size: 13.5px; color: var(--muted); }
@@ -293,16 +311,16 @@
       .metric-item:last-child { border-right: none; }
       .metric-val {
         font-family: var(--font-display);
-        font-size: 27px;
+        font-size: 26px;
         font-weight: 750;
         letter-spacing: -0.025em;
       }
       .metric-val .unit { font-size: 14px; font-weight: 600; color: var(--accent); margin-left: 3px; }
-      .metric-label { margin-top: 5px; font-size: 13px; color: var(--muted); }
+      .metric-label { margin-top: 6px; font-size: 13px; color: var(--muted); line-height: 1.55; }
 
-      /* Section */
-      section.block { padding: 72px 0 12px; }
-      .section-head { max-width: 720px; margin-bottom: 34px; }
+      /* Section Base */
+      section.block { padding: 80px 0 8px; }
+      .section-head { max-width: 720px; margin-bottom: 36px; }
       .section-kicker {
         font-size: 12px;
         font-weight: 700;
@@ -314,27 +332,80 @@
       .section-head h2 {
         margin: 0;
         font-family: var(--font-display);
-        font-size: clamp(24px, 3.2vw, 32px);
+        font-size: clamp(25px, 3.2vw, 34px);
         line-height: 1.24;
         font-weight: 750;
-        letter-spacing: -0.025em;
+        letter-spacing: -0.028em;
       }
       .section-head p { margin: 10px 0 0; color: var(--muted); font-size: 15.5px; }
 
-      /* Feature Cards */
-      .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-      .card {
-        padding: 24px 26px;
+      /* Philosophy — Editorial 2x2 Grid with Numbered Dividers */
+      .philosophy-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        background: var(--surface);
+        overflow: hidden;
+        box-shadow: var(--shadow-card);
+      }
+      .phil-item {
+        min-width: 0;
+        padding: 30px 32px;
+        border-right: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .phil-item:nth-child(2n) { border-right: none; }
+      .phil-item:nth-child(n + 3) { border-bottom: none; }
+      .phil-num {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--accent);
+        letter-spacing: 0.06em;
+      }
+      .phil-item h3 {
+        margin: 0;
+        font-family: var(--font-display);
+        font-size: 18px;
+        font-weight: 680;
+        letter-spacing: -0.02em;
+      }
+      .phil-item p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.72; }
+      .phil-item code {
+        font-size: 12.5px;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: var(--surface-elevated);
+        color: var(--fg);
+      }
+
+      /* Capabilities — Asymmetric Bento Layout */
+      .bento-grid {
+        display: grid;
+        grid-template-columns: repeat(12, 1fr);
+        gap: 16px;
+      }
+      .bento-card {
+        min-width: 0;
+        padding: 26px 28px;
         border-radius: 16px;
         border: 1px solid var(--border);
         background: var(--surface);
         box-shadow: var(--shadow-card);
         display: flex;
         flex-direction: column;
-        gap: 10px;
-        transition: border-color 0.16s ease, transform 0.16s ease;
+        gap: 12px;
+        transition: border-color 0.16s ease;
       }
-      .card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+      .bento-card:hover { border-color: var(--border-strong); }
+      .span-7 { grid-column: span 7; }
+      .span-5 { grid-column: span 5; }
+      .span-6 { grid-column: span 6; }
+      .span-4 { grid-column: span 4; }
       .card-badge {
         align-self: flex-start;
         font-size: 11.5px;
@@ -346,17 +417,44 @@
       }
       .card-badge.teal { background: var(--codex-subtle); color: var(--codex); }
       .card-badge.green { background: var(--success-subtle); color: var(--success); }
-      .card h3 { margin: 2px 0 0; font-size: 16.5px; font-weight: 650; letter-spacing: -0.015em; }
-      .card p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.68; }
-      .card code { font-size: 12.5px; padding: 1px 5px; border-radius: 5px; background: var(--surface-elevated); color: var(--fg); }
+      .bento-card h3 {
+        margin: 0;
+        font-family: var(--font-display);
+        font-size: 18px;
+        font-weight: 680;
+        letter-spacing: -0.02em;
+      }
+      .bento-card p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.72; }
+      .bento-card code {
+        font-size: 12.5px;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: var(--surface-elevated);
+        color: var(--fg);
+      }
+      .cap-tags {
+        margin-top: auto;
+        padding-top: 8px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+      }
+      .cap-tag {
+        font-size: 12px;
+        color: var(--muted);
+        background: var(--bg-subtle);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 3px 9px;
+      }
 
-      /* iOS Live Activity & Companion Showcase */
+      /* iOS Companion Showcase */
       .ios-stage {
-        border-radius: 26px;
-        padding: clamp(28px, 4.5vw, 56px);
+        border-radius: 24px;
+        padding: clamp(28px, 4.5vw, 54px);
         background:
-          radial-gradient(520px 320px at 14% 12%, rgba(224, 130, 98, 0.16), transparent 65%),
-          radial-gradient(520px 320px at 88% 85%, rgba(69, 184, 214, 0.16), transparent 65%),
+          radial-gradient(520px 300px at 14% 12%, rgba(224, 130, 98, 0.14), transparent 65%),
+          radial-gradient(520px 300px at 88% 85%, rgba(69, 184, 214, 0.14), transparent 65%),
           #191817;
         color: #f4f3ef;
         border: 1px solid rgba(255, 255, 255, 0.1);
@@ -382,12 +480,12 @@
         margin: 14px 0 12px;
         font-family: var(--font-display);
         font-size: clamp(24px, 3vw, 34px);
-        line-height: 1.2;
+        line-height: 1.22;
         letter-spacing: -0.025em;
         color: #fff;
       }
-      .ios-stage p { margin: 0 0 16px; color: rgba(244, 243, 239, 0.76); font-size: 14.5px; line-height: 1.75; }
-      .ios-points { list-style: none; padding: 0; margin: 0 0 22px; display: flex; flex-direction: column; gap: 10px; }
+      .ios-stage p { margin: 0 0 16px; color: rgba(244, 243, 239, 0.78); font-size: 14.5px; line-height: 1.76; }
+      .ios-points { list-style: none; padding: 0; margin: 0 0 22px; display: flex; flex-direction: column; gap: 11px; }
       .ios-points li {
         font-size: 13.5px;
         color: rgba(244, 243, 239, 0.86);
@@ -433,9 +531,63 @@
       .phone-shot.featured:hover { transform: scale(1.06) translateY(-3px); }
       .phone-shot img { display: block; width: 100%; height: auto; }
 
+      /* Architecture Diagram */
+      .arch-strip {
+        margin-bottom: 18px;
+        padding: 26px 28px;
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        box-shadow: var(--shadow-card);
+      }
+      .arch-flow {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.15fr) auto minmax(0, 1fr);
+        align-items: stretch;
+        gap: 14px;
+      }
+      .arch-node {
+        min-width: 0;
+        padding: 18px 20px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .arch-node.core {
+        border-color: var(--accent);
+        background: var(--surface);
+      }
+      .arch-node-kicker {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--subtle);
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      .arch-node.core .arch-node-kicker { color: var(--accent); }
+      .arch-node strong { font-size: 15px; font-weight: 680; }
+      .arch-node span { font-size: 13px; color: var(--muted); line-height: 1.55; }
+      .arch-arrow {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        padding: 0 4px;
+        color: var(--subtle);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        text-align: center;
+      }
+      .arch-arrow-line { font-size: 16px; color: var(--codex); letter-spacing: -1px; }
+
       /* Security */
       .security-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-      .sec-panel { padding: 26px 28px; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); }
+      .sec-panel { min-width: 0; padding: 26px 28px; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); }
       .sec-title { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 650; margin: 0 0 14px; }
       .sec-dot { width: 9px; height: 9px; border-radius: 50%; }
       .sec-dot.ok { background: var(--success); }
@@ -507,7 +659,7 @@
       .doc-link span { display: block; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
 
       /* Footer */
-      footer { margin-top: 76px; border-top: 1px solid var(--border); padding: 28px 0 42px; color: var(--subtle); font-size: 13px; }
+      footer { margin-top: 80px; border-top: 1px solid var(--border); padding: 28px 0 42px; color: var(--subtle); font-size: 13px; }
       .footer-inner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
       .footer-links { display: flex; align-items: center; gap: 20px; }
       .footer-links a:hover { color: var(--fg); }
@@ -539,17 +691,25 @@
         .metrics-grid { grid-template-columns: repeat(2, 1fr); }
         .metric-item:nth-child(2) { border-right: none; }
         .metric-item:nth-child(1), .metric-item:nth-child(2) { border-bottom: 1px solid var(--border); }
-        .feature-grid { grid-template-columns: repeat(2, 1fr); }
+        .philosophy-grid { grid-template-columns: 1fr; }
+        .phil-item { border-right: none; border-bottom: 1px solid var(--border); }
+        .phil-item:last-child { border-bottom: none; }
+        .bento-grid { grid-template-columns: 1fr; }
+        .span-7, .span-5, .span-6, .span-4 { grid-column: auto; }
         .ios-stage { grid-template-columns: 1fr; }
+        .arch-flow { grid-template-columns: 1fr; }
+        .arch-arrow { padding: 2px 0; }
+        .arch-arrow-line { display: inline-block; transform: rotate(90deg); }
         .security-grid, .install-grid { grid-template-columns: 1fr; }
         .docs-grid { grid-template-columns: repeat(2, 1fr); }
       }
       @media (max-width: 640px) {
         .container { padding-inline: 16px; }
-        .nav-actions a.icon-btn, .stage-hint, #themeLabel { display: none; }
-        .segmented { width: 100%; overflow-x: auto; }
-        .seg-btn { white-space: nowrap; font-size: 12px; padding: 7px 10px; }
-        .feature-grid, .docs-grid, .metrics-grid { grid-template-columns: 1fr; }
+        .nav-actions a.icon-btn, .stage-hint, #themeLabel, .mac-title-spacer { display: none; }
+        .segmented { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        .seg-btn { white-space: nowrap; font-size: 12px; padding: 7px 10px; flex-shrink: 0; }
+        .phil-item, .bento-card, .sec-panel, .install-card, .arch-strip { padding: 20px; }
+        .docs-grid, .metrics-grid { grid-template-columns: 1fr; }
         .metric-item { border-right: none; border-bottom: 1px solid var(--border); }
         .metric-item:last-child { border-bottom: none; }
         .phone-trio { gap: 8px; }
@@ -567,10 +727,10 @@
         </a>
 
         <nav class="nav-links" aria-label="主导航">
-          <a href="#showcase">桌面工作台</a>
-          <a href="#ios">iOS 锁屏与伴侣</a>
-          <a href="#features">核心特性</a>
-          <a href="#security">隐私安全</a>
+          <a href="#philosophy">设计理念</a>
+          <a href="#capabilities">核心能力</a>
+          <a href="#companion">移动伴侣</a>
+          <a href="#architecture">架构与安全</a>
           <a href="#install">下载安装</a>
         </nav>
 
@@ -580,51 +740,51 @@
             <span id="themeLabel">深色</span>
           </button>
           <a class="icon-btn" href="https://github.com/hou3301-byte/FeatherCode" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a class="btn-primary" href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.5/FeatherCode_0.4.5_aarch64.dmg">下载 v0.4.5</a>
+          <a class="btn-primary" href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.5/FeatherCode_0.4.5_aarch64.dmg">下载 macOS 版</a>
         </div>
       </div>
     </header>
 
     <main>
-      <!-- Hero + Interactive Stage -->
+      <!-- Hero + Product Showcase -->
       <section class="hero" id="showcase">
         <div class="container">
           <div class="hero-head">
             <div class="eyebrow">
               <span class="eyebrow-dot"></span>
-              <span>v0.4.5 发布 · 子 Agent 实时进度监控、后台日志 Live Tail、智能文件定位与全新 iOS 锁屏任务卡 · macOS 13+</span>
+              <span>macOS 13+ · iOS 16.2+ · MIT 开源 · 最新 <a href="https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.4.5">v0.4.5</a></span>
             </div>
             <h1>
               轻如羽翼的 <span class="accent-word">Codex</span> &amp; <span class="codex-word">AGY</span><br />
-              桌面与 iOS 协同工作台
+              多主机研发工作台
             </h1>
             <p class="hero-sub">
-              基于 Tauri 2 与 Rust 原生构建，直连官方 <code>codex app-server</code> 与 <code>agy acp</code>。
-              在 Mac 与多台 SSH Linux 主机间并行隔离任务、实时查看后台脚本日志与四列项目看板；
-              离开电脑后，<strong>iPhone 扫码端到端加密直连，锁屏与灵动岛实时掌控进度</strong>。
+              基于 <strong>Tauri 2 + Rust</strong> 原生构建，直连官方 <code>codex app-server</code> 与 <code>agy acp</code> 协议。
+              在一个克制、快速的原生窗口里，并行驾驭本机与多台 SSH 远程主机、审查代码变更与编排多 Agent 协作；
+              离开电脑后，用 <strong>iPhone 端到端加密伴侣</strong>随时接管进度与审批。
             </p>
             <div class="hero-cta">
               <a class="btn-primary btn-lg" href="https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.5/FeatherCode_0.4.5_aarch64.dmg">
                 下载 macOS v0.4.5 (.dmg · Apple Silicon)
               </a>
               <a class="btn-secondary btn-lg" href="https://github.com/hou3301-byte/FeatherCode" target="_blank" rel="noopener noreferrer">
-                查看 GitHub 源码
+                浏览 GitHub 源码
               </a>
             </div>
             <div class="hero-meta">
-              Apple Silicon · 无 Electron 臃肿运行时 · 零遥测零凭证接触 · MIT 开源
+              原生架构无 Electron 负担 · 零遥测零凭证接触 · 协议原样透传
             </div>
           </div>
 
           <div class="stage-wrap">
             <div class="stage-controls">
               <div class="segmented" role="group" aria-label="桌面界面预览">
-                <button data-scene="light" class="seg-btn active" type="button" aria-pressed="true">浅色 · 实时日志与审查</button>
-                <button data-scene="dark" class="seg-btn" type="button" aria-pressed="false">深色 · SSH AGY 工作台</button>
-                <button data-scene="board" class="seg-btn" type="button" aria-pressed="false">项目四列看板与小队</button>
-                <button data-scene="start" class="seg-btn" type="button" aria-pressed="false">新会话与三档权限</button>
+                <button data-scene="light" class="seg-btn active" type="button" aria-pressed="true">三栏协同工作台</button>
+                <button data-scene="dark" class="seg-btn" type="button" aria-pressed="false">深色 SSH 远端开发</button>
+                <button data-scene="board" class="seg-btn" type="button" aria-pressed="false">项目看板与小队编排</button>
+                <button data-scene="start" class="seg-btn" type="button" aria-pressed="false">专注启动与权限控制</button>
               </div>
-              <span class="stage-hint">点击任意截图放大查看高清原图</span>
+              <span class="stage-hint">点击截图放大查看高清原图</span>
             </div>
 
             <div class="mac-window">
@@ -634,176 +794,284 @@
                   <span class="tl yellow"></span>
                   <span class="tl green"></span>
                 </div>
-                <div id="windowTitle" class="mac-title-label">FeatherCode · 后台任务实时日志、海青文件令牌与双栏 Diff</div>
-                <div style="width: 44px"></div>
+                <div id="windowTitle" class="mac-title-label">FeatherCode · 三栏协同工作台（项目树 · 对话与执行流 · 双栏代码审查）</div>
+                <div class="mac-title-spacer" style="width: 44px; flex-shrink: 0"></div>
               </div>
               <button id="stageOpenBtn" class="stage-img-btn" type="button" aria-label="放大查看应用截图">
                 <img
                   id="stageImg"
                   class="stage-img"
                   src="./assets/screenshot-v044-desktop-light.png"
-                  alt="FeatherCode v0.4.4 浅色工作台，展示后台任务实时日志、海青可预览文件令牌与右侧双栏代码差异"
+                  alt="FeatherCode 浅色三栏工作台：左侧项目与会话树、中间结构化执行对话流、右侧双栏文件与代码审查"
                 />
               </button>
             </div>
             <p id="stageCaption" class="stage-caption">
-              前台运行命令与后台长任务自动 Live Tail 实时输出，回复中的海青文件令牌一键直达右侧预览与归属分明的双栏 Diff。
+              左栏统一收纳多环境项目与会话，中栏清晰呈现步骤、实时执行日志与文件引用，右栏直达文件预览与归属分明的代码 Diff。
             </p>
           </div>
         </div>
       </section>
 
-      <!-- Metrics Strip -->
+      <!-- Core Baseline Metrics -->
       <section class="metrics">
         <div class="container">
           <div class="metrics-grid">
             <div class="metric-item">
               <div class="metric-val">≈15<span class="unit">MiB</span></div>
-              <div class="metric-label">完整 macOS .app（内嵌移动前端与离线预览字体）</div>
+              <div class="metric-label">完整原生 macOS 应用体量（含移动前端与离线预览组件）</div>
             </div>
             <div class="metric-item">
-              <div class="metric-val">Live Tail</div>
-              <div class="metric-label">前台流式输出 + 后台长任务 1.5s 安全磁盘日志追踪</div>
+              <div class="metric-val">双引擎<span class="unit">· 多主机</span></div>
+              <div class="metric-label">Codex 与 AGY 原生协议直连，本机与多台 SSH 严格隔离并行</div>
             </div>
             <div class="metric-item">
-              <div class="metric-val">E2EE</div>
-              <div class="metric-label">iPhone 扫码即连 · AES-256-GCM 零知识端到端加密</div>
+              <div class="metric-val">AES-256</div>
+              <div class="metric-label">零知识端到端加密，扫码即可在 iPhone 或网页随时接管</div>
             </div>
             <div class="metric-item">
-              <div class="metric-val">0<span class="unit">条</span></div>
-              <div class="metric-label">第三方遥测请求、埋点或认证凭证读取行为</div>
+              <div class="metric-val">0<span class="unit">遥测</span></div>
+              <div class="metric-label">无第三方埋点、无黑盒云服务、绝不读取任何账号凭证</div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- iOS Native Companion & Live Activity -->
-      <section id="ios" class="block">
+      <!-- Design Philosophy -->
+      <section id="philosophy" class="block">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Design Philosophy</div>
+            <h2>为什么做 FeatherCode</h2>
+            <p>围绕重度 Coding Agent 开发者的日常工作流，在速度、透明度、多机并行与隐私之间给出清晰答案。</p>
+          </div>
+
+          <div class="philosophy-grid">
+            <article class="phil-item">
+              <span class="phil-num">01 / PROTOCOL NATIVE</span>
+              <h3>直连官方协议，拒绝黑盒封装</h3>
+              <p>
+                直接通过 stdio 管道对接本机或远端安装的官方 <code>codex app-server</code> 与 <code>agy acp</code>。
+                模型列表、思考强度、实时额度与审批策略全部原样透传，绝不篡改用户 Prompt 或引入隐式中间层。
+              </p>
+            </article>
+
+            <article class="phil-item">
+              <span class="phil-num">02 / NATIVE &amp; ISOLATED</span>
+              <h3>原生轻盈，为多主机并行而生</h3>
+              <p>
+                进程管理、OpenSSH 通道、交互终端与本地元数据全部下沉到 Rust 内核，告别多窗口卡顿与内存膨胀。
+                本机 macOS 与每一台 SSH Linux 主机各自独立持有连接、会话与缓存，切换环境时后台任务持续推进互不干扰。
+              </p>
+            </article>
+
+            <article class="phil-item">
+              <span class="phil-num">03 / TRANSPARENT CONTROL</span>
+              <h3>过程清晰可见，随时介入不失控</h3>
+              <p>
+                将复杂长任务的执行过程结构化呈现：阶段步骤、命令行输出、后台任务日志、子代理进度与文件修改各自归位。
+                执行中可随时实时追加指令、排队续发、划词分支追问，权限边界清晰可控。
+              </p>
+            </article>
+
+            <article class="phil-item">
+              <span class="phil-num">04 / DESKTOP TO MOBILE</span>
+              <h3>桌面深度研发，离开工位依然在线</h3>
+              <p>
+                写代码、看大段 Diff 与跑终端在 Mac 上全力展开；合盖前关窗后台保活，起身离开后在 iPhone 与锁屏实时活动上查看进度、处理审批或调度看板，双端共享同一条权威执行队列。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Core Capabilities -->
+      <section id="capabilities" class="block">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Core Capabilities</div>
+            <h2>一套从提问到交付的完整研发工作台</h2>
+            <p>把多引擎连接、对话执行流、代码审查、终端、项目看板与移动远控收敛到一致、安静的原生体验里。</p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="bento-card span-7">
+              <span class="card-badge">多引擎 &amp; 多主机工作台</span>
+              <h3>一窗驾驭本机与多台 SSH 远程主机</h3>
+              <p>
+                最左侧极细轨道栏支持 <code>⌘1~⌘9</code> 在本机与多台远端 Linux/macOS 环境间瞬切，同时管理 Codex 与 AGY 双引擎及多账号
+                <code>CODEX_HOME</code>。自动解析 <code>~/.ssh/config</code> 与非交互环境 <code>PATH</code>，并支持可选远程保活通道在断线重连后补发输出。
+              </p>
+              <div class="cap-tags">
+                <span class="cap-tag">Codex app-server</span>
+                <span class="cap-tag">AGY ACP</span>
+                <span class="cap-tag">OpenSSH 原生直连</span>
+                <span class="cap-tag">环境物理隔离</span>
+                <span class="cap-tag">断线保活补发</span>
+              </div>
+            </article>
+
+            <article class="bento-card span-5">
+              <span class="card-badge teal">结构化执行流</span>
+              <h3>长任务透明可控，随时转向不中断</h3>
+              <p>
+                按「提问 → 阶段步骤 → 独立可滚过程流 → 最终答复」组织每一轮对话，实时透视命令输出、后台脚本日志与子 Agent 进展。支持运行中直接追加指令（Steering）、双端同步排队、划词引用与侧边分支追问。
+              </p>
+              <div class="cap-tags">
+                <span class="cap-tag">实时追加 &amp; 排队</span>
+                <span class="cap-tag">子 Agent 进度</span>
+                <span class="cap-tag">后台日志 Live Tail</span>
+                <span class="cap-tag">侧边分支追问</span>
+              </div>
+            </article>
+
+            <article class="bento-card span-6">
+              <span class="card-badge green">代码审查与多格式工作区</span>
+              <h3>归属分明的双栏审查、富预览与真 PTY 终端</h3>
+              <p>
+                右侧支持可拖拽折叠的双栏文件树与代码 Diff，精准区分「Agent 本轮修改 / 本会话修改 / 工作区原有修改」，绝不执行破坏性重置。
+                支持回复内文件与相对路径智能定位直达、语法高亮、跨轮多图灯箱、PDF/Office/表格及独立沙箱 HTML 离线预览，并内置
+                <code>portable-pty</code> + <code>@xterm/xterm</code> 真交互多标签终端与 Git Worktree 并行管理。
+              </p>
+              <div class="cap-tags">
+                <span class="cap-tag">归属分明 Diff</span>
+                <span class="cap-tag">Git Worktree</span>
+                <span class="cap-tag">离线多格式预览</span>
+                <span class="cap-tag">真交互 PTY 终端</span>
+              </div>
+            </article>
+
+            <article class="bento-card span-6">
+              <span class="card-badge">任务中枢与多 Agent 协作</span>
+              <h3>从单次对话延伸到项目看板与小队编排</h3>
+              <p>
+                内置全局任务中心与额度看板，集中处理跨环境的待审批、运行中与已完成任务。通过项目四列看板（待办 / 进行中 / 待验收 / 已完成）拖动触发执行与人工验收，并支持多 Agent 串行接力、并行汇总、定时任务与零 Cookie 的 ChatGPT 网页协作交接。
+              </p>
+              <div class="cap-tags">
+                <span class="cap-tag">全局任务与额度</span>
+                <span class="cap-tag">项目四列看板</span>
+                <span class="cap-tag">串并行小队</span>
+                <span class="cap-tag">定时任务</span>
+                <span class="cap-tag">网页协作扩展</span>
+              </div>
+            </article>
+
+            <article class="bento-card span-4">
+              <span class="card-badge teal">中文与效率手感</span>
+              <h3>为中文与长会话精细打磨</h3>
+              <p>
+                全链路中文输入法防误发（IME 组合态保护）、粘贴与拖拽多图、虚拟滚动长对话流畅贴底、暖纸/暖炭双主题与 <code>⌘K</code> 全局命令面板。
+              </p>
+            </article>
+
+            <article class="bento-card span-4">
+              <span class="card-badge">三档权限边界</span>
+              <h3>可控的自动化审批语义</h3>
+              <p>
+                统一收敛为请求确认 / 自动模式 / 完全访问三档，严格透传官方审批与用户输入卡片，切换完全访问必须经二次确认，绝不越权自动批准。
+              </p>
+            </article>
+
+            <article class="bento-card span-4">
+              <span class="card-badge green">无感后台保活</span>
+              <h3>关窗不断联，菜单栏一键唤回</h3>
+              <p>
+                点击关闭按钮自动转入后台保持远程引擎、排队任务与手机伴侣在线，配合 macOS 菜单栏托盘与 Dock 审批角标，随时召回工作台。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Companion & iOS Showcase -->
+      <section id="companion" class="block">
         <div class="container">
           <div class="ios-stage">
             <div>
-              <span class="ios-kicker">iOS 16.2+ 原生客户端 · 灵动岛 &amp; 锁屏实时活动</span>
-              <h2>离开 Mac，锁屏一眼掌控全部进度</h2>
+              <span class="ios-kicker">跨端协同 · iOS 16.2+ 原生客户端 &amp; 加密移动网页</span>
+              <h2>离开桌面，工作流依然在你掌心</h2>
               <p>
-                全新重构的 iOS 锁屏任务卡与灵动岛采用暖炭质感设计，实时呈现引擎与项目环境、任务标题、当前工具动作、分段步骤进度条、改动文件数与审批阻断提醒。
+                在 Mac 设置中扫码一次即可建立端到端加密绑定，无需公网服务器或复杂组网。无论是通勤路上还是离开工位，都能在 iPhone 上完整接管正在运行的任务。
               </p>
               <ul class="ios-points">
-                <li><strong>Face ID 锁屏隐私保护</strong>：敏感标题与步骤默认受 iOS 原生隐私模糊保护，扫脸即显；也可一键隐藏详情。</li>
-                <li><strong>桌面与 iOS 全量对齐</strong>：支持 AGY 运行中实时追加、跨端单一权威队列同步、后台日志实时查看、三档权限、跨轮多图灯箱与项目看板小队。</li>
-                <li><strong>零配置扫码加密直连</strong>：在 Mac 开启远控扫一次二维码永久绑定，无需 VPS 与域名。</li>
+                <li><strong>桌面级移动端体验</strong>：支持多环境切换、流式对话、运行中实时追加、三档权限、文件与 Diff 查阅、多图灯箱以及共享的项目看板与小队。</li>
+                <li><strong>iOS 锁屏实时活动与灵动岛</strong>：暖炭质感任务卡实时显示引擎与项目、当前步骤进度条、改动文件数与审批提醒，默认支持 Face ID 锁屏隐私保护。</li>
+                <li><strong>开源零知识中继 + 局域网直连</strong>：所有流量经 AES-256-GCM 端到端加密，密钥仅留存在你的 Mac 与手机本地，中继节点只转发密文。</li>
               </ul>
               <a class="ios-link" href="https://github.com/hou3301-byte/FeatherCode/blob/main/docs/ios-testflight-guide.md" target="_blank" rel="noopener noreferrer">
                 查看 iOS 构建与 TestFlight 分发指南 →
               </a>
             </div>
             <div class="phone-trio">
-              <a class="phone-shot js-zoom" href="./assets/screenshot-v044-mobile-chat.png" data-alt="iPhone 移动端对话流、后台日志实时跟踪与海青可预览文件令牌">
-                <img src="./assets/screenshot-v044-mobile-chat.png" loading="lazy" alt="iPhone 移动端对话流与后台日志实时跟踪" />
+              <a class="phone-shot js-zoom" href="./assets/screenshot-v044-mobile-chat.png" data-alt="iPhone 移动端对话流、执行过程与文件预览">
+                <img src="./assets/screenshot-v044-mobile-chat.png" loading="lazy" alt="iPhone 移动端完整对话与执行跟踪" />
               </a>
-              <a class="phone-shot featured js-zoom" href="./assets/screenshot-v044-ios-live-activity.png" data-alt="iOS 锁屏实时活动任务卡与灵动岛：运行中分段进度条与审批高亮态">
-                <img src="./assets/screenshot-v044-ios-live-activity.png" loading="lazy" alt="iOS 锁屏任务卡与灵动岛实景展示" />
+              <a class="phone-shot featured js-zoom" href="./assets/screenshot-v044-ios-live-activity.png" data-alt="iOS 锁屏实时活动任务卡与灵动岛">
+                <img src="./assets/screenshot-v044-ios-live-activity.png" loading="lazy" alt="iOS 锁屏实时活动任务卡与灵动岛" />
               </a>
-              <a class="phone-shot js-zoom" href="./assets/screenshot-mobile-move.png" data-alt="iPhone 侧栏项目树与会话移动归属确认">
-                <img src="./assets/screenshot-mobile-move.png" loading="lazy" alt="iPhone 侧栏与移动会话" />
+              <a class="phone-shot js-zoom" href="./assets/screenshot-mobile-move.png" data-alt="iPhone 侧栏项目树与会话管理">
+                <img src="./assets/screenshot-mobile-move.png" loading="lazy" alt="iPhone 侧栏项目树与会话管理" />
               </a>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Core Features -->
-      <section id="features" class="block">
+      <!-- Architecture & Security -->
+      <section id="architecture" class="block">
         <div class="container">
           <div class="section-head">
-            <div class="section-kicker">Core Capabilities</div>
-            <h2>为高频日常开发打磨的工程工作台</h2>
-            <p>每一处设计都服务于清晰的阅读流、可控的自动化边界与双端无割裂的协同效率。</p>
+            <div class="section-kicker">Architecture &amp; Security</div>
+            <h2>清晰的数据链路，不可妥协的安全边界</h2>
+            <p>你的代码、会话记录与登录凭证只停留在你的设备与官方 CLI 之间，全部代码开放审计。</p>
           </div>
 
-          <div class="feature-grid">
-            <article class="card">
-              <span class="card-badge teal">实时日志与子代理</span>
-              <h3>前台输出、后台 Live Tail &amp; 子 Agent 进度</h3>
-              <p>
-                执行中的命令自动展开跟底；后台长任务按 <code>1.5s</code> 安全拉取磁盘日志；Codex 与 AGY 子代理实时展示角色、步数、工具时间线与最新汇报（本机与 SSH 均支持）。
-              </p>
-            </article>
-
-            <article class="card">
-              <span class="card-badge">双引擎协同</span>
-              <h3>Codex &amp; AGY 实时追加与权威队列</h3>
-              <p>
-                直连官方 <code>codex app-server</code> 与 <code>agy acp</code>。支持 <code>⌘1~⌘9</code> 瞬切本机与多台 SSH
-                主机，AGY 执行中可原生实时追加指令（Steering），Mac 与 iOS 共享 Rust 单一权威队列实时同步。
-              </p>
-            </article>
-
-            <article class="card">
-              <span class="card-badge green">看板与小队</span>
-              <h3>项目四列看板、多 Agent 小队与网页交接</h3>
-              <p>
-                用待办 / 进行中 / 待验收 / 已完成四列看板管理多任务与接力/并行小队；配套零 Cookie 的 ChatGPT
-                浏览器扩展，在专用标签页一键将已完成回复交回工作流继续推进。
-              </p>
-            </article>
-
-            <article class="card">
-              <span class="card-badge teal">高质感阅读</span>
-              <h3>海青行内文件令牌与多格式离线富预览</h3>
-              <p>
-                回复中的文件与路径以克制海青微雾令牌呈现，一键直达右侧双栏预览与访达定位；内置跨轮多图灯箱、语法高亮、PDF/Word/PPT/Excel
-                及独立 Origin <code>fcpreview://</code> HTML 沙箱。
-              </p>
-            </article>
-
-            <article class="card">
-              <span class="card-badge">安全审查与终端</span>
-              <h3>归属分明 Diff 与真 PTY 多标签终端</h3>
-              <p>
-                右侧支持可拖拽折叠的左右双栏、固定当前工具与 <code>⌥⌘F</code> 铺满窗口；严格区分「本轮修改 /
-                本会话修改 / 工作区原有修改」，内置 <code>portable-pty</code> + <code>@xterm/xterm</code> 真交互终端。
-              </p>
-            </article>
-
-            <article class="card">
-              <span class="card-badge green">多主机 SSH</span>
-              <h3>OpenSSH 原生直连与远程任务保活</h3>
-              <p>
-                自动解析 <code>~/.ssh/config</code> 与非交互 PATH 探测；全部进程调用采用参数数组零 Shell 拼接，严禁关闭
-                <code>StrictHostKeyChecking</code>，可选远程保活通道并在断线重连后补发输出。
-              </p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <!-- Security & Privacy -->
-      <section id="security" class="block">
-        <div class="container">
-          <div class="section-head">
-            <div class="section-kicker">Privacy &amp; Security First</div>
-            <h2>透明、克制、零遥测的本地安全边界</h2>
-            <p>你的代码、会话与认证凭证永远只停留在你的设备与官方 CLI 之间。</p>
+          <div class="arch-strip">
+            <div class="arch-flow">
+              <div class="arch-node">
+                <span class="arch-node-kicker">Engines &amp; Hosts</span>
+                <strong>官方 CLI（本机 / 多台 SSH）</strong>
+                <span><code>codex app-server</code> 与 <code>agy acp</code> 在各自环境中独立运行，沿用官方登录态。</span>
+              </div>
+              <div class="arch-arrow">
+                <span class="arch-arrow-line">⇄</span>
+                <span>stdio / SSH argv</span>
+              </div>
+              <div class="arch-node core">
+                <span class="arch-node-kicker">Local Core</span>
+                <strong>FeatherCode macOS (Tauri 2 + Rust)</strong>
+                <span>多环境隔离管理器、协议适配、权威队列、Git/PTY 内核与本地 SQLite 元数据存储。</span>
+              </div>
+              <div class="arch-arrow">
+                <span class="arch-arrow-line">⇄</span>
+                <span>AES-256-GCM E2EE</span>
+              </div>
+              <div class="arch-node">
+                <span class="arch-node-kicker">Mobile Companion</span>
+                <strong>iPhone 原生 App / 移动网页</strong>
+                <span>通过开源零知识中继或局域网加密通道同步进度、审批、看板与文件查阅，密钥不出设备。</span>
+              </div>
+            </div>
           </div>
 
           <div class="security-grid">
             <div class="sec-panel">
               <h3 class="sec-title"><span class="sec-dot ok"></span><span>始终坚持的工程底线</span></h3>
               <ul class="sec-list">
-                <li><strong>官方协议直连</strong>：严格通过 stdio 管道与本机或远程安装的官方 CLI 通信，不引入第三方私有后台。</li>
-                <li><strong>最小权限与严格 CSP</strong>：Tauri 2 最小化 Capabilities 配置，文件读取与任务日志 Tail 严格拦截认证凭证与私钥。</li>
-                <li><strong>可控工具模型</strong>：绝不篡改用户 Prompt 注入隐藏指令；新会话首条文字标题总结可按引擎独立关闭。</li>
-                <li><strong>开源可审计</strong>：全部代码 MIT 开源，内置一键静态零遥测审计脚本 <code>scripts/health-check.sh</code>。</li>
+                <li><strong>零 Shell 命令拼接</strong>：本地与 SSH 进程统一使用参数数组调用，严禁关闭 <code>StrictHostKeyChecking</code>。</li>
+                <li><strong>最小权限与沙箱隔离</strong>：Tauri 2 最小化 Capabilities、独立 Origin HTML 预览沙箱，以及环境级移动访问隔离。</li>
+                <li><strong>协议与权限原样透传</strong>：绝不篡改用户 Prompt，审批请求严格按官方语义交由用户决策。</li>
+                <li><strong>全量开源可复核</strong>：MIT 协议开源，内置一键零遥测与安全静态审计脚本 <code>scripts/health-check.sh</code>。</li>
               </ul>
             </div>
 
             <div class="sec-panel">
               <h3 class="sec-title"><span class="sec-dot no"></span><span>坚决拒绝的越界行为</span></h3>
               <ul class="sec-list">
-                <li><strong>绝不接触认证凭证</strong>：不读取、解析、复制或上传 <code>~/.codex/auth.json</code>、SSH 私钥或浏览器 Cookie。</li>
-                <li><strong>绝无遥测与隐式更新</strong>：不含任何统计 SDK、错误上报或后台静默自动下载更新。</li>
-                <li><strong>绝不默认提升权限</strong>：三档权限严格透传引擎语义，切换完全访问必须经二次确认。</li>
-                <li><strong>绝不混用多账号环境</strong>：本机与各 SSH 远程环境的会话、目录与缓存严格隔离，互不串扰。</li>
+                <li><strong>绝不接触账号凭证</strong>：不读取、解析、复制或上传 <code>~/.codex/auth.json</code>、SSH 私钥或浏览器 Cookie。</li>
+                <li><strong>绝无遥测与隐式更新</strong>：不含任何第三方统计 SDK、错误上报或后台静默自动下载更新。</li>
+                <li><strong>绝不破坏工作区历史</strong>：严禁静默执行 <code>git reset --hard</code> 或 <code>git checkout .</code> 等不可逆回滚。</li>
+                <li><strong>绝不混用多账号上下文</strong>：本机与各 SSH 远程环境的会话、目录与缓存严格隔离，互不串扰。</li>
               </ul>
             </div>
           </div>
@@ -816,13 +1084,13 @@
           <div class="section-head">
             <div class="section-kicker">Get Started</div>
             <h2>两分钟完成安装与连接</h2>
-            <p>支持 macOS 13.0+（Apple Silicon 实测验证），开箱预置本机环境，一键导入你的 SSH 主机与 iPhone 扫码远控。</p>
+            <p>支持 macOS 13.0+（Apple Silicon），开箱预置本机环境，一键导入 <code>~/.ssh/config</code> 主机与 iPhone 扫码伴侣。</p>
           </div>
 
           <div class="install-grid">
             <div class="install-card">
               <h3>方式一：直接安装 DMG（推荐）</h3>
-              <p>适合所有 macOS Apple Silicon 用户，下载后拖入 Applications 即可使用。</p>
+              <p>下载最新 Apple Silicon 安装镜像，将应用拖入 Applications 即可启动。</p>
               <ol class="steps-ol">
                 <li>
                   下载
@@ -865,7 +1133,8 @@ bash scripts/health-check.sh
 bash scripts/package-macos.sh</code></pre>
               </div>
               <p style="margin-top: 14px; margin-bottom: 0; font-size: 13px">
-                开发模式运行 <code>pnpm tauri dev</code>；iOS 真机与 TestFlight 构建详见文档中的 iOS 指南。
+                开发模式运行 <code>pnpm tauri dev</code>；完整版本变更记录请查阅
+                <a href="https://github.com/hou3301-byte/FeatherCode/releases" target="_blank" rel="noopener noreferrer" style="color: var(--accent)">GitHub Releases</a>。
               </p>
             </div>
           </div>
@@ -877,8 +1146,8 @@ bash scripts/package-macos.sh</code></pre>
         <div class="container">
           <div class="section-head">
             <div class="section-kicker">Documentation</div>
-            <h2>完整的工程架构与审计文档</h2>
-            <p>所有设计决策、安全审计、性能实测与协议升级指南均随源码公开。</p>
+            <h2>开放透明的工程文档</h2>
+            <p>架构分层、设计决策、安全审计与性能实测全部随仓库公开维护。</p>
           </div>
 
           <div class="docs-grid">
@@ -911,7 +1180,7 @@ bash scripts/package-macos.sh</code></pre>
         </div>
         <div class="footer-links">
           <a href="https://github.com/hou3301-byte/FeatherCode" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
-          <a href="https://github.com/hou3301-byte/FeatherCode/releases" target="_blank" rel="noopener noreferrer">Releases 下载</a>
+          <a href="https://github.com/hou3301-byte/FeatherCode/releases" target="_blank" rel="noopener noreferrer">Releases 与更新日志</a>
           <a href="https://github.com/hou3301-byte/FeatherCode/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 开源协议</a>
         </div>
       </div>
@@ -937,27 +1206,27 @@ bash scripts/package-macos.sh</code></pre>
         const scenes = {
           light: {
             src: "./assets/screenshot-v044-desktop-light.png",
-            alt: "FeatherCode v0.4.4 浅色工作台，展示后台任务实时日志、海青可预览文件令牌与右侧双栏代码差异",
-            title: "FeatherCode · 后台任务实时日志、海青文件令牌与双栏 Diff",
-            caption: "前台运行命令与后台长任务自动 Live Tail 实时输出，回复中的海青文件令牌一键直达右侧预览与归属分明的双栏 Diff。",
+            alt: "FeatherCode 浅色三栏工作台：左侧项目与会话树、中间结构化执行对话流、右侧双栏文件与代码审查",
+            title: "FeatherCode · 三栏协同工作台（项目树 · 对话与执行流 · 双栏代码审查）",
+            caption: "左栏统一收纳多环境项目与会话，中栏清晰呈现步骤、实时执行日志与文件引用，右栏直达文件预览与归属分明的代码 Diff。",
           },
           dark: {
             src: "./assets/screenshot-v044-desktop-dark.png",
-            alt: "FeatherCode v0.4.4 深色 AGY SSH 工作台与实时后台日志",
-            title: "FeatherCode · 深色 SSH AGY 工作台与实时日志",
-            caption: "暖炭深色主题下支持 SSH 远程主机实时日志跟踪、AGY 执行中实时追加与双端权威排队同步。",
+            alt: "FeatherCode 暖炭深色 SSH 远端工作台",
+            title: "FeatherCode · 深色 SSH 远端开发与多引擎并行",
+            caption: "暖炭深色主题下通过 OpenSSH 直连远端 Linux 主机，独立持有进程与缓存，支持实时输出、运行中追加指令与跨端队列同步。",
           },
           board: {
             src: "./assets/screenshot-v044-board.png",
-            alt: "FeatherCode 项目四列看板与多 Agent 小队编排",
-            title: "FeatherCode · 任务中心 · 项目四列看板与小队编排",
-            caption: "按项目组织待办、进行中、待验收与已完成四列看板，一键启动多 Agent 接力或并行小队并与 iOS 实时共享。",
+            alt: "FeatherCode 任务中心：项目四列看板与多 Agent 小队编排",
+            title: "FeatherCode · 任务中心（项目四列看板与多 Agent 小队编排）",
+            caption: "按项目组织待办、进行中、待验收与已完成任务卡片，一键启动多 Agent 串行接力或并行汇总，并与 iOS 实时共享状态。",
           },
           start: {
             src: "./assets/screenshot-new-chat.png",
-            alt: "FeatherCode 浅色新会话与居中输入框",
-            title: "FeatherCode · 新会话与三档权限",
-            caption: "新会话沿用当前工作目录，点输入框下方路径可切换项目，发送首条消息时才创建会话并支持自动生成标题。",
+            alt: "FeatherCode 新会话界面与三档权限控制",
+            title: "FeatherCode · 专注启动与三档权限控制",
+            caption: "简洁的居中输入体验，支持按工作目录即开即用、多模型与思考强度选择、三档清晰权限边界与中文 IME 安全防误发。",
           },
         };
 

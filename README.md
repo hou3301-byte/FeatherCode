@@ -6,11 +6,11 @@
 
 <h1>FeatherCode</h1>
 
-<p><strong>面向 macOS 与 iOS 的轻量级 Codex &amp; AGY 协同工作台</strong></p>
+<p><strong>轻如羽翼的 macOS &amp; iOS 多引擎 Coding Agent 工作台</strong></p>
 
 <p>
   基于 <strong>Tauri 2 + Rust + React 19 + TypeScript + Tailwind CSS v4</strong> 原生构建，默认简体中文界面。<br/>
-  直连官方 <code>codex app-server</code> 与 <code>agy acp</code> 协议，支持本机 macOS 与多台远程 SSH Linux 主机并行隔离、后台任务实时日志、项目看板小队与 iOS 锁屏任务卡，零遥测、零凭证接触。
+  直连官方 <code>codex app-server</code> 与 <code>agy acp</code> 协议，在一处统一驾驭本机与多台 SSH 远程主机、代码审查、终端、项目看板与端到端加密移动伴侣，零遥测、零凭证接触。
 </p>
 
 <p>
@@ -29,64 +29,90 @@
 
 ---
 
-## 界面一览
+## 设计思路
 
-### 1. 桌面三栏工作台：后台任务实时日志、海青文件令牌与双栏审查
+FeatherCode 面向日常重度使用 Coding Agent 的开发者，围绕四条核心工程原则构建：
 
-执行中的命令自动展开实时输出视口并跟底，后台长任务按 `1.5s` 安全 Live Tail 拉取最新日志（本机与 SSH 均支持）并可一键打开完整日志；回复正文中的文件与源码路径以克制的**海青微雾令牌**呈现，点击直达右侧双栏预览与归属分明的代码 Diff。
+1. **直连官方协议，拒绝黑盒封装**：通过标准 stdio 管道直接通信官方 `codex app-server` 与 `agy acp`，原生模型、思考强度、实时额度与审批语义原样透传，绝不篡改用户 Prompt 或引入额外云端中间层。
+2. **原生轻盈，多主机严格隔离**：进程调度、OpenSSH 传输、真交互 PTY 终端与本地元数据全部落在 Rust 内核，完整 macOS `.app` 仅约 **15.7 MiB**；本机与每台 SSH 主机拥有独立连接、会话与缓存，并行推进互不串扰。
+3. **过程清晰透明，随时介入可控**：将复杂长任务拆解为「阶段步骤 → 独立可滚执行过程 → 最终答复」，命令输出、后台脚本日志、子 Agent 进度与文件变更各自归位；执行中可随时追加指令、排队或分支追问。
+4. **桌面深度编码，离开工位依然在线**：Mac 端承载完整研发工作台并支持关窗后台保活；通过开源 AES-256-GCM 零知识端到端加密通道，随时在 iPhone（含锁屏实时活动与灵动岛）或移动网页接管进度与审批。
+
+---
+
+## 产品界面一览
+
+### 1. 桌面三栏工作台：多主机并行、清晰执行流与双栏代码审查
+
+左侧统一管理本机与多台 SSH 环境下的项目与历史会话；中间呈现结构化对话、实时执行过程、文件链接直达与多图灯箱；右侧集成了可拖拽双栏文件树、归属分明的代码 Diff、离线富预览与真交互 PTY 终端。
 
 <p align="center">
-  <img src="./docs/assets/screenshot-v044-desktop-light.png" width="49%" alt="FeatherCode v0.4.4 浅色工作台：后台任务实时日志、海青文件令牌与右侧双栏 Diff" />
+  <img src="./docs/assets/screenshot-v044-desktop-light.png" width="49%" alt="FeatherCode 浅色三栏协同工作台" />
   &nbsp;
-  <img src="./docs/assets/screenshot-v044-desktop-dark.png" width="49%" alt="FeatherCode v0.4.4 深色 SSH AGY 工作台与实时日志" />
+  <img src="./docs/assets/screenshot-v044-desktop-dark.png" width="49%" alt="FeatherCode 暖炭深色 SSH 远端工作台" />
 </p>
 
-### 2. 任务中心：项目四列看板与多 Agent 小队编排
+### 2. 任务中枢：项目四列看板与多 Agent 小队编排
 
-在「任务中心 → 项目看板」按项目组织待办、进行中、待验收与已完成卡片，一键启动或拖动执行，支持顺序自动运行与手动验收；「小队编排」支持串行接力、并行汇总、逐步确认与 ChatGPT 零 Cookie 浏览器扩展交接，并与 iOS 端实时共享状态。
+在全局任务中心统一处理跨环境的运行中、待审批与已完成任务；通过项目四列看板（待办 / 进行中 / 待验收 / 已完成）拖动触发执行与人工验收，并支持多 Agent 串行接力、并行汇总、定时任务与零 Cookie 的网页协作交接。
 
 <p align="center">
-  <img src="./docs/assets/screenshot-v044-board.png" width="100%" alt="FeatherCode 项目四列看板与多 Agent 小队编排" />
+  <img src="./docs/assets/screenshot-v044-board.png" width="100%" alt="FeatherCode 任务中心与项目四列看板" />
 </p>
 
-### 3. iOS 原生伴侣：全新锁屏任务卡、灵动岛与端到端加密远控
+### 3. 移动伴侣：iOS 原生客户端、锁屏实时活动与零知识加密远控
 
-在 Mac 设置页扫一次二维码永久绑定（AES-256-GCM 零知识端到端加密，无需 VPS 与域名）。iOS 16.2+ 原生客户端全面重构**锁屏实时活动任务卡与灵动岛**：暖炭质感底色 + 双引擎徽章 + 项目与环境标签 + 任务标题 + 当前工具/步骤摘要 + 分段进度条 + 审批阻断高亮 + Face ID 原生锁屏隐私保护（也可在任务中心一键切换隐藏详情），轻点卡片直达应用。
+在 Mac 设置中扫码一次即可建立 AES-256-GCM 端到端加密绑定，无需公网 VPS 或复杂组网。iPhone 端与桌面共享同一条权威执行队列，完整支持流式对话、运行中追加指令、审批、文件查阅、看板小队以及 iOS 16.2+ 锁屏任务卡与灵动岛（支持 Face ID 锁屏隐私保护）。
 
 <p align="center">
-  <img src="./docs/assets/screenshot-v044-mobile-chat.png" width="30%" alt="iPhone 对话流、后台任务实时日志与海青可预览文件令牌" />
+  <img src="./docs/assets/screenshot-v044-mobile-chat.png" width="30%" alt="iPhone 移动端对话流与实时执行追踪" />
   &nbsp;&nbsp;
-  <img src="./docs/assets/screenshot-v044-ios-live-activity.png" width="30%" alt="iOS 锁屏实时活动任务卡与灵动岛：运行中分段进度条与审批高亮态" />
+  <img src="./docs/assets/screenshot-v044-ios-live-activity.png" width="30%" alt="iOS 锁屏实时活动任务卡与灵动岛" />
   &nbsp;&nbsp;
-  <img src="./docs/assets/screenshot-mobile-move.png" width="30%" alt="iPhone 侧栏项目树与会话移动确认" />
+  <img src="./docs/assets/screenshot-mobile-move.png" width="30%" alt="iPhone 侧栏项目树与会话管理" />
 </p>
 
 ---
 
-## v0.4.5 核心更新亮点
+## 核心能力全景
 
-- **Codex & AGY 双引擎子 Agent 实时进度监控（桌面 + iOS）**：自动识别子代理调用（含历史 `Run invoke_subagent`），AGY 支持自动从父会话反查角色、委派任务、`conversationId` 与子代理 `transcript.jsonl`，Codex 直连官方 `thread/read`；实时呈现角色与步数徽章、当前执行动作、活动时间线、最新汇报内容与一键查看完整日志（运行中每 `1.8s` 自动刷新，完成后自动停轮询）。
-- **彻底根治点击相对路径/短文件名报错**：前端 0ms 优先匹配当前会话已修改/读取的子目录真实路径，后端精确路径未命中时自动触发三级安全回退（Codex `fuzzyFileSearch`、本机有限深度扫描、SSH 参数数组 `find` 兼容 `/Users/` ↔ `/mnt/mac/Users/` 挂载路径与 AGY 会话产物目录），彻底解决子目录与短文件名点击报 `No such file or directory` 问题。
-- **后台任务实时日志、海青可预览文件令牌与 iOS 锁屏任务卡**：延续 `v0.4.4` 的前台/后台 Live Tail 日志追踪、海青微雾行内文件令牌、项目四列看板小队、AGY 实时追加与权威队列同步，以及重构后的 iOS 锁屏实时活动任务卡与灵动岛。
+- **双引擎官方协议 & 多主机并行**
+  - **OpenAI Codex**：直连 `codex app-server --stdio`（可选 `proxy` 守护模式），支持动态模型/思考强度、实时额度、`thread/fork` 分支、上下文压缩与多账号 `CODEX_HOME`。
+  - **Antigravity (AGY)**：支持本机与远程 Linux 通过 `agy acp --stdio --disable-telemetry` 接入，完整同步历史会话、动态模型、额度、步骤进度、文件 Diff、运行中实时追加与 MCP 状态。
+  - **OpenSSH 原生直连与远程保活**：自动解析 `~/.ssh/config` 与非交互 Shell `PATH`，左侧轨道栏 `⌘1~⌘9` 瞬切环境；可选远程保活通道在断线重连后补发输出。
+- **结构化执行流与交互体验**
+  - 清晰的「提问 → 阶段步骤 → 独立滚动执行过程 → 最终答复」分层，回复完成后自动柔和折叠过程并支持原地回看。
+  - 实时透视前台命令输出、后台长任务日志（Live Tail）以及 Codex / AGY 子 Agent 实时进度与时间线。
+  - 运行中支持原生实时追加指令（Steering）与 Mac/iOS 单一权威队列同步；支持划词多条引用、侧边分支追问、`⌘V` 粘贴与拖拽图片、中文 IME 组合态防误发与智能分级时间戳。
+- **代码审查、多格式预览与真 PTY 终端**
+  - **双栏审查工作区**：文件树与 Diff 列表支持可拖拽折叠左右分栏、固定当前工具、`⌥⌘F` 铺满窗口与右键访达定位；点击回复中的文件链接或相对路径智能定位直达。
+  - **归属分明的代码 Diff 与 Git Worktree**：严格区分「Agent 本轮修改 / 本会话修改 / 工作区原有修改」，支持 Worktree 并行开发，绝不执行 `git reset --hard` 等破坏性回滚。
+  - **离线富预览**：语法高亮代码、跨轮多图缩放灯箱、PDF / Word / PPT / Excel / CSV 与独立 Origin 沙箱 HTML（`fcpreview://`）预览。
+  - **真交互多标签终端**：基于 Rust `portable-pty` + `@xterm/xterm`，支持本机 `$SHELL -l` 与远程 `ssh -tt` 彩色交互。
+- **多 Agent 协作与任务中枢**
+  - 全局任务中心与额度看板、项目四列看板驱动执行与人工验收、多 Agent 串并行小队编排、定时任务与内置零 Cookie ChatGPT 网页交接扩展（`extensions/chatgpt/`）。
+- **跨端伴侣与后台保活**
+  - macOS 点击关闭按钮自动转入后台保活并配合菜单栏托盘与 Dock 角标；支持开源 Cloudflare Worker 零知识密文盲转发（`relay/cloudflare-worker/`）与局域网加密直连，支持按环境配置桌面独占或仅局域网访问。
 
 ---
 
-## 核心特性
+## 架构与安全底线
 
-- **双引擎官方协议原生接入（Codex + AGY）**
-  - **OpenAI Codex**：直连 `codex app-server --stdio`（可选 `proxy` 守护模式），基于 `codex-cli 0.180.0` 实测验证；支持官方 `thread/fork` 任意已完成轮次分支、动态模型/思考强度与实时额度。
-  - **Antigravity (AGY)**：支持本机与远程 Linux 通过 `agy acp --stdio --disable-telemetry` 接入，完整同步历史会话、动态模型、实时额度、`update_steps` 步骤进度卡、文件 Diff、运行中原生实时追加与 MCP 列表。
-  - **多环境严格隔离**：本机与各 SSH 远程环境独立持有进程、会话、路径与缓存；最左侧轨道栏 `⌘1~⌘9` 瞬切环境，后台任务持续运行互不干扰。
-- **本机与多台 SSH Linux 主机安全直连**
-  - 自动解析 `~/.ssh/config` 主机别名与非交互 Shell 下的 `PATH` 探测；严禁 Shell 命令拼接，严禁关闭 `StrictHostKeyChecking`，支持可选远程保活通道与断线补发。
-- **面向中文与长任务打磨的三栏工作台**
-  - **左侧可折叠项目树**：统一收纳项目目录与历史会话，支持展开/折叠记忆、一键新建会话、跨项目移动会话、搜索、置顶、重命名与归档。
-  - **中间富排版对话区**：三档权限菜单（请求确认 / 自动模式 / 完全访问需二次确认）、中文 IME 防误发输入框、`⌘V` 粘贴与拖拽图片、划词多条引用与侧边追问、流式回答自动折叠执行过程、智能分级提问/回答具体时间、GFM 表格/Callout/KaTeX 与跨轮多图灯箱。
-  - **右侧双栏审查面板**：文件树与 Diff 列表支持可拖拽折叠的左右分栏、固定当前工具、`⌥⌘F` 铺满窗口与右键菜单（复制路径/相对路径/访达定位）；内置 PDF/Word/PPT/Excel/CSV 与 `fcpreview://` HTML 离线沙箱预览；严格区分「Agent 本轮修改 / 本会话修改 / 工作区原有修改」，绝不执行 `git reset --hard`。
-  - **真交互 PTY 多标签终端**：基于 Rust `portable-pty` + `@xterm/xterm`，支持本机 `$SHELL -l` 与远程 `ssh -tt` 彩色交互与一键拉起系统终端/iTerm。
-- **零遥测 · 零凭证接触 · 轻盈低占用**
-  - 无任何第三方统计、埋点、错误上报或隐式自动更新；严禁读取或上传 `~/.codex/auth.json`、SSH 私钥或浏览器 Cookie。
-  - 完整 macOS `.app`（含内嵌移动前端与离线字体）约 **15.6 MiB**。
+```text
+官方 CLI（本机 / 多台 SSH 主机）
+  ├── codex app-server --stdio
+  └── agy acp --stdio --disable-telemetry
+         ⇅  stdio / OpenSSH 参数数组（零 Shell 拼接）
+FeatherCode macOS 内核（Tauri 2 + Rust + SQLite）
+  ├── 多环境严格隔离管理器 & 单一权威执行队列
+  ├── Git 归属审查 / PTY 终端 / 本地离线预览沙箱
+         ⇅  AES-256-GCM 零知识端到端加密（密钥不出设备）
+FeatherCode 移动伴侣（iOS 16.2+ 原生 App / 移动网页）
+```
+
+- **零遥测与零隐式更新**：无任何第三方统计、埋点、错误上报或后台静默更新，仓库内置 `scripts/health-check.sh` 静态零遥测审计。
+- **零凭证接触**：严禁读取、解析、复制或上传 `~/.codex/auth.json`、SSH 私钥或浏览器 Cookie。
+- **严守安全边界**：全部外部命令使用参数数组调用、严禁关闭 `StrictHostKeyChecking`；三档权限（请求确认 / 自动模式 / 完全访问）严格透传官方语义，完全访问需二次确认。
 
 ---
 
@@ -94,11 +120,13 @@
 
 ### 方式一：直接下载安装包（推荐）
 
-[下载 FeatherCode 0.4.5 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.5/FeatherCode_0.4.5_aarch64.dmg)（Apple Silicon，macOS 13 或更高版本）。[查看发行说明](https://github.com/hou3301-byte/FeatherCode/releases/tag/v0.4.5) 或 [iOS 构建与 TestFlight 指南](./docs/ios-testflight-guide.md)。
+前往 [GitHub Releases](https://github.com/hou3301-byte/FeatherCode/releases) 查看全部版本变更，或直接下载最新版：
+
+[下载 FeatherCode v0.4.5 for macOS](https://github.com/hou3301-byte/FeatherCode/releases/download/v0.4.5/FeatherCode_0.4.5_aarch64.dmg)（Apple Silicon，macOS 13+）· [iOS 构建与 TestFlight 指南](./docs/ios-testflight-guide.md)
 
 1. 双击打开 `.dmg`，将 **FeatherCode.app** 拖入 **Applications** 目录。
-2. 此包使用本地临时签名，未经 Apple Developer ID 公证。建议先对照发行说明核对 DMG 的 SHA-256，首次启动如遇系统提示请在「系统设置 → 隐私与安全性」放行。
-3. 首次启动自动预置本机 macOS 环境；点击左侧轨道栏 `+` 即可从 `~/.ssh/config` 一键接入远程 Linux 主机。
+2. 安装包采用本地临时签名（未公证），建议先对照发行说明核对 SHA-256，首次启动如遇系统提示请在「系统设置 → 隐私与安全性」放行。
+3. 启动后默认预置本机环境；点击左侧轨道栏 `+` 即可从 `~/.ssh/config` 一键接入远程主机。
 
 ### 方式二：从源码开发与构建
 
